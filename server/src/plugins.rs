@@ -152,8 +152,58 @@ pub fn catalog(st: &AppState, fresh: bool) -> Result<Catalog, String> {
     Ok(c)
 }
 
+/// Write a pax 1.0 sparse file's data (a map of segments, then the segments) to `f`, whose
+/// full size is `realsize`. macOS's tar stores files with runs of zeros this way.
+fn write_sparse(data: &mut impl Read, f: &mut std::fs::File, realsize: u64) -> Result<(), String> {
+    use std::io::{Seek, SeekFrom};
+    let bad = || "a sparse file's map is damaged".to_string();
+    let mut consumed: u64 = 0;
+    let mut number = |data: &mut dyn Read| -> Result<u64, String> {
+        let mut n: u64 = 0;
+        let mut digits = 0;
+        loop {
+            let mut b = [0u8; 1];
+            data.read_exact(&mut b).map_err(|_| bad())?;
+            consumed += 1;
+            match b[0] {
+                d @ b'0'..=b'9' if digits < 20 => {
+                    n = n.checked_mul(10).and_then(|n| n.checked_add(u64::from(d - b'0'))).ok_or_else(bad)?;
+                    digits += 1;
+                }
+                b'\n' if digits > 0 => return Ok(n),
+                _ => return Err(bad()),
+            }
+        }
+    };
+    let count = number(data)?;
+    if count > 100_000 {
+        return Err(bad());
+    }
+    let mut segments = Vec::new();
+    for _ in 0..count {
+        segments.push((number(data)?, number(data)?));
+    }
+    // The map is padded to a 512-byte block.
+    let pad = (512 - consumed % 512) % 512;
+    std::io::copy(&mut data.take(pad), &mut std::io::sink()).map_err(|e| e.to_string())?;
+    f.set_len(realsize).map_err(|e| e.to_string())?;
+    for (offset, size) in segments {
+        if offset.checked_add(size).is_none_or(|end| end > realsize) {
+            return Err(bad());
+        }
+        f.seek(SeekFrom::Start(offset)).map_err(|e| e.to_string())?;
+        let copied = std::io::copy(&mut data.take(size), f).map_err(|e| e.to_string())?;
+        if copied != size {
+            return Err("a sparse file ends early".into());
+        }
+    }
+    Ok(())
+}
+
 /// Unpack a `.tar.gz` plugin archive into `dest`: regular files and folders only, no
 /// paths leaving it, within the size limits. The manifest's executable is made runnable.
+/// macOS metadata (`._*` files) is skipped; sparse files (pax 1.0, as macOS's tar writes
+/// them) are filled in.
 fn unpack(archive: &[u8], dest: &Path) -> Result<PluginManifest, String> {
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     let bad = |m: &str| format!("The plugin archive {m}.");
@@ -162,7 +212,27 @@ fn unpack(archive: &[u8], dest: &Path) -> Result<PluginManifest, String> {
     let mut files = 0;
     for entry in tar.entries().map_err(|e| bad(&format!("isn't a .tar.gz file ({e})")))? {
         let mut entry = entry.map_err(|e| bad(&format!("isn't a .tar.gz file, or is damaged ({e})")))?;
-        let path = entry.path().map_err(|_| bad("has a bad file name"))?.into_owned();
+        // A pax sparse file keeps its real name and size in its pax header.
+        let pax: BTreeMap<String, String> = match entry.pax_extensions() {
+            Ok(Some(exts)) => exts.filter_map(|e| e.ok()).filter_map(|e| Some((e.key().ok()?.to_string(), e.value().ok()?.to_string()))).collect(),
+            _ => BTreeMap::new(),
+        };
+        let sparse = match (pax.get("GNU.sparse.major").map(String::as_str), pax.get("GNU.sparse.minor").map(String::as_str)) {
+            (Some("1"), Some("0")) => {
+                let name = pax.get("GNU.sparse.name").ok_or_else(|| bad("has a sparse file without its name"))?;
+                let size: u64 = pax.get("GNU.sparse.realsize").and_then(|s| s.parse().ok()).ok_or_else(|| bad("has a sparse file without its size"))?;
+                Some((PathBuf::from(name), size))
+            }
+            (Some(_), _) => return Err(bad("has a sparse file in a format OpSkills can't read; pack it without sparse files")),
+            _ => None,
+        };
+        let path = match &sparse {
+            Some((name, _)) => name.clone(),
+            None => entry.path().map_err(|_| bad("has a bad file name"))?.into_owned(),
+        };
+        if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with("._")) {
+            continue;
+        }
         let mut rel = PathBuf::new();
         for c in path.components() {
             match c {
@@ -184,7 +254,7 @@ fn unpack(archive: &[u8], dest: &Path) -> Result<PluginManifest, String> {
             return Err(bad(&format!("has {} that isn't a regular file (links aren't allowed)", rel.display())));
         }
         files += 1;
-        total += entry.header().size().unwrap_or(0);
+        total += sparse.as_ref().map(|(_, size)| *size).unwrap_or_else(|| entry.header().size().unwrap_or(0));
         if files > MAX_FILES || total > MAX_UNPACKED {
             return Err(bad("is too big unpacked"));
         }
@@ -192,7 +262,12 @@ fn unpack(archive: &[u8], dest: &Path) -> Result<PluginManifest, String> {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
         let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o644).open(&target).map_err(|e| bad(&format!("lists {} twice ({e})", rel.display())))?;
-        std::io::copy(&mut (&mut entry).take(MAX_UNPACKED), &mut f).map_err(|e| bad(&format!("is damaged ({e})")))?;
+        match &sparse {
+            Some((_, size)) => write_sparse(&mut entry, &mut f, *size).map_err(|e| bad(&format!("is damaged ({e})")))?,
+            None => {
+                std::io::copy(&mut (&mut entry).take(MAX_UNPACKED), &mut f).map_err(|e| bad(&format!("is damaged ({e})")))?;
+            }
+        }
     }
     let manifest = read_manifest(dest).map_err(|e| bad(&format!("has no valid {MANIFEST_FILE} at its top ({e})")))?;
     let exe = dest.join(&manifest.executable);
@@ -350,3 +425,4 @@ mod tests {
         assert!(verify_catalog(b"{\"format\":1,\"plugins\":[]}\n", SIGNATURE, crate::config::OFFICIAL_CATALOG_KEY).unwrap_err().contains("doesn't match"));
     }
 }
+
