@@ -309,3 +309,53 @@ async fn sources_can_give_an_ssh_address_and_short_agent_names_match() {
     let r = call(&s.app, "POST", "/api/v1/inventory/sources", Some(json!({"name": "Bad", "type": "static", "ssh": {"secret": "SSH_KEY"}, "hosts": [{"name": "x", "ssh": {"address": "-oProxyCommand=sh"}}]})), Some(&c), true).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.body);
 }
+
+/// An archive as macOS's tar makes it: a `._` metadata file, and a file with a run of
+/// zeros stored as a pax 1.0 sparse file.
+fn mac_archive() -> (Vec<u8>, Vec<u8>) {
+    let base = archive("macplug", "1.0.0", &[]);
+    let mut out = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
+    let mut src = tar::Archive::new(flate2::read::GzDecoder::new(&base[..]));
+    for e in src.entries().unwrap() {
+        let mut e = e.unwrap();
+        let h = e.header().clone();
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut e, &mut data).unwrap();
+        out.append(&h, data.as_slice()).unwrap();
+    }
+    // The real file: "head" + 600 zero bytes + "tail".
+    let mut real = b"head".to_vec();
+    real.extend([0u8; 600]);
+    real.extend(b"tail");
+    let mut stored = b"2\n0\n4\n604\n4\n".to_vec();
+    stored.resize(512, 0);
+    stored.extend(b"headtail");
+    out.append_pax_extensions([("GNU.sparse.major", &b"1"[..]), ("GNU.sparse.minor", b"0"), ("GNU.sparse.name", b"./data.bin"), ("GNU.sparse.realsize", real.len().to_string().as_bytes())]).unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_path("./GNUSparseFile.0/data.bin").unwrap();
+    h.set_size(stored.len() as u64);
+    h.set_mode(0o644);
+    h.set_entry_type(tar::EntryType::Regular);
+    h.set_cksum();
+    out.append(&h, stored.as_slice()).unwrap();
+    let mut h = tar::Header::new_ustar();
+    h.set_path("./._list-hosts").unwrap();
+    h.set_size(4);
+    h.set_mode(0o644);
+    h.set_cksum();
+    out.append(&h, &b"meta"[..]).unwrap();
+    (out.into_inner().unwrap().finish().unwrap(), real)
+}
+
+#[tokio::test]
+async fn archives_made_on_a_mac_unpack() {
+    let cat = CatalogServer::start().await;
+    let (s, c) = plugin_server(&cat, None).await;
+    let (archive, real) = mac_archive();
+    let r = upload(&s, &c, &archive, true).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let dir = s.dir.join("plugins/macplug/1.0.0");
+    assert_eq!(std::fs::read(dir.join("data.bin")).unwrap(), real, "the sparse file is filled in");
+    assert!(!dir.join("._list-hosts").exists() && !dir.join("GNUSparseFile.0").exists());
+    assert!(dir.join("list-hosts").is_file());
+}
