@@ -19,6 +19,32 @@ pub struct Config {
     pub audit: Audit,
     pub email: Email,
     pub ssh: Ssh,
+    pub plugins: Plugins,
+}
+
+/// Where plugins come from. Installed plugins live in `<data dir>/plugins`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Plugins {
+    /// The signed catalog of official plugins (its signature at the same URL plus `.sig`).
+    pub catalog_url: String,
+    /// The catalog's Ed25519 public key, base64. Change it only for a mirror you sign.
+    pub catalog_key: String,
+    /// A folder with more plugins, each in its own subfolder, managed by hand (offline).
+    pub dir: Option<PathBuf>,
+}
+
+/// The public key of the official plugin catalog (opskills-app/plugins).
+pub const OFFICIAL_CATALOG_KEY: &str = "id3YYw7sFhhWhpmBmn+z1ZyENeJRACv4g6QjVh+/5Us=";
+
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            catalog_url: "https://github.com/opskills-app/plugins/releases/download/catalog/catalog.json".into(),
+            catalog_key: OFFICIAL_CATALOG_KEY.into(),
+            dir: None,
+        }
+    }
 }
 
 /// The OpenSSH programs used to reach hosts without the agent.

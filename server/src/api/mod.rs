@@ -34,6 +34,7 @@ mod shared_secrets;
 mod sign_in;
 mod inventory;
 mod ssh;
+mod plugins;
 
 pub use hosts::{Package, packages, release_url};
 pub use runs::start_runbook;
@@ -57,6 +58,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(sign_in::routes())
         .merge(inventory::routes())
         .merge(ssh::routes())
+        .merge(plugins::routes())
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "No such API endpoint.") })
         .layer(middleware::from_fn_with_state(state, guard))
 }
@@ -174,6 +176,7 @@ const RULES: &[Rules] = &[
     sign_in::ACCESS,
     inventory::ACCESS,
     ssh::ACCESS,
+    plugins::ACCESS,
 ];
 
 /// Every access rule, as `(method, route, rule)`.
@@ -419,6 +422,7 @@ mod tests {
             include_str!("sign_in.rs"),
             include_str!("inventory.rs"),
             include_str!("ssh.rs"),
+            include_str!("plugins.rs"),
         ];
         let route = regex::Regex::new(r#"\.route\("([^"]+)",\s*(.+)\)\s*$"#).unwrap();
         let method = regex::Regex::new(r"\b(get|post|put|delete|patch)\(").unwrap();

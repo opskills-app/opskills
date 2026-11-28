@@ -109,6 +109,31 @@ pub fn fetch(st: &AppState, src: &InventorySource) -> Result<Vec<SourceHost>, St
             let out = run_program(cmd).map_err(|e| scrub(format!("{command}: {e}")))?;
             parse_hosts_document(&out).map_err(scrub)
         }
+        SourceKind::Plugin { plugin, settings } => {
+            let p = crate::plugins::find(st, plugin)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("The plugin {plugin} isn't installed. A server admin can install it in Settings > Plugins."))?;
+            // The plugin may have been updated since the source was saved.
+            let mut checked = settings.clone();
+            p.manifest.check_settings(&mut checked).map_err(|e| format!("{e} Edit the source."))?;
+            let (env, hidden) = crate::plugins::run_env(st, &p, &src.workspace, &src.name, &checked)?;
+            let mut cmd = Command::new(p.executable());
+            cmd.current_dir(&p.dir).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            for k in ["PATH", "LANG", "HOME", "TMPDIR"] {
+                if let Ok(v) = std::env::var(k) {
+                    cmd.env(k, v);
+                }
+            }
+            cmd.envs(env);
+            let scrub = |mut e: String| {
+                for v in hidden.iter().filter(|v| !v.is_empty()) {
+                    e = e.replace(v.as_str(), "••••••");
+                }
+                e
+            };
+            let out = run_program(cmd).map_err(|e| scrub(format!("{} {}: {e}", p.manifest.title, p.manifest.version)))?;
+            parse_hosts_document(&out).map_err(|e| scrub(format!("{} {}: {e}", p.manifest.title, p.manifest.version)))
+        }
     }
 }
 
@@ -287,7 +312,10 @@ pub fn workspace_hosts(st: &AppState, ws: &str) -> anyhow::Result<Vec<InvHost>> 
         let stale = state.error.is_some();
         for rec in state.hosts {
             let key = if rec.host.hostname.is_empty() { rec.host.name.to_lowercase() } else { rec.host.hostname.to_lowercase() };
-            let found = by_key.get(&key).map(|&i| &mut out[i]);
+            // An agent often reports only its short name (ip-10-0-0-5) where a source has the
+            // full one (ip-10-0-0-5.us-west-2.compute.internal).
+            let short = key.split_once('.').map(|(first, _)| first.to_string());
+            let found = by_key.get(&key).or_else(|| short.as_ref().and_then(|s| by_key.get(s))).map(|&i| &mut out[i]);
             match found {
                 Some(h) => {
                     for t in &rec.host.tags {
@@ -303,9 +331,9 @@ pub fn workspace_hosts(st: &AppState, ws: &str) -> anyhow::Result<Vec<InvHost>> 
                 }
                 None => {
                     // Over SSH when its source has SSH settings and it has an address SSH takes.
-                    let address = if rec.host.hostname.is_empty() { rec.host.name.clone() } else { rec.host.hostname.clone() };
+                    let per_host = rec.host.ssh.clone().unwrap_or_default();
+                    let address = per_host.address.clone().unwrap_or_else(|| if rec.host.hostname.is_empty() { rec.host.name.clone() } else { rec.host.hostname.clone() });
                     let ssh = src.ssh.as_ref().filter(|_| crate::model::validate_address(&address).is_ok()).map(|s| {
-                        let per_host = rec.host.ssh.clone().unwrap_or_default();
                         crate::model::SshTarget {
                             address,
                             port: per_host.port.unwrap_or(s.port),

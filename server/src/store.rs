@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, Role, Run, Runbook, InventorySource, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
+use crate::model::{ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, Role, Run, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
 
 const RUNBOOKS: TableDefinition<&str, &str> = TableDefinition::new("runbooks");
 const RUNS: TableDefinition<&str, &str> = TableDefinition::new("runs");
@@ -451,6 +451,15 @@ impl Store {
 
     pub fn put_source_state(&self, id: &str, s: &SourceState) -> Result<()> {
         self.put(SOURCE_STATE, id, &serde_json::to_string(s)?)
+    }
+
+    /// The plugins OpSkills installed, by name.
+    pub fn plugin_records(&self) -> Result<std::collections::BTreeMap<String, PluginRecord>> {
+        Ok(self.get(SETTINGS, "plugins")?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default())
+    }
+
+    pub fn put_plugin_records(&self, records: &std::collections::BTreeMap<String, PluginRecord>) -> Result<()> {
+        self.put(SETTINGS, "plugins", &serde_json::to_string(records)?)
     }
 
     /// A source host's pinned SSH keys and last connection; empty if it has none.

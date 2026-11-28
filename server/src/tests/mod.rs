@@ -29,6 +29,7 @@ mod vault_paths;
 mod sign_in;
 mod inventory;
 mod ssh;
+mod plugins;
 
 struct TestServer {
     app: Router,
