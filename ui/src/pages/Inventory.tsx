@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { Database, Globe, KeyRound, Pencil, Plug, Plus, RefreshCw, Tags, TerminalSquare, Trash2, TriangleAlert, X } from "lucide-react";
-import { api, useData, type Host, type InventorySource, type SourceHost, type SourceInput, type TagRule } from "../api";
+import { Database, Globe, KeyRound, PackageCheck, Pencil, Plug, Plus, RefreshCw, Tags, TerminalSquare, Trash2, TriangleAlert, X } from "lucide-react";
+import { api, useData, type AvailablePlugin, type Host, type InventorySource, type PluginSettingDef, type SourceHost, type SourceInput, type TagRule } from "../api";
 import { timeAgo } from "../format";
 import { Badge, Button, Card, CardHeader, cx, ErrorNote, Modal, Tag } from "../components/ui";
 import { useIsServerAdmin } from "../session";
@@ -10,12 +10,56 @@ const area = "w-full rounded-xl bg-surface-2 px-4 py-3 font-mono text-xs outline
 const label = "text-sm font-medium";
 const hint = "mt-1.5 text-xs text-muted";
 
-type Kind = "static" | "url" | "program";
+type Kind = "static" | "url" | "program" | "plugin";
 const kinds: { id: Kind; label: string; icon: typeof Globe; detail: string }[] = [
   { id: "static", label: "List", icon: Database, detail: "Hosts you write here." },
   { id: "url", label: "URL", icon: Globe, detail: "A JSON document OpSkills fetches on an interval." },
   { id: "program", label: "Program", icon: TerminalSquare, detail: "A program on the server that prints hosts. Server admins only." },
+  { id: "plugin", label: "Plugin", icon: PackageCheck, detail: "An installed plugin, like Amazon EC2." },
 ];
+
+/** One field of a plugin's settings form. */
+function PluginField({ def, value, onChange }: { def: PluginSettingDef; value: string; onChange: (v: string) => void }) {
+  const id = `plugin-${def.key}`;
+  const labelText = `${def.label}${def.required && !def.default ? " *" : ""}`;
+  if (def.type === "boolean") {
+    return (
+      <label className="flex items-center gap-2 text-sm">
+        <input type="checkbox" checked={(value || def.default) === "true"} onChange={(e) => onChange(e.target.checked ? "true" : "false")} className="size-4 accent-[var(--color-accent)]" />
+        {def.label}
+        {def.help && <span className="text-xs text-muted">({def.help})</span>}
+      </label>
+    );
+  }
+  return (
+    <div>
+      <label className={label} htmlFor={id}>
+        {labelText}
+      </label>
+      {def.type === "choice" ? (
+        <select id={id} value={value || def.default || ""} onChange={(e) => onChange(e.target.value)} className={`mt-2 ${field}`}>
+          {!def.default && <option value="">Choose...</option>}
+          {(def.choices ?? []).map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          id={id}
+          type={def.type === "number" ? "number" : "text"}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          placeholder={def.type === "secret" ? "folder/NAME in the vault" : (def.default ?? (def.type === "list" ? "comma separated" : ""))}
+          spellCheck={false}
+          className={`mt-2 ${field}`}
+        />
+      )}
+      {(def.help || def.type === "secret") && <p className={hint}>{def.help ?? "A vault secret's name; the plugin gets its value."}</p>}
+    </div>
+  );
+}
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -52,8 +96,11 @@ const exampleHosts = JSON.stringify(
   2,
 );
 
-function SourceEditor({ source, onClose, onSaved }: { source: InventorySource | null; onClose: () => void; onSaved: () => void }) {
+function SourceEditor({ source, plugins, onClose, onSaved }: { source: InventorySource | null; plugins: AvailablePlugin[]; onClose: () => void; onSaved: () => void }) {
   const serverAdmin = useIsServerAdmin();
+  const [plugin, setPlugin] = useState(source?.type === "plugin" ? source.plugin : (plugins[0]?.name ?? ""));
+  const [pluginSettings, setPluginSettings] = useState<Record<string, string>>(source?.type === "plugin" ? (source.settings ?? {}) : {});
+  const chosen = plugins.find((p) => p.name === plugin);
   const [kind, setKind] = useState<Kind>(source?.type ?? "static");
   const [name, setName] = useState(source?.name ?? "");
   const [interval, setInterval] = useState(String(source?.interval_seconds ?? 300));
@@ -91,6 +138,10 @@ function SourceEditor({ source, onClose, onSaved }: { source: InventorySource | 
       return { ...common, type: "static", hosts: list as SourceHost[] };
     }
     if (kind === "url") return { ...common, type: "url", url: url.trim(), header: header.trim() || null, secret: secret.trim() || null };
+    if (kind === "plugin") {
+      if (!plugin) throw new Error("Choose a plugin. Server admins install them in Settings > Plugins.");
+      return { ...common, type: "plugin", plugin, settings: Object.fromEntries(Object.entries(pluginSettings).filter(([, v]) => v.trim() !== "")) };
+    }
     return {
       ...common,
       type: "program",
@@ -144,7 +195,7 @@ function SourceEditor({ source, onClose, onSaved }: { source: InventorySource | 
       <form id="source-editor" onSubmit={save} className="space-y-5">
         {error && <ErrorNote>{error}</ErrorNote>}
         {locked && <ErrorNote>A program source runs code on the server, so only server admins can change it.</ErrorNote>}
-        <div role="radiogroup" aria-label="Source type" className="grid grid-cols-3 gap-1 rounded-xl bg-surface-2 p-1">
+        <div role="radiogroup" aria-label="Source type" className="grid grid-cols-2 gap-1 rounded-xl bg-surface-2 p-1 sm:grid-cols-4">
           {kinds.map((k) => {
             const off = k.id === "program" && !serverAdmin;
             return (
@@ -210,6 +261,46 @@ function SourceEditor({ source, onClose, onSaved }: { source: InventorySource | 
                 <input id="src-secret" value={secret} onChange={(e) => setSecret(e.target.value)} placeholder="inventory/CMDB_TOKEN" className={`mt-2 ${field}`} />
               </div>
             </div>
+          </>
+        )}
+        {kind === "plugin" && (
+          <>
+            {plugins.length === 0 ? (
+              <p className="rounded-xl border border-dashed border-line-strong px-4 py-4 text-sm text-muted">No plugins are installed. A server admin can install them, like Amazon EC2, in Settings &gt; Plugins.</p>
+            ) : (
+              <div>
+                <label className={label} htmlFor="src-plugin">
+                  Plugin
+                </label>
+                <select id="src-plugin" value={plugin} disabled={!!source} onChange={(e) => setPlugin(e.target.value)} className={`mt-2 ${field}`}>
+                  {plugins.map((p) => (
+                    <option key={p.name} value={p.name}>
+                      {p.title} {p.version}
+                    </option>
+                  ))}
+                </select>
+                {chosen && (
+                  <p className={hint}>
+                    {chosen.description}{" "}
+                    {chosen.homepage && (
+                      <a href={chosen.homepage} target="_blank" rel="noreferrer" className="font-medium text-accent hover:underline">
+                        Guide
+                      </a>
+                    )}
+                  </p>
+                )}
+              </div>
+            )}
+            {source?.type === "plugin" && !chosen && <ErrorNote>The plugin {source.plugin} isn't installed any more. A server admin can install it in Settings &gt; Plugins.</ErrorNote>}
+            {chosen && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {chosen.settings.map((d) => (
+                  <div key={d.key} className={d.type === "text" && (d.help?.length ?? 0) > 60 ? "sm:col-span-2" : undefined}>
+                    <PluginField def={d} value={pluginSettings[d.key] ?? ""} onChange={(v) => setPluginSettings({ ...pluginSettings, [d.key]: v })} />
+                  </div>
+                ))}
+              </div>
+            )}
           </>
         )}
         {kind === "program" && (
@@ -307,6 +398,7 @@ function SourceEditor({ source, onClose, onSaved }: { source: InventorySource | 
 /** The workspace's inventory sources, for its Admins. */
 export function InventorySources({ onChange }: { onChange: () => void }) {
   const sources = useData(() => api.inventorySources(), [], 15000);
+  const plugins = useData(() => api.availablePlugins(), []);
   const serverAdmin = useIsServerAdmin();
   const [editing, setEditing] = useState<InventorySource | "new" | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -379,6 +471,7 @@ export function InventorySources({ onChange }: { onChange: () => void }) {
                         {k.label}
                         {s.type === "url" && ` · ${s.url.replace(/^https?:\/\//, "").split(/[/?]/)[0]}`}
                         {s.type === "program" && ` · ${s.command}`}
+                        {s.type === "plugin" && ` · ${(plugins.data ?? []).find((p) => p.name === s.plugin)?.title ?? s.plugin}`}
                         {s.ssh && ` · SSH as ${s.ssh.user}`}
                       </span>
                     </span>
@@ -427,7 +520,7 @@ export function InventorySources({ onChange }: { onChange: () => void }) {
           </ul>
         )}
       </div>
-      {editing && <SourceEditor source={editing === "new" ? null : editing} onClose={() => setEditing(null)} onSaved={reload} />}
+      {editing && <SourceEditor source={editing === "new" ? null : editing} plugins={plugins.data ?? []} onClose={() => setEditing(null)} onSaved={reload} />}
     </Card>
   );
 }

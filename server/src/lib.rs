@@ -12,6 +12,7 @@ pub mod firststart;
 pub mod hub;
 pub mod inventory;
 pub mod ssh;
+pub mod plugins;
 pub mod model;
 pub mod notify;
 pub mod oidc;

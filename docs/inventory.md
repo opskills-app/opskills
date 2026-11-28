@@ -75,7 +75,9 @@ A source lists hosts in this format:
 ### What happens to the hosts a source lists
 
 - A host whose `hostname` (or, without one, `name`) matches an **enrolled host's**
-  hostname or name, ignoring case, **adds to that host**: its tags join the host's
+  hostname or name, ignoring case, **adds to that host**. A full name like
+  `ip-10-0-0-5.us-west-2.compute.internal` also matches an agent that reports only
+  `ip-10-0-0-5`, as Ubuntu on EC2 does. The host its tags join the host's
   tags and its attributes fill in what an Admin hasn't set. The Hosts page shows the
   source under the host's system details.
 - Any other host is reached **over SSH** when the source has [SSH settings](ssh.md),
@@ -92,6 +94,10 @@ Removing a source, or turning it off, removes what it added right away.
 
 ### Kinds of source
 
+**Plugin.** An installed [plugin](plugins.md), like **Amazon EC2**, with its own
+settings form. Server admins install plugins in **Settings > Plugins**; any workspace
+Admin can then use them. This is the easy way to list cloud machines.
+
 **List.** Hosts you write in OpSkills, in the format above. Good for a handful of
 machines or attributes you want to keep next to your runbooks.
 
@@ -101,9 +107,9 @@ secret `inventory/CMDB_TOKEN` (the value is hidden in errors). The answer must b
 JSON format above, within 20 seconds and 4 MB. Redirects aren't followed (so the
 header never goes to another server): use the final URL.
 
-**Program.** OpSkills runs a program on the server and reads the document from its
-standard output. This is how inventory plugins work: a plugin is a program that
-prints this format.
+**Program.** OpSkills runs any program on the server and reads the document from its
+standard output, the same protocol [plugins](plugins.md) use. Prefer a plugin when there
+is one: it brings its own settings form and can be used by workspace Admins.
 
 - The command is an absolute path; up to 20 arguments.
 - **Settings** become environment variables: `REGION=eu-west-1` is
@@ -182,6 +188,7 @@ A source's body:
 {"name": "Registry", "type": "url", "url": "https://cmdb.example/hosts.json", "header": "Authorization", "secret": "inventory/CMDB_TOKEN"}
 {"name": "Cloud", "type": "program", "command": "/opt/opskills/plugins/list-hosts", "args": ["--all"], "config": {"REGION": "eu-west-1"}, "secrets": ["cloud/API_TOKEN"]}
 {"name": "Fleet", "type": "static", "hosts": [{"name": "web-1", "hostname": "10.0.0.5"}], "ssh": {"user": "ops", "secret": "ssh/OPS_KEY"}}
+{"name": "AWS", "type": "plugin", "plugin": "ec2", "settings": {"REGIONS": "all"}}
 ```
 
 Unknown fields are refused, so a typo doesn't go unnoticed. Adding or changing a

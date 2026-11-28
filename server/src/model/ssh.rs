@@ -61,6 +61,10 @@ impl SourceSsh {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HostSsh {
+    /// Where SSH connects, when it isn't the host's hostname (like a private IP while the
+    /// hostname is a DNS name).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -73,6 +77,10 @@ pub struct HostSsh {
 
 impl HostSsh {
     pub fn validate(&mut self) -> Result<(), String> {
+        if let Some(a) = &mut self.address {
+            *a = a.trim().to_string();
+            validate_address(a)?;
+        }
         if let Some(u) = &mut self.user {
             *u = u.trim().to_string();
             validate_user(u)?;

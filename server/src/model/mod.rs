@@ -16,6 +16,7 @@ mod workspace;
 mod sign_in;
 mod inventory;
 mod ssh;
+mod plugin;
 
 pub use audit::*;
 pub use schedule::*;
@@ -31,6 +32,7 @@ pub use workspace::*;
 pub use sign_in::*;
 pub use inventory::*;
 pub use ssh::*;
+pub use plugin::*;
 
 /// Serde default for flags that start out on.
 fn yes() -> bool {

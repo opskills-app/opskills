@@ -186,6 +186,13 @@ pub enum SourceKind {
         #[serde(default)]
         secrets: Vec<String>,
     },
+    /// An installed plugin: its settings by key, as its manifest describes them. Secret
+    /// settings hold vault references.
+    Plugin {
+        plugin: String,
+        #[serde(default)]
+        settings: BTreeMap<String, String>,
+    },
 }
 
 impl SourceKind {
@@ -194,6 +201,7 @@ impl SourceKind {
             SourceKind::Static { .. } => "static list",
             SourceKind::Url { .. } => "URL",
             SourceKind::Program { .. } => "program",
+            SourceKind::Plugin { .. } => "plugin",
         }
     }
 
@@ -247,6 +255,14 @@ impl SourceKind {
                     validate_secret_ref(s)?;
                 }
             }
+            // Checked against the plugin's manifest by the API, which has it.
+            SourceKind::Plugin { plugin, settings } => {
+                *plugin = plugin.trim().to_string();
+                super::validate_plugin_name(plugin)?;
+                if settings.len() > 50 {
+                    return Err("At most 50 settings.".into());
+                }
+            }
         }
         Ok(())
     }
@@ -293,8 +309,9 @@ pub fn check_source_fields(v: &serde_json::Value) -> Result<(), String> {
         Some("static") => &["hosts"],
         Some("url") => &["url", "header", "secret"],
         Some("program") => &["command", "args", "config", "secrets"],
-        Some(other) => return Err(format!("{other:?} is not a source type. Use static, url or program.")),
-        None => return Err("Give the source's type: static, url or program.".into()),
+        Some("plugin") => &["plugin", "settings"],
+        Some(other) => return Err(format!("{other:?} is not a source type. Use static, url, program or plugin.")),
+        None => return Err("Give the source's type: static, url, program or plugin.".into()),
     };
     for k in obj.keys() {
         if !["name", "type", "interval_seconds", "enabled", "ssh"].contains(&k.as_str()) && !kind_fields.contains(&k.as_str()) {

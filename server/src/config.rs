@@ -19,6 +19,32 @@ pub struct Config {
     pub audit: Audit,
     pub email: Email,
     pub ssh: Ssh,
+    pub plugins: Plugins,
+}
+
+/// Where plugins come from. Installed plugins live in `<data dir>/plugins`.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Plugins {
+    /// The signed catalog of official plugins (its signature at the same URL plus `.sig`).
+    pub catalog_url: String,
+    /// The catalog's Ed25519 public key, base64. Change it only for a mirror you sign.
+    pub catalog_key: String,
+    /// A folder with more plugins, each in its own subfolder, managed by hand (offline).
+    pub dir: Option<PathBuf>,
+}
+
+/// The public key of the official plugin catalog (opskills-app/plugins).
+pub const OFFICIAL_CATALOG_KEY: &str = "id3YYw7sFhhWhpmBmn+z1ZyENeJRACv4g6QjVh+/5Us=";
+
+impl Default for Plugins {
+    fn default() -> Self {
+        Self {
+            catalog_url: "https://github.com/opskills-app/plugins/releases/download/catalog/catalog.json".into(),
+            catalog_key: OFFICIAL_CATALOG_KEY.into(),
+            dir: None,
+        }
+    }
 }
 
 /// The OpenSSH programs used to reach hosts without the agent.
@@ -238,6 +264,24 @@ fn apply_env(cfg: &mut Config, get: impl Fn(&str) -> Option<String>) -> Result<(
     if let Some(v) = get("OPSKILLS_EMAIL__FROM") {
         cfg.email.from = some(v);
     }
+    if let Some(v) = get("OPSKILLS_SSH__CLIENT") {
+        cfg.ssh.client = v;
+    }
+    if let Some(v) = get("OPSKILLS_SSH__KEYSCAN") {
+        cfg.ssh.keyscan = v;
+    }
+    if let Some(v) = get("OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS") {
+        cfg.ssh.connect_timeout_seconds = v.parse().context("OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS must be a whole number")?;
+    }
+    if let Some(v) = get("OPSKILLS_PLUGINS__CATALOG_URL") {
+        cfg.plugins.catalog_url = v;
+    }
+    if let Some(v) = get("OPSKILLS_PLUGINS__CATALOG_KEY") {
+        cfg.plugins.catalog_key = v;
+    }
+    if let Some(v) = get("OPSKILLS_PLUGINS__DIR") {
+        cfg.plugins.dir = Some(v.into());
+    }
     Ok(())
 }
 
@@ -303,11 +347,18 @@ mod tests {
         apply_env(&mut cfg, |k| match k {
             "OPSKILLS_SERVER__LISTEN" => Some("0.0.0.0:7000".into()),
             "OPSKILLS_LOGS__FORMAT" => Some("pretty".into()),
+            "OPSKILLS_PLUGINS__CATALOG_URL" => Some("https://mirror.example/catalog.json".into()),
+            "OPSKILLS_PLUGINS__DIR" => Some("/opt/opskills/plugins".into()),
+            "OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS" => Some("30".into()),
             _ => None,
         })
         .unwrap();
         assert_eq!(cfg.server.listen, "0.0.0.0:7000");
         assert_eq!(cfg.logs.format, "pretty");
+        assert_eq!(cfg.plugins.catalog_url, "https://mirror.example/catalog.json");
+        assert_eq!(cfg.plugins.catalog_key, OFFICIAL_CATALOG_KEY, "unset keys keep their defaults");
+        assert_eq!(cfg.plugins.dir.as_deref(), Some(std::path::Path::new("/opt/opskills/plugins")));
+        assert_eq!(cfg.ssh.connect_timeout_seconds, 30);
     }
 
     #[test]
