@@ -29,23 +29,27 @@ agent.
 4. Select the key icon next to a host and **Test connection**. The first connection pins
    the host's keys (see below).
 
-The address is the host's `hostname`, or its `name` when it has none. A host whose
-address SSH couldn't take (spaces, or starting with a dash) stays listed.
+The address is the host's `ssh.address`, else its `hostname`, else its `name`. A host
+whose address SSH couldn't take (spaces, or starting with a dash) stays listed.
 
-A host in the source can change the user and port, and give its host keys:
+A host in the source can set its own address, user and port, and give its host keys:
 
 ```json
 {"hosts": [
-  {"name": "web-1", "hostname": "10.0.0.5", "tags": ["web"],
-   "ssh": {"user": "deploy", "port": 2222, "host_keys": ["ssh-ed25519 AAAAC3Nza..."]}}
+  {"name": "web-1", "hostname": "web-1.internal", "tags": ["web"],
+   "ssh": {"address": "10.0.0.5", "user": "deploy", "port": 2222, "host_keys": ["ssh-ed25519 AAAAC3Nza..."]}}
 ]}
 ```
+
+`ssh.address` lets the hostname stay the name an agent would report (for matching),
+while SSH connects to an IP address. The [EC2 plugin](plugins.md) sets it from its
+**Connect to** setting.
 
 **Credentials only come from the source's settings, never from the hosts it lists.**
 The hosts of a URL or program source are whatever that URL or program returns; if they
 could name a vault secret, whoever controls it could have OpenSSH send a password to a
-host of their choosing. A host's `ssh` object may only have `user`, `port` and
-`host_keys`; anything else is refused.
+host of their choosing. A host's `ssh` object may only have `address`, `user`, `port`
+and `host_keys`; anything else is refused.
 
 ## Host keys
 
@@ -99,6 +103,9 @@ A host's pins are dropped when its source stops listing it, or the source is rem
   keyscan = "ssh-keyscan"       # fetches host keys
   connect_timeout_seconds = 15
   ```
+
+  Or, in Docker, the environment variables `OPSKILLS_SSH__CLIENT`,
+  `OPSKILLS_SSH__KEYSCAN` and `OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS`.
 
 ## Good to know
 
