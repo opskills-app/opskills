@@ -496,6 +496,21 @@ function ShareHost({ host, onClose, onShared }: { host: Host; onClose: () => voi
   );
 }
 
+/** A host's attributes in a few words: plain ones (env) before namespaced facts (ec2.az), the rest on hover. */
+function Attributes({ attrs }: { attrs: Record<string, string> }) {
+  const shown = 3;
+  const entries = Object.entries(attrs).sort(([a], [b]) => Number(a.includes(".")) - Number(b.includes(".")) || a.localeCompare(b));
+  return (
+    <span className="mt-1.5 block font-mono text-[11px] break-words text-muted" title={entries.map(([k, v]) => `${k}: ${v}`).join("\n")}>
+      {entries
+        .slice(0, shown)
+        .map(([k, v]) => `${k}:${v}`)
+        .join(" ")}
+      {entries.length > shown && <span className="font-sans font-medium text-ink-2"> +{entries.length - shown} more</span>}
+    </span>
+  );
+}
+
 export function HostsPage() {
   const admin = useCan("admin");
   const workspace = useWorkspace();
@@ -654,13 +669,7 @@ export function HostsPage() {
                 <span className="flex flex-wrap gap-1.5">
                   {h.tags.length ? h.tags.map((t) => <Tag key={t}>{t}</Tag>) : <span className="text-xs text-muted">{h.builtin ? "" : "No tags"}</span>}
                 </span>
-                {Object.keys(h.attributes ?? {}).length > 0 && (
-                  <span className="mt-1.5 block font-mono text-[11px] break-words text-muted" title={Object.entries(h.attributes ?? {}).map(([k, v]) => `${k}: ${v}`).join("\n")}>
-                    {Object.entries(h.attributes ?? {})
-                      .map(([k, v]) => `${k}:${v}`)
-                      .join(" ")}
-                  </span>
-                )}
+                {Object.keys(h.attributes ?? {}).length > 0 && <Attributes attrs={h.attributes ?? {}} />}
               </span>
               <span className="hidden text-muted lg:block">
                 {h.ssh ? (h.ssh.last_ok ? timeAgo(h.ssh.last_ok) : "Never") : h.builtin || h.online ? "Now" : h.reach === "listed" ? "Not reached" : timeAgo(h.last_seen)}

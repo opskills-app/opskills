@@ -4,6 +4,7 @@ import { CopyButton } from "../components/CopyButton";
 import { api, ROLES, SHARED_PREFIX, useData, type ApiToken, type EmailSettings, type OidcSettings, type Role, type SignInSettings, type User } from "../api";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, useCan, useIsServerAdmin, useMe, useSession, useWorkspace } from "../session";
 import { MIN_PASSWORD } from "./ChangePassword";
+import { PluginsCard } from "./Plugins";
 import { timeAgo } from "../format";
 import { Avatar, Button, Card, CardHeader, ErrorNote, Modal, PageHeader } from "../components/ui";
 
@@ -257,8 +258,8 @@ function SignInCard() {
         )}
         <div className="rounded-xl bg-surface-2 p-3 text-xs text-muted">
           At your provider, create a web app (OpenID Connect, authorization code) with this redirect URL:{" "}
-          <span className="inline-flex items-center gap-1 font-mono text-ink-2">
-            {redirect ?? "(set the public URL first)"} {redirect && <CopyButton text={redirect} />}
+          <span className="inline-flex max-w-full flex-wrap items-center gap-1 font-mono break-all text-ink-2">
+            <span className="min-w-0">{redirect ?? "(set the public URL first)"}</span> {redirect && <CopyButton text={redirect} />}
           </span>
           . Then put its client secret in the vault under Vault &gt; Shared (it doesn't need to be shared with any workspace).
         </div>
@@ -1167,7 +1168,7 @@ export function SettingsPage() {
   const serverAdmin = useIsServerAdmin();
   return (
     <>
-      <PageHeader title="Settings" subtitle={serverAdmin ? "Your account and tokens, this workspace, and the server's users, workspaces, sign-in and email." : "Your account and tokens, and this workspace."} />
+      <PageHeader title="Settings" subtitle={serverAdmin ? "Your account and tokens, this workspace, and the server's users, workspaces, sign-in, email and plugins." : "Your account and tokens, and this workspace."} />
       <AccountCard />
       <ApiTokensCard />
       <ThisWorkspaceCard />
@@ -1180,6 +1181,7 @@ export function SettingsPage() {
           <AllTokensCard />
           <SignInCard />
           <EmailCard />
+          <PluginsCard />
         </>
       )}
     </>

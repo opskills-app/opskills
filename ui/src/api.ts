@@ -294,7 +294,67 @@ export interface SourceHost {
 export type SourceKind =
   | { type: "static"; hosts: SourceHost[] }
   | { type: "url"; url: string; header?: string | null; secret?: string | null }
-  | { type: "program"; command: string; args?: string[]; config?: Record<string, string>; secrets?: string[] };
+  | { type: "program"; command: string; args?: string[]; config?: Record<string, string>; secrets?: string[] }
+  | { type: "plugin"; plugin: string; settings?: Record<string, string> };
+
+/** A setting a plugin asks for, from its manifest. */
+export interface PluginSettingDef {
+  key: string;
+  label: string;
+  type: "text" | "number" | "boolean" | "choice" | "list" | "secret";
+  required?: boolean;
+  default?: string;
+  choices?: string[];
+  help?: string;
+}
+
+/** An installed plugin a source can use. */
+export interface AvailablePlugin {
+  name: string;
+  title: string;
+  version: string;
+  description: string;
+  homepage?: string | null;
+  settings: PluginSettingDef[];
+}
+
+export interface InstalledPlugin {
+  name: string;
+  title: string;
+  version: string;
+  description: string;
+  license?: string | null;
+  homepage?: string | null;
+  /** official: from the signed catalog; custom: an upload a server admin confirmed; folder: plugins.dir. */
+  origin: "official" | "custom" | "folder";
+  installed_at: number | null;
+  installed_by: string | null;
+  used_by: { workspace: string; source: string }[];
+  /** A newer catalog version that runs on this server. */
+  update: string | null;
+}
+
+export interface CatalogPlugin {
+  name: string;
+  title: string;
+  type: string;
+  description: string;
+  license: string;
+  homepage: string;
+  /** The newest version that runs on this server, or null. */
+  version: string | null;
+  notes: string | null;
+  newest: { version: string; min_opskills: string } | null;
+}
+
+export interface PluginsOverview {
+  platform: string;
+  opskills: string;
+  installed: InstalledPlugin[];
+  catalog: CatalogPlugin[] | null;
+  catalog_error: string | null;
+  catalog_url: string;
+}
 
 export type SourceInput = SourceKind & { name: string; interval_seconds?: number; enabled?: boolean; ssh?: SourceSsh | null };
 
@@ -678,6 +738,28 @@ export const api = {
     request<{ ok: boolean; output?: string[]; error: string | null; pinned_now: string[] | null; fingerprints?: string[] }>("POST", `/hosts/${encodeURIComponent(id)}/ssh/test`),
   sshKeys: (id: string) => request<{ pinned: string[]; presented: { type: string; fingerprint: string; pinned: boolean }[] }>("GET", `/hosts/${encodeURIComponent(id)}/ssh/keys`),
   acceptSshKeys: (id: string, fingerprints: string[]) => request<{ pinned: string[] }>("POST", `/hosts/${encodeURIComponent(id)}/ssh/accept`, { fingerprints }),
+  plugins: (refresh = false) => request<PluginsOverview>("GET", refresh ? "/plugins?refresh=true" : "/plugins"),
+  availablePlugins: () => request<AvailablePlugin[]>("GET", "/plugins/available"),
+  installPlugin: (name: string, version?: string) => request<{ name: string; title: string; version: string; origin: string }>("POST", "/plugins/install", { name, version }),
+  removePlugin: (name: string) => request<void>("DELETE", `/plugins/${encodeURIComponent(name)}`),
+  uploadPlugin: async (file: File, custom: boolean) => {
+    const res = await fetch(`/api/v1/plugins/upload${custom ? "?custom=true" : ""}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-OpSkills-Request": "1", "Content-Type": "application/gzip" },
+      body: file,
+    });
+    if (!res.ok) {
+      let detail = res.statusText || "Upload failed";
+      try {
+        detail = (await res.json()).detail ?? detail;
+      } catch {
+        /* not JSON */
+      }
+      throw new ApiError(res.status, detail);
+    }
+    return (await res.json()) as { name: string; title: string; version: string; origin: string };
+  },
   setTagRules: (slug: string, rules: TagRule[]) => request<{ rules: TagRule[] }>("PUT", `/workspaces/${encodeURIComponent(slug)}/tag-rules`, { rules }),
   deleteHost: (id: string) => request<void>("DELETE", `/hosts/${encodeURIComponent(id)}`),
   createEnrollmentToken: () => request<{ token: string; expires_at: number }>("POST", "/hosts/enrollment-tokens"),
