@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-export type RunStatus = "pending" | "queued" | "running" | "succeeded" | "failed" | "cancelled" | "skipped";
+export type RunStatus = "pending" | "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "skipped";
 
 /** Writes a file on the step's host. */
 export interface CopyStep {
@@ -22,10 +22,46 @@ export interface CallStep {
   inputs: Record<string, string>;
 }
 
-export type StepKind = "run" | "copy" | "call";
+/** Waits until people approve the run; asked once per run. */
+export interface ApprovalStep {
+  message?: string;
+  /** People with at least this role may approve; Operator when neither role nor users. */
+  role?: Role;
+  users?: string[];
+  required?: number;
+  /** The API also accepts strings like "24h". */
+  timeout_seconds?: number | string | null;
+  allow_starter?: boolean;
+}
 
-export function stepKind(s: { copy?: CopyStep; call?: CallStep }): StepKind {
-  return s.copy ? "copy" : s.call ? "call" : "run";
+export interface Decision {
+  user: string;
+  approved: boolean;
+  comment: string;
+  at: number;
+}
+
+/** An approval a run asked for. */
+export interface Approval {
+  step: number;
+  name: string;
+  message: string;
+  host: string;
+  asked_at: number;
+  deadline: number;
+  required: number;
+  role?: Role;
+  users?: string[];
+  allow_starter: boolean;
+  decisions: Decision[];
+  outcome?: "approved" | "rejected" | "timed_out" | "cancelled";
+  decided_at?: number;
+}
+
+export type StepKind = "run" | "copy" | "call" | "approval";
+
+export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep }): StepKind {
+  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : "run";
 }
 
 export interface Step {
@@ -34,6 +70,7 @@ export interface Step {
   run: string;
   copy?: CopyStep;
   call?: CallStep;
+  approval?: ApprovalStep;
   /** Overrides the runbook's step timeout. The API also accepts strings like "10m". */
   timeout_seconds?: number | string | null;
   /** Further tries after a failure, 0 to 10. */
@@ -95,7 +132,7 @@ export interface Schedule {
   inputs: Record<string, string>;
 }
 
-export type NotifyEvent = "started" | "succeeded" | "failed" | "slow";
+export type NotifyEvent = "started" | "succeeded" | "failed" | "slow" | "waiting";
 
 /** Tell people about runs: by email, or with a JSON POST to a webhook URL. */
 export interface Notification {
@@ -448,6 +485,7 @@ export interface StepResult {
   attempts?: number;
   copy?: CopyStep;
   call?: CallStep;
+  approval?: ApprovalStep;
   /** The run a call step started. */
   child_run_id?: string;
 }
@@ -488,6 +526,9 @@ export interface Run {
   retry_of?: string;
   /** When the retention policy removed this run's output; the run itself is kept. */
   output_removed_at?: number;
+  /** Who started it (also through a token, retry or call); none for schedules and webhooks. */
+  starter?: string;
+  approvals?: Approval[];
 }
 
 /** An inbound webhook: a secret URL that starts a run of one runbook. */
@@ -804,6 +845,8 @@ export const api = {
     return request<RunStats>("GET", `/runs/stats?${q}`);
   },
   deleteRun: (id: string) => request<void>("DELETE", `/runs/${encodeURIComponent(id)}`),
+  answerApproval: (id: string, approve: boolean, comment: string, step?: number) =>
+    request<{ ok: boolean }>("POST", `/runs/${encodeURIComponent(id)}/${approve ? "approve" : "reject"}`, step === undefined ? { comment } : { comment, step }),
   deleteRuns: (ids: string[]) => request<{ deleted: number }>("POST", "/runs/delete", { ids }),
   runHistory: (slug: string) => request<RunHistory>("GET", `/workspaces/${encodeURIComponent(slug)}/history`),
   setRetention: (slug: string, retention: Retention | null) => request<{ retention: Retention | null }>("PUT", `/workspaces/${encodeURIComponent(slug)}/retention`, { retention }),
@@ -904,5 +947,5 @@ export function useData<T>(load: () => Promise<T>, deps: unknown[], pollMs?: num
 }
 
 export function isActive(status: RunStatus) {
-  return status === "queued" || status === "running";
+  return status === "queued" || status === "running" || status === "waiting";
 }

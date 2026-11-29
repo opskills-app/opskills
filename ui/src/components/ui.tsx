@@ -29,7 +29,7 @@ const statusMeta: Record<Status, { label: string; tone: BadgeTone; dot: string; 
   failed: { label: "Failed", tone: "red", dot: "bg-rose-500", Icon: X },
   running: { label: "Running", tone: "blue", dot: "bg-sky-500", Icon: Loader2 },
   queued: { label: "Queued", tone: "gray", dot: "bg-zinc-400", Icon: Clock3 },
-  waiting: { label: "Approval", tone: "amber", dot: "bg-amber-500", Icon: Hand },
+  waiting: { label: "Needs approval", tone: "amber", dot: "bg-amber-500", Icon: Hand },
   cancelled: { label: "Cancelled", tone: "gray", dot: "bg-zinc-500", Icon: Ban },
   pending: { label: "Pending", tone: "gray", dot: "bg-zinc-300", Icon: Clock3 },
   skipped: { label: "Skipped", tone: "gray", dot: "bg-zinc-300", Icon: Ban },

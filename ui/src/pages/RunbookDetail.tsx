@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { ArrowLeft, Copy, FileText, Pencil, Play, Terminal, Trash2, Workflow } from "lucide-react";
+import { ArrowLeft, Copy, FileText, Hand, Pencil, Play, Terminal, Trash2, Workflow } from "lucide-react";
 import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step } from "../api";
 import { inputLabel } from "../components/StartRun";
 import { WebhooksCard } from "../components/Webhooks";
@@ -143,6 +143,22 @@ const pre = "scroll-thin mt-3 overflow-x-auto rounded-lg bg-surface-2 px-3 py-2 
 /** What a step does: its command, the file it writes, or the runbook it calls. */
 function StepBody({ step }: { step: Step }) {
   const runbooks = useData(() => (step.call ? api.runbooks() : Promise.resolve([] as Runbook[])), [step.call?.runbook]);
+  if (step.approval) {
+    const a = step.approval;
+    const role = a.role ?? ((a.users ?? []).length ? undefined : "operator");
+    const words: Record<string, string> = { viewer: "Viewers and up", operator: "Operators and up", editor: "Editors and up", admin: "Admins" };
+    const who = [role ? words[role] : "", (a.users ?? []).join(", ")].filter(Boolean).join(", or ");
+    const need = (a.required ?? 1) > 1 ? `${a.required} approvals` : "approval";
+    return (
+      <>
+        <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
+          <Hand className="size-4 text-muted" /> Waits for {need} from {who}, up to {a.timeout_seconds ? (typeof a.timeout_seconds === "number" ? duration(a.timeout_seconds * 1000) : a.timeout_seconds) : "24h"}
+          {a.allow_starter ? "; whoever started it may approve" : ""}
+        </p>
+        {a.message && <p className="mt-2 rounded-xl bg-surface-2 px-4 py-3 text-sm whitespace-pre-wrap">{a.message}</p>}
+      </>
+    );
+  }
   if (step.copy) {
     const c = step.copy;
     return (

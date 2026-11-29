@@ -11,6 +11,7 @@ const events: { value: NotifyEvent; label: string }[] = [
   { value: "succeeded", label: "Succeeded" },
   { value: "failed", label: "Failed" },
   { value: "slow", label: "Running long" },
+  { value: "waiting", label: "Waiting for approval" },
 ];
 
 export const eventLabel = (e: NotifyEvent) => events.find((x) => x.value === e)?.label ?? e;
