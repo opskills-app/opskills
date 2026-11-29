@@ -110,7 +110,16 @@
           <li><a href="/guides/users/">Add people and give them roles</a></li>
           <li><a href="/guides/workspaces/">Give each team its own workspace</a></li>
           <li><a href="/guides/audit-log/">See who did what in the audit log</a></li>
+        </ul>
+      </details>
+      <details class="side-group" open>
+        <summary>Single sign-on</summary>
+        <ul>
           <li><a href="/guides/sign-in/">Sign in with your identity provider</a></li>
+          <li><a href="/guides/sso-okta/">Single sign-on with Okta</a></li>
+          <li><a href="/guides/sso-entra/">Single sign-on with Microsoft Entra ID</a></li>
+          <li><a href="/guides/sso-google/">Single sign-on with Google Workspace</a></li>
+          <li><a href="/guides/sso-keycloak/">Single sign-on with Keycloak</a></li>
         </ul>
       </details>
       <details class="side-group" open>
@@ -129,7 +138,7 @@
       <div class="page-head">
         <span class="eyebrow">Guides</span>
         <h1>Learn OpSkills step by step</h1>
-        <p class="lede">21 short walkthroughs with a screenshot for each step, from installing the server to running your runbooks across a fleet. Pick one on the left, or start at the top. For every setting and API call, see the <a href="https://github.com/opskills-app/opskills/tree/main/docs" style="color: var(--accent); font-weight: 500">reference docs</a>.</p>
+        <p class="lede">25 short walkthroughs with a screenshot for each step, from installing the server to running your runbooks across a fleet. Pick one on the left, or start at the top. For every setting and API call, see the <a href="https://github.com/opskills-app/opskills/tree/main/docs" style="color: var(--accent); font-weight: 500">reference docs</a>.</p>
       </div>
 
       <section class="group" id="getting-started">
@@ -244,9 +253,36 @@
             <p>Every change, who made it and where; search it or read it from a script.</p>
             <span class="meta">5 minutes</span>
           </a>
+        </div>
+      </section>
+
+      <section class="group" id="sso">
+        <h2>Single sign-on</h2>
+        <p>Let people sign in with the identity provider your company already uses. Free, in the open source edition.</p>
+        <div class="cards">
           <a class="guide-card" href="/guides/sign-in/">
             <h3>Sign in with your identity provider</h3>
-            <p>Okta, Entra ID, Google or any OpenID Connect provider.</p>
+            <p>How single sign-on works in OpSkills, with any OpenID Connect provider.</p>
+            <span class="meta">15 minutes</span>
+          </a>
+          <a class="guide-card" href="/guides/sso-okta/">
+            <h3>Single sign-on with Okta</h3>
+            <p>An OIDC web app in Okta, and the settings OpSkills needs.</p>
+            <span class="meta">15 minutes</span>
+          </a>
+          <a class="guide-card" href="/guides/sso-entra/">
+            <h3>Single sign-on with Microsoft Entra ID</h3>
+            <p>An app registration, a client secret, and the email claim.</p>
+            <span class="meta">15 minutes</span>
+          </a>
+          <a class="guide-card" href="/guides/sso-google/">
+            <h3>Single sign-on with Google Workspace</h3>
+            <p>An OAuth client for your organization only.</p>
+            <span class="meta">15 minutes</span>
+          </a>
+          <a class="guide-card" href="/guides/sso-keycloak/">
+            <h3>Single sign-on with Keycloak</h3>
+            <p>A client in your realm, tested end to end.</p>
             <span class="meta">15 minutes</span>
           </a>
         </div>
