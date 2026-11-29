@@ -66,6 +66,57 @@ own run page links back to the run that called it.
 - Called runs don't wait for a free run slot (`runs.max_concurrent`); they count as
   part of the run that called them.
 
+### Wait for approval
+
+Pauses the run until people approve it, or someone rejects it. In the editor, pick
+**Wait for approval**:
+
+```json
+{"name": "Approve the production deploy", "approval": {
+  "message": "Deploy {{ inputs.version }} to production.",
+  "role": "operator",
+  "users": ["alice"],
+  "required": 2,
+  "timeout_seconds": "8h"
+}}
+```
+
+| Field | Meaning |
+|---|---|
+| `message` | What approvers see; `{{ ... }}` run values are filled in as plain text |
+| `role` | People with at least this role in the workspace may approve: `viewer`, `operator`, `editor` or `admin`. Operator when neither `role` nor `users` is given |
+| `users` | These people may approve too, by user name (or only they, without `role`) |
+| `required` | How many approvals it takes, 1 to 10 (1 by default) |
+| `timeout_seconds` | How long to wait, 1 minute to 30 days, like `8h` or `3d` (24 hours by default) |
+| `allow_starter` | Whoever started the run may approve it too (off by default) |
+
+- While it waits, the run and the step show **Needs approval** (`"status": "waiting"`),
+  and the run page shows the message, how many have approved, the deadline and who
+  may answer, with **Approve** and **Reject** and room for a comment.
+- **Someone else must approve:** the person who started the run can't, unless
+  `allow_starter` is on. A run started by a schedule or a webhook has no starter.
+  API tokens can never approve: a person signed in to the web app must.
+- It takes `required` different people. **One rejection, or no answer in time, stops
+  the run:** it fails, and steps after it don't run, on any host. Cancelling the run
+  while it waits cancels it.
+- **Once per run:** on several hosts, the first host to reach the step asks, and the
+  others wait for the same answer.
+- **It doesn't hold a run slot** while it waits (`runs.max_concurrent`), so other runs
+  go on; it takes one again when approved.
+- Approval steps can't retry, continue on error or have a step timeout; use the
+  approval's own timeout.
+- Each answer is kept with the run (who, when, the comment) and in the audit log
+  (`run.approve`, `run.reject`). Add a notification for **Waiting for approval** to
+  tell approvers in a chat channel or by email.
+- If the server stops while a run waits, the run ends as failed, like any run in
+  progress at a restart.
+
+Through the API, as a signed-in person: `POST /api/v1/runs/{id}/approve` or
+`/reject`, with `{"comment": "..."}` (and `"step"`, the step's index in the runbook,
+when more than one approval is waiting). The run's `approvals` list holds each
+approval with its `decisions` and `outcome` (`approved`, `rejected`, `timed_out` or
+`cancelled`).
+
 ## Inputs
 
 Inputs are values that people fill in when they start a run. A runbook with inputs
@@ -275,8 +326,8 @@ didn't. The last 20 calls are kept and returned by
 
 Tell people about a runbook's runs, by email or in a chat channel. In the editor,
 use **Add notification** under the steps, pick when (**Started**, **Succeeded**,
-**Failed**, **Running long** with a number of minutes) and where, then **Send a
-test** to check it before saving.
+**Failed**, **Running long** with a number of minutes, **Waiting for approval**) and
+where, then **Send a test** to check it before saving.
 
 ```json
 "notifications": [
@@ -287,7 +338,7 @@ test** to check it before saving.
 
 | Field | What it is |
 |---|---|
-| `on` | Any of `started`, `succeeded`, `failed` and `slow` |
+| `on` | Any of `started`, `succeeded`, `failed`, `slow` and `waiting` (an [approval step](#wait-for-approval) is waiting; sent each time a run starts waiting) |
 | `slow_after_seconds` | With `slow`: how long a run may take before it counts as slow. Sent once per run, while it's still running |
 | `webhook` | A URL that gets a JSON `POST` |
 | `headers` | Extra headers for the webhook, up to 10: `[{"name": "X-Api-Key", "value": "{{ secrets.ACME_API_KEY }}"}]` |
@@ -330,7 +381,7 @@ use placeholders, which take the same fields as the default body:
 
 | Placeholder | Value |
 |---|---|
-| `{{ text }}`, `{{ event }}` | The one-line message, and `started`, `succeeded`, `failed` or `slow` |
+| `{{ text }}`, `{{ event }}` | The one-line message, and `started`, `succeeded`, `failed`, `slow` or `waiting` |
 | `{{ runbook.id }}`, `{{ runbook.name }}` | The runbook |
 | `{{ run.id }}`, `{{ run.number }}`, `{{ run.status }}`, `{{ run.trigger }}`, `{{ run.started_by }}`, `{{ run.url }}`, `{{ run.error }}` | The run |
 | `{{ run.started_at }}`, `{{ run.finished_at }}`, `{{ run.duration_seconds }}` | Epoch milliseconds, and seconds |
