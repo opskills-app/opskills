@@ -141,12 +141,23 @@ async function shoot(encoder, page, guide, name, target) {
   await page.waitForTimeout(350);
   let png;
   if (target) {
-    const box = await target.boundingBox();
     const pad = 16;
-    const vp = page.viewportSize();
+    await target.scrollIntoViewIfNeeded();
+    let box = await target.boundingBox();
+    let vp = page.viewportSize();
+    const original = vp;
+    if (box.height + pad * 2 > vp.height) {
+      // Too tall for the window: make the window taller for this one.
+      await page.setViewportSize({ width: vp.width, height: Math.ceil(box.height + pad * 2 + 40) });
+      await target.scrollIntoViewIfNeeded();
+      await page.waitForTimeout(300);
+      box = await target.boundingBox();
+      vp = page.viewportSize();
+    }
     const x = Math.max(0, box.x - pad);
     const y = Math.max(0, box.y - pad);
     png = await page.screenshot({ clip: { x, y, width: Math.min(vp.width - x, box.width + pad * 2), height: Math.min(vp.height - y, box.height + pad * 2) } });
+    if (vp !== original) await page.setViewportSize(original);
   } else {
     png = await page.screenshot();
   }
@@ -368,8 +379,7 @@ guides["many-hosts"] = async ({ browser, encoder, port }) => {
       steps: [{ name: "Release file", run: "if [ \"$(hostname)\" = db-1 ]; then echo 'No /srv/release/2.4.0 on this host' >&2; exit 1; fi; echo 'Release 2.4.0 is here.'" }],
     });
     const failed = await api(ctx, s.base, "POST", `/runbooks/${check.id}/runs`, {});
-    const done = await waitRun(ctx, s.base, failed.id);
-    console.log("  check run:", done.status, done.steps.map((x) => `${x.host_name}=${x.status}`).join(" "));
+    await waitRun(ctx, s.base, failed.id);
 
     await page.goto(`${s.base}/#/runs/${failed.id}`);
     await page.waitForSelector("text=Retry 1 host");
@@ -377,6 +387,296 @@ guides["many-hosts"] = async ({ browser, encoder, port }) => {
     await shoot(encoder, page, "many-hosts", "retry");
   } finally {
     stopFleet();
+    s.stop();
+  }
+};
+
+// Made-up Acme chat (HTTP on port 80) and mail (SMTP on port 25) services on the guides'
+// network, so notifications have somewhere to go. Each request is printed to the log.
+const ACME_SERVICES = `
+import http.server, json, socketserver, threading
+class Chat(http.server.BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("content-length") or 0)).decode(errors="replace")
+        print("CHAT " + json.dumps({"path": self.path, "body": body}), flush=True)
+        self.send_response(200)
+        self.send_header("content-type", "application/json")
+        self.end_headers()
+        self.wfile.write(b'{"ok": true}')
+    def log_message(self, *args):
+        pass
+class Mail(socketserver.StreamRequestHandler):
+    def handle(self):
+        say = lambda text: self.wfile.write((text + "\\r\\n").encode())
+        say("220 mail.acme.example ESMTP")
+        reading, message = False, []
+        for raw in self.rfile:
+            line = raw.decode(errors="replace").rstrip("\\r\\n")
+            if reading:
+                if line == ".":
+                    reading = False
+                    print("MAIL " + json.dumps("\\n".join(message)), flush=True)
+                    message = []
+                    say("250 OK")
+                else:
+                    message.append(line)
+                continue
+            verb = line[:4].upper()
+            if verb == "EHLO":
+                say("250 mail.acme.example")
+            elif verb == "DATA":
+                reading = True
+                say("354 Go ahead")
+            elif verb == "QUIT":
+                say("221 Bye")
+                return
+            else:
+                say("250 OK")
+socketserver.ThreadingTCPServer.allow_reuse_address = True
+threading.Thread(target=socketserver.ThreadingTCPServer(("", 25), Mail).serve_forever, daemon=True).start()
+http.server.ThreadingHTTPServer(("", 80), Chat).serve_forever()
+`;
+
+/** Start the Acme chat and mail services; returns what they received and a stop function. */
+function startAcme() {
+  const name = "guide-acme";
+  try {
+    docker("rm", "-f", name);
+  } catch {}
+  docker("run", "-d", "--name", name, "--network", NET, "--network-alias", "chat.acme.example", "--network-alias", "mail.acme.example", "python:3.13-alpine", "python3", "-u", "-c", ACME_SERVICES);
+  const received = () =>
+    logs(name)
+      .split("\n")
+      .filter((l) => l.startsWith("CHAT ") || l.startsWith("MAIL "))
+      .map((l) => ({ kind: l.slice(0, 4), data: JSON.parse(l.slice(5)) }));
+  return { received, stop: () => docker("rm", "-f", name) };
+}
+
+const desktop = (browser) => browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: "light", timezoneId: "Europe/Berlin" });
+
+/**
+ * Show the page as it looks when browsing at the public address: the web app puts its
+ * own address into some commands, and the guide server runs on 127.0.0.1.
+ */
+async function asPublic(page, base, publicUrl) {
+  await page.evaluate(
+    ([from, to]) => {
+      const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+      for (let n = walk.nextNode(); n; n = walk.nextNode()) if (n.nodeValue.includes(from)) n.nodeValue = n.nodeValue.replaceAll(from, to);
+    },
+    [base, publicUrl],
+  );
+}
+
+/** The card (a rounded white panel) whose heading is `title`. */
+const cardWith = (page, title) => page.locator(`div[class*="rounded-[28px]"]:has(h3:text-is("${title}"))`).last();
+
+guides.schedules = async ({ browser, encoder, port }) => {
+  const s = await startServer("guide-schedules", port);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    const soon = Date.now() + 40_000;
+    const rb = await api(ctx, s.base, "POST", "/runbooks", {
+      name: "Back up the database",
+      description: "Dumps the orders database and uploads it to the backup bucket.",
+      tags: ["backup"],
+      inputs: [{ name: "keep_days", label: "Days to keep", type: "number", default: "14" }],
+      steps: [
+        { name: "Dump the database", run: 'echo "Dumping orders to /var/backups/orders-$(date +%F).sql.gz"; sleep 1; echo "Dumped 1.2 GB."' },
+        { name: "Upload it", run: 'echo "Uploading to s3://acme-backups/orders/"; sleep 1; echo "Uploaded."' },
+        { name: "Remove old backups", run: "echo Removing backups older than {{ inputs.keep_days }} days" },
+      ],
+      schedules: [
+        { name: "nightly", cron: "30 2 * * *", timezone: "Europe/Berlin", inputs: {} },
+        { name: "before the migration", at: soon, timezone: "Europe/Berlin", inputs: { keep_days: "30" } },
+      ],
+    });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/runbooks/${rb.id}/edit`);
+    const editor = page.locator('div.space-y-4:has(> div > h3:text-is("Schedules"))');
+    await page.locator('h3:text-is("Schedules")').scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1500);
+    await shoot(encoder, page, "schedules", "repeat", editor.locator(":scope > div").nth(1));
+    await shoot(encoder, page, "schedules", "once", editor.locator(":scope > div").nth(2));
+    await page.goto(`${s.base}/#/runbooks/${rb.id}`);
+    const card = cardWith(page, "Schedules");
+    await card.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1200);
+    await shoot(encoder, page, "schedules", "runbook", card);
+    let run;
+    for (let i = 0; i < 120 && !run; i++) {
+      const runs = await api(ctx, s.base, "GET", `/runs?runbook_id=${rb.id}`);
+      run = (runs.runs ?? runs)[0];
+      if (!run) await sleep(500);
+    }
+    if (!run) throw new Error("the one-time schedule didn't fire");
+    await waitRun(ctx, s.base, run.id);
+    await page.goto(`${s.base}/#/runs/${run.id}`);
+    await page.waitForSelector("text=Succeeded");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "schedules", "scheduled-run");
+  } finally {
+    s.stop();
+  }
+};
+
+guides.webhooks = async ({ browser, encoder, port }) => {
+  const s = await startServer("guide-webhooks", port, ["-e", "OPSKILLS_SERVER__PUBLIC_URL=https://opskills.acme.example"]);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    const rb = await api(ctx, s.base, "POST", "/runbooks", {
+      name: "Deploy the web app",
+      description: "Deploys a release of the web app. Started by CI when a release is published.",
+      tags: ["deploy"],
+      inputs: [
+        { name: "version", label: "Version", type: "text", required: true, pattern: "^v[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        { name: "commit", label: "Commit", type: "text" },
+      ],
+      steps: [
+        { name: "Fetch the release", run: "echo Fetching release {{ inputs.version }} '(commit {{ inputs.commit }})'; sleep 1" },
+        { name: "Switch to it", run: "echo Switching /srv/web/current to {{ inputs.version }}; sleep 1; echo Done." },
+      ],
+    });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/runbooks/${rb.id}`);
+    const card = cardWith(page, "Webhooks");
+    await card.scrollIntoViewIfNeeded();
+    await card.locator('button:has-text("New")').click();
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.locator("#wh-name").fill("CI releases");
+    await dialog.locator("#wh-in-version").fill("release.tag_name");
+    await dialog.locator("#wh-in-commit").fill("release.target_commitish");
+    await dialog.locator('label:has-text("Require a signature") input').check();
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "webhooks", "new-webhook", dialog);
+    await dialog.locator('button:has-text("Create webhook")').click();
+    await dialog.locator("text=Try it").waitFor();
+    const text = await dialog.innerText();
+    const url = text.match(/\/api\/v1\/hooks\/(owh_\S+)/);
+    const secret = text.match(/Signing secret\s+([0-9a-f]{64})/);
+    await asPublic(page, s.base, "https://opskills.acme.example");
+    await page.waitForTimeout(500);
+    await shoot(encoder, page, "webhooks", "created", dialog);
+    if (!url || !secret) throw new Error("the dialog shows no URL or secret:\n" + text);
+    await dialog.locator('button:has-text("Done")').click();
+    const body = JSON.stringify({ action: "published", release: { tag_name: "v2.4.0", target_commitish: "9f3c2e1", name: "Spring release" } });
+    const { createHmac } = await import("node:crypto");
+    const sig = "sha256=" + createHmac("sha256", secret[1]).update(body).digest("hex");
+    const r = await fetch(`${s.base}/api/v1/hooks/${url[1]}`, { method: "POST", headers: { "content-type": "application/json", "x-hub-signature-256": sig }, body });
+    const started = await r.json();
+    console.log(`  delivery: ${r.status} ${JSON.stringify(started)}`);
+    await waitRun(ctx, s.base, started.run_id ?? started.id);
+    await page.reload();
+    await card.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1200);
+    await shoot(encoder, page, "webhooks", "deliveries", card);
+    await page.goto(`${s.base}/#/runs/${started.run_id ?? started.id}`);
+    await page.waitForSelector("text=Succeeded");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "webhooks", "webhook-run");
+  } finally {
+    s.stop();
+  }
+};
+
+guides.notifications = async ({ browser, encoder, port }) => {
+  const s = await startNetworkedServer("guide-notify", port, "https://opskills.acme.example");
+  const acme = startAcme();
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    await api(ctx, s.base, "POST", "/shared-secrets", { name: "smtp/SMTP_PASSWORD", value: "not-a-real-password", description: "Password of the opskills@acme.example mailbox" });
+    const email = { smtp_host: "mail.acme.example", smtp_port: 587, security: "starttls", username: "opskills@acme.example", password_secret: "shared/smtp/SMTP_PASSWORD", from: "OpSkills <opskills@acme.example>" };
+    await api(ctx, s.base, "PUT", "/settings/email", email);
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const emailCard = cardWith(page, "Email");
+    await emailCard.scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1000);
+    await shoot(encoder, page, "notifications", "email-settings", emailCard);
+    const rules = [
+      { on: ["failed"], webhook: "https://chat.acme.example/hooks/ops-alerts" },
+      { on: ["failed", "slow"], slow_after_seconds: 1800, email: ["oncall@acme.example"] },
+    ];
+    const def = {
+      name: "Check the backups",
+      description: "Checks that last night's backups are there and recent. Tells the on-call team when they aren't.",
+      tags: ["backup"],
+      steps: [
+        { name: "List the backups", run: "echo 'orders-2026-11-28.sql.gz  1.2 GB  2 days ago'" },
+        { name: "Check the newest", run: "echo 'The newest backup is 2 days old; it should be under 1 day.' >&2; exit 1" },
+      ],
+      notifications: rules,
+    };
+    const rb = await api(ctx, s.base, "POST", "/runbooks", def);
+    await page.goto(`${s.base}/#/runbooks/${rb.id}/edit`);
+    const heading = page.locator('h3:text-is("Notifications")');
+    await heading.scrollIntoViewIfNeeded();
+    const editor = page.locator('div.space-y-4:has(> div > h3:text-is("Notifications"))');
+    await page.waitForTimeout(1000);
+    await shoot(encoder, page, "notifications", "rule-chat", editor.locator(":scope > div").nth(1));
+    await shoot(encoder, page, "notifications", "rule-email", editor.locator(":scope > div").nth(2));
+    // Deliver for real to the Acme services on the guides' network (plain HTTP and SMTP;
+    // the settings above are what a real setup looks like).
+    await api(ctx, s.base, "PUT", "/settings/email", { ...email, smtp_port: 25, security: "none", username: null, password_secret: null });
+    await api(ctx, s.base, "PUT", `/runbooks/${rb.id}`, { ...def, notifications: rules.map((n) => (n.webhook ? { ...n, webhook: "http://chat.acme.example/hooks/ops-alerts" } : n)) });
+    const run = await api(ctx, s.base, "POST", `/runbooks/${rb.id}/runs`, {});
+    await waitRun(ctx, s.base, run.id);
+    for (let i = 0; i < 40 && acme.received().length < 2; i++) await sleep(250);
+    await page.goto(`${s.base}/#/runs/${run.id}`);
+    await page.waitForSelector("text=Failed");
+    await page.waitForTimeout(1500);
+    // A taller window, so the run and its notifications fit in one picture.
+    await page.setViewportSize({ width: 1280, height: 960 });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await shoot(encoder, page, "notifications", "sent");
+    for (const r of acme.received()) console.log(`  ${r.kind}: ${JSON.stringify(r.data).slice(0, 900)}`);
+  } finally {
+    acme.stop();
+    s.stop();
+  }
+};
+
+guides["api-tokens"] = async ({ browser, encoder, port }) => {
+  const s = await startServer("guide-tokens", port, ["-e", "OPSKILLS_SERVER__PUBLIC_URL=https://opskills.acme.example"]);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    const rb = await api(ctx, s.base, "POST", "/runbooks", {
+      name: "Deploy the web app",
+      description: "Deploys a release of the web app.",
+      tags: ["deploy"],
+      inputs: [{ name: "version", label: "Version", type: "text", required: true }],
+      steps: [{ name: "Deploy", run: "echo Deploying {{ inputs.version }}; sleep 1; echo Done." }],
+    });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const card = cardWith(page, "API tokens");
+    await card.scrollIntoViewIfNeeded();
+    await card.locator('button:has-text("New token")').click();
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.locator("input").first().fill("CI deploy");
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "api-tokens", "new-token", dialog);
+    await dialog.locator('button:has-text("Create token")').click();
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "api-tokens", "created", dialog);
+    const token = (await dialog.innerText()).match(/osk_\S+/)[0];
+    const r = await fetch(`${s.base}/api/v1/runbooks/${rb.id}/runs`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify({ inputs: { version: "v2.4.0" } }) });
+    const run = await r.json();
+    console.log(`  start: ${r.status} ${JSON.stringify(run).slice(0, 300)}`);
+    await waitRun(ctx, s.base, run.id);
+    await page.goto(`${s.base}/#/runs/${run.id}`);
+    await page.waitForSelector("text=Succeeded");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "api-tokens", "token-run");
+    await page.goto(`${s.base}/#/settings`);
+    await cardWith(page, "API tokens").scrollIntoViewIfNeeded();
+    await page.waitForTimeout(1000);
+    await shoot(encoder, page, "api-tokens", "tokens", cardWith(page, "API tokens"));
+  } finally {
     s.stop();
   }
 };
