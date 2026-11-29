@@ -455,7 +455,60 @@ it links back to the run it retries.
 Through the API: `POST /api/v1/runs/{id}/retry`, with an optional body
 `{"inputs": {...}}` for new or secret values.
 
-## Output limit
+## Output
+
+Each line of output is kept with its time, host, step and stream: `stdout`, `stderr`
+(shown in amber) or `system` (OpSkills' own messages, like "Step 2: restart", retries
+and why a step failed, shown in violet).
+
+### Reading a run's output
+
+The run page streams output live and keeps the newest line in view while **Follow** is
+on; scroll up to read and it stops, scroll back to the end and it follows again.
+
+- **Find in output** searches the whole run as you type, highlights every match and
+  shows where you are (`3/12`); Enter and Shift+Enter, or the arrows, move between
+  matches. The funnel button shows only the matching lines.
+- **Errors** shows only stderr plus the system lines of steps that failed or were
+  cancelled, so you see what went wrong and why the step stopped.
+- Click a step on the left to see only its output; on runs over several hosts, pick a
+  host.
+- Turn line wrapping and times off for long lines or a narrow screen.
+- The download button saves what is shown as a `.log` file.
+
+Long runs stay smooth: lines out of sight aren't drawn until you scroll to them.
+
+### Keeping the exact order
+
+A command's stdout and stderr are two separate pipes, read at the same time. Lines from
+each pipe stay in order, but an error line can show up a few lines before the normal
+output written just before it. That's the price of telling errors apart.
+
+When the order matters more, turn on **Keep exact order** in the runbook's settings
+(`"exact_order": true`). Each step then sends stderr into stdout, so every line stays
+exactly where it was written; errors are no longer shown apart, and the **Errors**
+filter is hidden for those runs. It works the same on the OpSkills server, through the
+agent and over SSH.
+
+### Hiding text in output
+
+Vault secrets used by a run (and each line of a multi-line one) are always replaced with
+`••••••` before output is shown or stored. To hide other text, like a password a tool
+prints or a token in a URL, list regular expressions under **Hide in output**
+(`"mask"`), one per line:
+
+```json
+"mask": ["password=\\S+", "Authorization: .*", "token=[A-Za-z0-9]+"]
+```
+
+Every match is replaced with `••••••`, on every host, before the line is kept. Up to 20
+patterns of up to 200 characters each; a pattern that matches empty text (like `.*`
+alone) is refused, since it would hide nothing useful. The syntax is that of the Rust
+[`regex`](https://docs.rs/regex/latest/regex/#syntax) crate: no look-around or
+back-references. A run keeps the patterns it started with, so changing them later
+doesn't change what earlier runs stored.
+
+### Output limit
 
 A run keeps up to 20,000 lines of output (system lines included). A runbook can set a
 lower limit and choose what happens when a run reaches it:
@@ -466,3 +519,31 @@ lower limit and choose what happens when a run reaches it:
 
 `truncate` (the default) keeps the run going and drops further output. `fail` stops
 the step that is running, skips the rest and marks the run failed.
+
+### Reading output through the API
+
+`GET /api/v1/runs/{id}/logs` returns `{"lines": [...], "more": false, "total": 3004}`:
+up to `limit` lines (5,000 by default, 20,000 at most), `more` when more lines match,
+and `total`, the lines the run has kept. Each line is
+`{"seq", "ts", "step", "host", "stream", "line"}`. It takes these filters, which can be
+combined:
+
+| Parameter | Lines returned |
+|---|---|
+| `after=N` | After sequence number `N`, going forward (for paging and polling) |
+| `tail=N` | The last `N` matching lines |
+| `before=N` | Matching lines before `N`, going back (with `limit`; for paging back from a `tail`) |
+| `step=N` | Of step `N` (its index in the run's `steps`) |
+| `host=NAME` | From one host |
+| `stream=stdout,stderr` | Of these streams (`stdout`, `stderr`, `system`) |
+| `errors=true` | stderr, plus the system lines of steps that failed or were cancelled |
+| `q=TEXT` | Containing this text, ignoring case |
+
+`GET /api/v1/runs/{id}/logs.txt` takes the same filters and downloads the lines as a
+text file, one per line: time, host, step name, stream and text, separated by tabs.
+Add `raw=true` for the text alone:
+
+```bash
+curl -H "Authorization: Bearer $OPSKILLS_TOKEN" \
+  "https://opskills.example.com/api/v1/runs/$RUN/logs.txt?errors=true&raw=true"
+```
