@@ -52,6 +52,43 @@ async function startServer(name, port, extra = []) {
   throw new Error(`${name} didn't start`);
 }
 
+const NET = "opskills-guides";
+
+/** A server on the guides' Docker network, reachable from agents as http://<name>:8080. */
+async function startNetworkedServer(name, port, publicUrl) {
+  try {
+    docker("network", "create", NET);
+  } catch {}
+  return startServer(name, port, ["--network", NET, "-e", `OPSKILLS_SERVER__PUBLIC_URL=${publicUrl}`]);
+}
+
+/** A host in a container, running the agent enrolled with `token`. Returns a stop function. */
+function startAgent(server, name, token, tags) {
+  const container = `guide-host-${name}`;
+  try {
+    docker("rm", "-f", container);
+  } catch {}
+  const script = `ln -s /usr/bin/opskills /tmp/opskills-agent && /tmp/opskills-agent --config /tmp/agent.toml enroll --server http://${server}:8080 --token ${token} --name ${name} --tags ${tags} && exec /tmp/opskills-agent --config /tmp/agent.toml run`;
+  // As root, like the agent on a real host (it keeps its work folder under /var/lib).
+  docker("run", "-d", "--name", container, "--network", NET, "--hostname", name, "--user", "0", "--entrypoint", "sh", IMAGE, "-c", script);
+  return () => docker("rm", "-f", container);
+}
+
+/** Enroll hosts as agents in containers; waits until all are online. */
+async function fleet(ctx, s, server, hosts) {
+  const stops = [];
+  for (const [name, tags] of hosts) {
+    const t = await api(ctx, s.base, "POST", "/hosts/enrollment-tokens", {});
+    stops.push(startAgent(server, name, t.token, tags));
+  }
+  for (let i = 0; i < 80; i++) {
+    const list = await api(ctx, s.base, "GET", "/hosts");
+    if (hosts.every(([n]) => list.some((h) => h.name === n && h.online))) return () => stops.forEach((f) => f());
+    await sleep(250);
+  }
+  throw new Error("hosts never came online");
+}
+
 /** Sign a browser context in as admin, choosing the guide password on the way. */
 async function signIn(ctx, base, password) {
   await ctx.request.post(`${base}/api/v1/auth/login`, { data: { username: "admin", password }, headers: H });
@@ -68,7 +105,7 @@ async function api(ctx, base, method, path, data) {
 }
 
 async function waitRun(ctx, base, id) {
-  for (let i = 0; i < 120; i++) {
+  for (let i = 0; i < 360; i++) {
     const r = await api(ctx, base, "GET", `/runs/${id}`);
     if (!["pending", "queued", "running", "waiting"].includes(r.status)) return r;
     await sleep(250);
@@ -249,6 +286,99 @@ const guides = {
       s.stop();
     }
   },
+};
+
+guides["add-hosts"] = async ({ browser, encoder, port }) => {
+  const s = await startNetworkedServer("guide-srv", port, "https://opskills.acme.example");
+  let stopFleet = () => {};
+  let stopFirst = () => {};
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: "light" });
+    await signIn(ctx, s.base, s.password);
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/hosts`);
+    await page.waitForSelector('button:has-text("Add host")');
+    await shoot(encoder, page, "add-hosts", "hosts-empty");
+    await page.click('button:has-text("Add host")');
+    const dialog = page.locator('[role="dialog"]');
+    await page.waitForTimeout(1200);
+    await shoot(encoder, page, "add-hosts", "add-host", dialog);
+    const token = (await dialog.innerText()).match(/--token (\S+)/)[1];
+    stopFirst = startAgent("guide-srv", "web-1", token, "web,prod");
+    await dialog.locator('button:has-text("Done")').waitFor({ timeout: 30000 });
+    await page.waitForTimeout(500);
+    await shoot(encoder, page, "add-hosts", "add-host-joined", dialog);
+    await dialog.locator('button:has-text("Done")').click();
+    stopFleet = await fleet(ctx, s, "guide-srv", [["web-2", "web,prod"], ["db-1", "db,prod"]]);
+    await page.reload();
+    await page.waitForSelector("text=db-1");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "add-hosts", "hosts");
+  } finally {
+    stopFirst();
+    stopFleet();
+    s.stop();
+  }
+};
+
+guides["many-hosts"] = async ({ browser, encoder, port }) => {
+  const s = await startNetworkedServer("guide-srv", port, "https://opskills.acme.example");
+  let stopFleet = () => {};
+  try {
+    const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2, colorScheme: "light" });
+    await signIn(ctx, s.base, s.password);
+    stopFleet = await fleet(ctx, s, "guide-srv", [["web-1", "web,prod"], ["web-2", "web,prod"], ["web-3", "web,staging"], ["db-1", "db,prod"]]);
+    const rb = await api(ctx, s.base, "POST", "/runbooks", {
+      name: "Restart the web service",
+      description: "Restarts the web service on the production web servers: one first, then the rest one at a time.",
+      tags: ["web"],
+      targets: { filter: "tags:web tags:prod" },
+      rollout: { mode: "batches", batch_size: 1, canary: 1, pause_seconds: 8, on_host_failure: "stop" },
+      steps: [
+        { name: "Take it out of the load balancer", run: "echo \"Draining $(hostname)\"; sleep 1" },
+        { name: "Restart", run: "echo \"Restarting the web service on $(hostname)\"; sleep 1; echo 'Restarted.'" },
+        { name: "Check it answers", run: "echo \"$(hostname) answers on port 80\"" },
+      ],
+    });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/runbooks/${rb.id}/edit`);
+    await page.waitForSelector("text=Rollout");
+    const runOn = page.locator('div.p-6:has([role="radiogroup"][aria-label="Run on"])');
+    await runOn.scrollIntoViewIfNeeded();
+    await page.evaluate(() => window.scrollBy(0, 60));
+    await page.waitForSelector("text=Runs on 2 hosts now");
+    await shoot(encoder, page, "many-hosts", "run-on", runOn);
+    const rolloutCard = page.locator('div.p-6:has([role="radiogroup"][aria-label="Rollout"])');
+    await rolloutCard.scrollIntoViewIfNeeded();
+    await page.evaluate(() => window.scrollBy(0, 80));
+    await shoot(encoder, page, "many-hosts", "rollout", rolloutCard);
+    const run = await api(ctx, s.base, "POST", `/runbooks/${rb.id}/runs`, {});
+    await page.goto(`${s.base}/#/runs/${run.id}`);
+    await page.waitForSelector("text=Waiting 8 seconds before the next hosts.", { timeout: 30000 });
+    await page.waitForTimeout(600);
+    await shoot(encoder, page, "many-hosts", "rolling");
+    await waitRun(ctx, s.base, run.id);
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "many-hosts", "rolled-out");
+    const check = await api(ctx, s.base, "POST", "/runbooks", {
+      name: "Check the release",
+      description: "Checks every production host has the new release.",
+      targets: { tags: ["prod"] },
+      rollout: { mode: "parallel", on_host_failure: "continue" },
+      steps: [{ name: "Release file", run: "if [ \"$(hostname)\" = db-1 ]; then echo 'No /srv/release/2.4.0 on this host' >&2; exit 1; fi; echo 'Release 2.4.0 is here.'" }],
+    });
+    const failed = await api(ctx, s.base, "POST", `/runbooks/${check.id}/runs`, {});
+    const done = await waitRun(ctx, s.base, failed.id);
+    console.log("  check run:", done.status, done.steps.map((x) => `${x.host_name}=${x.status}`).join(" "));
+
+    await page.goto(`${s.base}/#/runs/${failed.id}`);
+    await page.waitForSelector("text=Retry 1 host");
+    await page.waitForTimeout(600);
+    await shoot(encoder, page, "many-hosts", "retry");
+  } finally {
+    stopFleet();
+    s.stop();
+  }
 };
 
 const wanted = process.argv.slice(2);
