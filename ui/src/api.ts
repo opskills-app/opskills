@@ -58,19 +58,51 @@ export interface Approval {
   decided_at?: number;
 }
 
-export type StepKind = "run" | "copy" | "call" | "approval";
+/** A step that sends an HTTP request from the OpSkills server. */
+export interface HttpStep {
+  /** GET, HEAD, POST, PUT, PATCH or DELETE. */
+  method: string;
+  url: string;
+  headers?: Record<string, string>;
+  body?: string;
+  /** Status codes that count as success; any 2xx when empty. */
+  expect?: number[];
+  follow_redirects?: boolean;
+  /** Only in the editor: the header rows as they're typed. Saved as `headers`. */
+  header_rows?: [string, string][];
+  /** Only in the editor: the expected statuses as they're typed. Saved as `expect`. */
+  expect_text?: string;
+}
 
-export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep }): StepKind {
-  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : "run";
+export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
+
+export type StepKind = "run" | "copy" | "call" | "http" | "approval";
+
+export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep; http?: HttpStep }): StepKind {
+  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : s.http ? "http" : "run";
+}
+
+/** The id later steps read a step's outputs by: its own, or one made from its name. */
+export function stepId(step: { id?: string; name: string }, index: number): string {
+  if (step.id?.trim()) return step.id.trim();
+  let out = "";
+  for (const c of step.name.trim()) {
+    if (/[A-Za-z0-9]/.test(c)) out += c.toLowerCase();
+    else if (out && !out.endsWith("_")) out += "_";
+  }
+  return out.slice(0, 40).replace(/_+$/, "") || `step_${index + 1}`;
 }
 
 export interface Step {
+  /** What later steps call this step when they read its outputs; made from the name when left out. */
+  id?: string;
   name: string;
-  /** The shell command; empty for copy and call steps. */
+  /** The shell command; empty for the other kinds of step. */
   run: string;
   copy?: CopyStep;
   call?: CallStep;
   approval?: ApprovalStep;
+  http?: HttpStep;
   /** Overrides the runbook's step timeout. The API also accepts strings like "10m". */
   timeout_seconds?: number | string | null;
   /** Further tries after a failure, 0 to 10. */
@@ -492,8 +524,13 @@ export interface StepResult {
   copy?: CopyStep;
   call?: CallStep;
   approval?: ApprovalStep;
+  http?: HttpStep;
   /** The run a call step started. */
   child_run_id?: string;
+  /** The step's id, for `{{ steps.<id>.outputs.<name> }}`. */
+  id?: string;
+  /** What the step handed on to later steps, with secrets hidden. */
+  outputs?: Record<string, string>;
 }
 
 /** Shown in place of a secret value. */

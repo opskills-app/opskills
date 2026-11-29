@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ArrowLeft, Copy, FileText, Hand, Pencil, Play, Terminal, Trash2, Workflow } from "lucide-react";
-import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step } from "../api";
+import { ArrowLeft, Copy, FileText, Globe, Hand, Pencil, Play, Terminal, Trash2, Workflow } from "lucide-react";
+import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step } from "../api";
 import { inputLabel } from "../components/StartRun";
 import { WebhooksCard } from "../components/Webhooks";
 import { duration, fromNow, runDuration, runNumber, timeAgo, when } from "../format";
@@ -79,6 +79,7 @@ function toYaml(rb: Runbook) {
   lines.push("steps:");
   for (const s of rb.steps) {
     lines.push(`  - name: ${q(s.name)}`);
+    if (s.id) lines.push(`    id: ${s.id}`);
     const block = (key: string, text: string, indent: string) => {
       if (text.includes("\n")) {
         lines.push(`${indent}${key}: |`);
@@ -99,6 +100,24 @@ function toYaml(rb: Runbook) {
         lines.push("      inputs:");
         for (const [k, v] of entries) lines.push(`        ${k}: ${q(v)}`);
       }
+    } else if (s.http) {
+      lines.push("    http:", `      method: ${s.http.method}`, `      url: ${q(s.http.url)}`);
+      const headers = Object.entries(s.http.headers ?? {});
+      if (headers.length) {
+        lines.push("      headers:");
+        for (const [k, v] of headers) lines.push(`        ${k}: ${q(v)}`);
+      }
+      if (s.http.body) block("body", s.http.body, "      ");
+      if (s.http.expect?.length) lines.push(`      expect: [${s.http.expect.join(", ")}]`);
+      if (s.http.follow_redirects) lines.push("      follow_redirects: true");
+    } else if (s.approval) {
+      lines.push("    approval:");
+      if (s.approval.message) block("message", s.approval.message, "      ");
+      if (s.approval.role) lines.push(`      role: ${s.approval.role}`);
+      if (s.approval.users?.length) lines.push(`      users: [${s.approval.users.join(", ")}]`);
+      lines.push(`      required: ${s.approval.required ?? 1}`);
+      if (s.approval.timeout_seconds) lines.push(`      timeout_seconds: ${s.approval.timeout_seconds}`);
+      if (s.approval.allow_starter) lines.push("      allow_starter: true");
     } else {
       block("run", s.run, "    ");
     }
@@ -204,6 +223,26 @@ function StepBody({ step }: { step: Step }) {
           </dl>
         )}
       </div>
+    );
+  }
+  if (step.http) {
+    const h = step.http;
+    const headers = Object.entries(h.headers ?? {});
+    return (
+      <>
+        <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
+          <Globe className="size-4 text-muted" /> Sends a request from the OpSkills server
+          <span className="text-xs text-muted">
+            succeeds on {h.expect?.length ? h.expect.join(", ") : "any 2xx"}
+            {h.follow_redirects ? ", follows redirects" : ""}
+          </span>
+        </p>
+        <pre className={pre}>
+          {h.method} {h.url}
+          {headers.map(([k, v]) => `\n${k}: ${v}`).join("")}
+          {h.body ? `\n\n${h.body}` : ""}
+        </pre>
+      </>
     );
   }
   return <pre className={pre}>{step.run}</pre>;
@@ -427,12 +466,17 @@ export function RunbookDetail({ id }: { id: string }) {
                 <li key={i} className="relative flex gap-4">
                   {i < r.steps.length - 1 && <span className="absolute top-10 bottom-[-12px] left-[19px] w-px bg-line" />}
                   <span className="relative z-10 flex size-10 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
-                    {s.copy ? <FileText className="size-4" /> : s.call ? <Workflow className="size-4" /> : <Terminal className="size-4" />}
+                    {s.copy ? <FileText className="size-4" /> : s.call ? <Workflow className="size-4" /> : s.http ? <Globe className="size-4" /> : s.approval ? <Hand className="size-4" /> : <Terminal className="size-4" />}
                   </span>
                   <Card className="min-w-0 flex-1 p-5 sm:p-6">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-xs font-medium text-muted tabular-nums">{String(i + 1).padStart(2, "0")}</span>
                       <h3 className="font-medium">{s.name}</h3>
+                      {!s.approval && (
+                        <code className="rounded-md bg-surface-2 px-2 py-0.5 font-mono text-[11px] text-muted" title={`Later steps read its outputs as {{ steps.${stepId(s, i)}.outputs.<name> }}`}>
+                          {stepId(s, i)}
+                        </code>
+                      )}
                       {stepOptions(s).map((o) => (
                         <span key={o} className="rounded-md bg-surface-2 px-2 py-0.5 text-[11px] text-muted">
                           {o}

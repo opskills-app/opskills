@@ -123,6 +123,32 @@ const barTone: Record<string, string> = {
   queued: "bg-surface-3",
 };
 
+/** What a step handed on to later steps: each name and value, secrets hidden. */
+function StepOutputs({ step }: { step: StepResult }) {
+  const [all, setAll] = useState(false);
+  const entries = Object.entries(step.outputs ?? {});
+  if (entries.length === 0) return null;
+  const shown = all ? entries : entries.slice(0, 4);
+  return (
+    <div className="mb-1.5 ml-[42px] mr-3 rounded-lg bg-surface-2 px-2.5 py-1.5">
+      <p className="text-[10px] font-semibold tracking-wide text-muted uppercase">Outputs</p>
+      <dl className="mt-0.5 space-y-0.5 font-mono text-[11px]">
+        {shown.map(([name, value]) => (
+          <div key={name} className="flex gap-1.5" title={step.id ? `{{ steps.${step.id}.outputs.${name} }}` : undefined}>
+            <dt className="shrink-0 text-muted">{name}</dt>
+            <dd className={cx("min-w-0", all ? "break-all whitespace-pre-wrap" : "truncate")}>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      {entries.length > 4 && (
+        <button type="button" onClick={() => setAll((a) => !a)} className="mt-1 text-[11px] font-medium text-accent hover:underline">
+          {all ? "Show fewer" : `Show all ${entries.length}`}
+        </button>
+      )}
+    </div>
+  );
+}
+
 export function RunDetail({ id }: { id: string }) {
   const { run, lines, error } = useRunStream(id);
   useFollowWorkspace(run?.workspace);
@@ -440,7 +466,9 @@ export function RunDetail({ id }: { id: string }) {
                       <StepIcon s={s.status} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{s.name}</span>
-                        <span className="block truncate font-mono text-[11px] text-muted">{s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.run.split("\n")[0]}</span>
+                        <span className="block truncate font-mono text-[11px] text-muted">
+                          {s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.http ? `${s.http.method} ${s.http.url}` : s.run.split("\n")[0]}
+                        </span>
                       </span>
                       <span className="text-right text-xs text-muted tabular-nums">
                         {took !== null && <span className="block">{duration(took)}</span>}
@@ -454,6 +482,7 @@ export function RunDetail({ id }: { id: string }) {
                         Open called run #{runNumber(s.child_run_id)} <ArrowUpRight className="size-3" />
                       </a>
                     )}
+                    <StepOutputs step={s} />
                   </li>
                 );
               })}

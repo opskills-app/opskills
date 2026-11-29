@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::filter::HostFilter;
-use crate::template::{self, seconds};
+use crate::template::{self, seconds, Known};
 
 use super::*;
 
@@ -33,18 +33,18 @@ impl CopyStep {
         self.mode.clone().unwrap_or_else(|| if self.secret.is_some() { "0600".into() } else { "0644".into() })
     }
 
-    fn validate(&mut self, secrets: &[String], inputs: &[String]) -> Result<(), String> {
+    fn validate(&mut self, secrets: &[String], known: &Known) -> Result<(), String> {
         self.to = self.to.trim().to_string();
         if self.to.is_empty() || self.to.len() > 4096 || self.to.contains(['\0', '\n', '\r']) || self.to.ends_with('/') {
             return Err("the destination must be a file path of up to 4096 characters, on one line.".into());
         }
-        template::check(&self.to, inputs)?;
+        template::check_known(&self.to, known)?;
         match (&self.content, &self.secret) {
             (Some(c), None) => {
                 if c.len() > MAX_COPY_CONTENT || c.contains('\0') {
                     return Err("the file content must be text of at most 64 KB.".into());
                 }
-                template::check(c, inputs)?;
+                template::check_known(c, known)?;
             }
             (None, Some(s)) => {
                 if !secrets.contains(s) {
@@ -109,12 +109,12 @@ pub const DEFAULT_APPROVAL_TIMEOUT: u64 = 86_400;
 pub const MAX_APPROVAL_TIMEOUT: u64 = 30 * 86_400;
 
 impl ApprovalStep {
-    fn validate(&mut self, inputs: &[String]) -> Result<(), String> {
+    fn validate(&mut self, known: &Known) -> Result<(), String> {
         self.message = self.message.trim().to_string();
         if self.message.chars().count() > 2000 {
             return Err("the approval message must be at most 2000 characters.".into());
         }
-        template::check(&self.message, inputs)?;
+        template::check_known(&self.message, known)?;
         self.users = self.users.iter().map(|u| u.trim().to_lowercase()).filter(|u| !u.is_empty()).collect();
         self.users.sort();
         self.users.dedup();
@@ -144,7 +144,7 @@ impl ApprovalStep {
 pub const MAX_CALL_DEPTH: u32 = 5;
 
 impl CallStep {
-    fn validate(&mut self, inputs: &[String]) -> Result<(), String> {
+    fn validate(&mut self, known: &Known) -> Result<(), String> {
         self.runbook = self.runbook.trim().to_string();
         if self.runbook.is_empty() {
             return Err("choose a runbook to call.".into());
@@ -153,14 +153,135 @@ impl CallStep {
             if value.chars().count() > MAX_INPUT_VALUE {
                 return Err(format!("the value for {name} must be at most {MAX_INPUT_VALUE} characters."));
             }
-            template::check(value, inputs)?;
+            template::check_known(value, known)?;
         }
         Ok(())
     }
 }
 
+/// A step that sends an HTTP request from the OpSkills server, once for each host the
+/// step runs for. Its status and answer become the step's outputs.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HttpStep {
+    /// GET, HEAD, POST, PUT, PATCH or DELETE; GET when left out.
+    #[serde(default = "get")]
+    pub method: String,
+    /// `http://` or `https://`; `{{ ... }}` references are filled in as plain text.
+    pub url: String,
+    /// Request headers; values can use `{{ secrets.NAME }}`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    /// Status codes that count as success; any 2xx when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expect: Vec<u16>,
+    /// Follow redirects (up to 5). Off, a redirect is the answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_redirects: bool,
+}
+
+fn get() -> String {
+    "GET".into()
+}
+
+pub const HTTP_METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"];
+pub const MAX_HTTP_BODY: usize = 64 * 1024;
+const MAX_HTTP_HEADERS: usize = 20;
+/// Headers the request itself sets.
+const RESERVED_HEADERS: &[&str] = &["host", "content-length", "transfer-encoding", "connection"];
+
+impl HttpStep {
+    fn validate(&mut self, known: &Known) -> Result<(), String> {
+        self.method = self.method.trim().to_ascii_uppercase();
+        if self.method.is_empty() {
+            self.method = get();
+        }
+        if !HTTP_METHODS.contains(&self.method.as_str()) {
+            return Err(format!("{:?} is not a method an HTTP step can use. Use {}.", self.method, HTTP_METHODS.join(", ")));
+        }
+        self.url = self.url.trim().to_string();
+        if self.url.is_empty() || self.url.len() > 2000 || self.url.chars().any(|c| c.is_control()) {
+            return Err("the URL must be 1 to 2000 characters, on one line.".into());
+        }
+        // A URL that starts with a reference is checked when the step runs.
+        if !self.url.starts_with("{{") {
+            check_http_url(&template::blank(&self.url))?;
+        }
+        template::check_known(&self.url, known)?;
+        if self.headers.len() > MAX_HTTP_HEADERS {
+            return Err(format!("an HTTP step can send at most {MAX_HTTP_HEADERS} headers."));
+        }
+        let mut headers = BTreeMap::new();
+        for (name, value) in std::mem::take(&mut self.headers) {
+            let name = name.trim().to_string();
+            let token = !name.is_empty() && name.len() <= 100 && name.chars().all(|c| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c));
+            if !token {
+                return Err(format!("{name:?} is not a header name."));
+            }
+            if RESERVED_HEADERS.contains(&name.to_ascii_lowercase().as_str()) {
+                return Err(format!("the {name} header is set by the request itself; leave it out."));
+            }
+            let value = value.trim().to_string();
+            if value.len() > 4096 || value.chars().any(|c| c.is_control()) {
+                return Err(format!("the value of the {name} header must be at most 4096 characters, on one line."));
+            }
+            template::check_known(&value, known)?;
+            if headers.keys().any(|k: &String| k.eq_ignore_ascii_case(&name)) {
+                return Err(format!("the {name} header is listed twice."));
+            }
+            headers.insert(name, value);
+        }
+        self.headers = headers;
+        self.body = self.body.take().filter(|b| !b.is_empty());
+        if let Some(body) = &self.body {
+            if matches!(self.method.as_str(), "GET" | "HEAD") {
+                return Err(format!("a {} request can't have a body.", self.method));
+            }
+            if body.len() > MAX_HTTP_BODY || body.contains('\0') {
+                return Err("the body must be text of at most 64 KB.".into());
+            }
+            template::check_known(body, known)?;
+        }
+        self.expect.sort_unstable();
+        self.expect.dedup();
+        if self.expect.len() > 20 || self.expect.iter().any(|c| !(100..=599).contains(c)) {
+            return Err("expected statuses must be up to 20 codes from 100 to 599, like 200 or 204.".into());
+        }
+        Ok(())
+    }
+
+    /// Whether `status` counts as success.
+    pub fn accepts(&self, status: u16) -> bool {
+        if self.expect.is_empty() { (200..300).contains(&status) } else { self.expect.contains(&status) }
+    }
+
+    /// What it accepts, in words: "a 2xx status" or "200 or 202".
+    pub fn expected(&self) -> String {
+        match self.expect.as_slice() {
+            [] => "a 2xx status".into(),
+            [one] => one.to_string(),
+            [first @ .., last] => format!("{} or {last}", first.iter().map(u16::to_string).collect::<Vec<_>>().join(", ")),
+        }
+    }
+}
+
+/// An address an HTTP step can call.
+pub fn check_http_url(url: &str) -> Result<(), String> {
+    let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).ok_or("the URL must start with https:// or http://.")?;
+    if rest.is_empty() || rest.starts_with('/') || url.contains(char::is_whitespace) {
+        return Err("the URL needs a host name, like https://api.example.com/path, and no spaces.".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Step {
+    /// A short name later steps read this step's outputs by, as
+    /// `{{ steps.<id>.outputs.<name> }}`. Left out, it comes from the step's name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
     pub name: String,
     /// The shell command. Empty when the step copies a file or calls a runbook.
     #[serde(default)]
@@ -171,6 +292,8 @@ pub struct Step {
     pub call: Option<CallStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<ApprovalStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpStep>,
     /// Overrides the runbook's step timeout. Accepts seconds or a duration like "10m".
     #[serde(default, deserialize_with = "seconds::option::deserialize")]
     pub timeout_seconds: Option<u64>,
@@ -184,6 +307,21 @@ pub struct Step {
     #[serde(default)]
     pub continue_on_error: bool,
 }
+
+impl Step {
+    /// The id later steps know this step by: its own, or one made from its name, or
+    /// `step_<number>` when the name gives nothing to go by. `number` counts from 1.
+    pub fn effective_id(&self, number: usize) -> String {
+        match &self.id {
+            Some(id) => id.clone(),
+            None => Some(template::slug(&self.name)).filter(|s| !s.is_empty()).unwrap_or_else(|| format!("step_{number}")),
+        }
+    }
+}
+
+/// Most outputs one step can set, and the longest value.
+pub const MAX_STEP_OUTPUTS: usize = 50;
+pub const MAX_OUTPUT_VALUE: usize = 4096;
 
 pub const MAX_RETRIES: u32 = 10;
 pub const MAX_RETRY_DELAY: u64 = 3600;
@@ -824,6 +962,11 @@ impl RunbookInput {
         if self.steps.is_empty() || self.steps.len() > 50 {
             return Err("A runbook needs 1 to 50 steps.".into());
         }
+        // Secrets by the variable name steps see them under, for `{{ secrets.NAME }}`.
+        let secret_names: Vec<String> = self.secrets.iter().map(|r| secret_env_name(r).to_string()).collect();
+        // Ids of the steps so far: a step can use the outputs of the steps before it.
+        let mut earlier: Vec<String> = Vec::new();
+        let mut own_ids: Vec<String> = Vec::new();
         for (i, step) in self.steps.iter_mut().enumerate() {
             let n = i + 1;
             if step.timeout_seconds.is_some_and(|t| !(1..=MAX_TIMEOUT).contains(&t)) {
@@ -842,29 +985,42 @@ impl RunbookInput {
             if step.name.chars().count() > 100 {
                 return Err(format!("Step {n} name must be at most 100 characters."));
             }
-            let has_command = !step.run.trim().is_empty();
-            if let Some(approval) = step.approval.as_mut() {
-                if has_command || step.copy.is_some() || step.call.is_some() {
-                    return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, or wait for approval."));
+            step.id = step.id.take().map(|id| id.trim().to_string()).filter(|id| !id.is_empty());
+            if let Some(id) = &step.id {
+                if !template::valid_step_id(id) {
+                    return Err(format!("Step {n}: the id {id:?} must be 1 to 40 lower case letters, digits or underscores, like build."));
                 }
+                if own_ids.contains(id) {
+                    return Err(format!("Two steps have the id {id}. Ids must be unique."));
+                }
+                own_ids.push(id.clone());
+            }
+            let known = Known { inputs: &input_names, steps: Some(&earlier), secrets: None };
+            let has_command = !step.run.trim().is_empty();
+            let kinds = usize::from(has_command) + usize::from(step.copy.is_some()) + usize::from(step.call.is_some()) + usize::from(step.approval.is_some()) + usize::from(step.http.is_some());
+            if kinds > 1 {
+                return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, send an HTTP request, or wait for approval."));
+            }
+            if let Some(approval) = step.approval.as_mut() {
                 if step.retries > 0 || step.continue_on_error || step.timeout_seconds.is_some() {
                     return Err(format!("Step {n} waits for approval, so it can't retry, continue on error or have a step timeout; give the approval a timeout instead."));
                 }
-                approval.validate(&input_names).map_err(|e| format!("Step {n}: {e}"))?;
-                continue;
-            }
-            match (has_command, step.copy.as_mut(), step.call.as_mut()) {
-                (true, None, None) => {
-                    if step.run.len() > 20_000 {
-                        return Err(format!("Step {n} command must be at most 20000 characters."));
-                    }
-                    template::check(&step.run, &input_names).map_err(|e| format!("Step {n}: {e}"))?;
+                approval.validate(&known).map_err(|e| format!("Step {n}: {e}"))?;
+            } else if let Some(http) = step.http.as_mut() {
+                http.validate(&Known { secrets: Some(&secret_names), ..known }).map_err(|e| format!("Step {n}: {e}"))?;
+            } else if let Some(copy) = step.copy.as_mut() {
+                copy.validate(&self.secrets, &known).map_err(|e| format!("Step {n}: {e}"))?;
+            } else if let Some(call) = step.call.as_mut() {
+                call.validate(&known).map_err(|e| format!("Step {n}: {e}"))?;
+            } else if has_command {
+                if step.run.len() > 20_000 {
+                    return Err(format!("Step {n} command must be at most 20000 characters."));
                 }
-                (false, Some(copy), None) => copy.validate(&self.secrets, &input_names).map_err(|e| format!("Step {n}: {e}"))?,
-                (false, None, Some(call)) => call.validate(&input_names).map_err(|e| format!("Step {n}: {e}"))?,
-                (false, None, None) => return Err(format!("Step {n} needs a command.")),
-                _ => return Err(format!("Step {n} must do one thing: run a command, copy a file, or call a runbook.")),
+                template::check_known(&step.run, &known).map_err(|e| format!("Step {n}: {e}"))?;
+            } else {
+                return Err(format!("Step {n} needs a command."));
             }
+            earlier.push(step.effective_id(n));
         }
         match self.timeout_seconds {
             Some(t) if !(1..=MAX_TIMEOUT).contains(&t) => return Err("Step timeout must be 1 second to 1 day.".into()),
