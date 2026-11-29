@@ -2,7 +2,7 @@ name: Release
 
 # Version tags (v1.2.3): build the server and agent packages and check them, then
 # attest their build provenance and publish the GitHub release with SHA256SUMS, then
-# deploy the website. The Docker image for the tag is published by docker.yml.
+# start the website's deploy in its own repository. The Docker image for the tag is published by docker.yml.
 # Tags are usually created by tag.yml when a version bump is merged; it starts this
 # workflow on the new tag.
 # Pull requests that change packaging: build and check the packages, publish nothing.
@@ -178,7 +178,26 @@ jobs:
           fi
           echo "### Released [$tag](https://github.com/$GITHUB_REPOSITORY/releases/tag/$tag)" >> "$GITHUB_STEP_SUMMARY"
 
+  # The website is in its own repository. Its deploy puts the latest release on the home
+  # page, so start it now that this release is out. Without the token the release is
+  # still complete; the site just isn't updated until its workflow runs.
   website:
     needs: publish
-    uses: ./.github/workflows/site.yml
-    secrets: inherit
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Start the website's deploy
+        env:
+          GH_TOKEN: ${{ secrets.SITE_DEPLOY_TOKEN }}
+          SITE_REPOSITORY: ${{ vars.SITE_REPOSITORY }}
+        run: |
+          if [ -z "$GH_TOKEN" ] || [ -z "$SITE_REPOSITORY" ]; then
+            echo "::warning::The website wasn't updated: set the SITE_DEPLOY_TOKEN secret and the SITE_REPOSITORY variable. See RELEASING.md."
+            exit 0
+          fi
+          if gh workflow run site.yml --repo "$SITE_REPOSITORY" --ref main; then
+            echo "### Started the website's deploy" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "::warning::Couldn't start the website's deploy. Check that SITE_DEPLOY_TOKEN hasn't expired, then run the website's workflow by hand."
+          fi
