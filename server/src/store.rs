@@ -56,7 +56,7 @@ const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts")
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 8;
+pub const SCHEMA_VERSION: u64 = 9;
 
 /// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
 /// server with a large history would grow into; this is plenty for what OpSkills reads
@@ -71,7 +71,7 @@ type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -197,6 +197,13 @@ fn migrate_approvals(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()
 /// changes, but older versions must refuse the database: they would ignore the switch
 /// and start a runbook that was turned off, on its schedule.
 fn migrate_runbook_switch(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Version 9: HTTP steps, and outputs handed from step to step. Nothing stored changes,
+/// but older versions must refuse the database: they would read an HTTP step as a step
+/// with an empty command and go on as if the request had been sent.
+fn migrate_http_steps(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     Ok(())
 }
 

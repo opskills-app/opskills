@@ -25,7 +25,8 @@ use crate::model::NotifyEvent;
 use crate::notify::Notifier;
 use crate::hub::{AgentMsg, CONTACT_TIMEOUT, End, Hub, Job, JobEnd, PICKUP_TIMEOUT};
 use crate::model::{
-    Approval, ApprovalOutcome, ApprovalStep, CallStep, CopyStep, Decision, FailurePolicy, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, Run, RunHost, Runbook, Status, now_ms, resolve_inputs,
+    Approval, ApprovalOutcome, ApprovalStep, CallStep, CopyStep, Decision, FailurePolicy, HttpStep, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, MAX_OUTPUT_VALUE, MAX_STEP_OUTPUTS, Run, RunHost, Runbook, Status, StepResult,
+    now_ms, resolve_inputs,
 };
 use crate::store::Store;
 use crate::template;
@@ -91,6 +92,9 @@ struct Live {
     lines: Mutex<Vec<LogLine>>,
     /// Approval steps reached so far, by their index in the runbook.
     gates: Mutex<HashMap<usize, Arc<Gate>>>,
+    /// The outputs of a called run, for the call step that started it: each value, and
+    /// the same with this run's secrets hidden.
+    outputs: Mutex<BTreeMap<String, (String, String)>>,
 }
 
 /// An approval step of a run: asked once, answered through the API, and the outcome
@@ -261,19 +265,25 @@ impl Executor {
     /// can't both pass. It looks at this process's runs: several servers sharing a
     /// database would have to make this check there.
     pub fn start(self: &Arc<Self>, run: Run, values: RunValues, alone: bool) -> anyhow::Result<Started> {
+        self.start_live(run, values, alone).map(|(started, _)| started)
+    }
+
+    /// `start`, also giving the started run's live state.
+    fn start_live(self: &Arc<Self>, run: Run, values: RunValues, alone: bool) -> anyhow::Result<(Started, Option<Arc<Live>>)> {
         let (tx, _) = broadcast::channel(4096);
         let (cancel, cancel_rx) = watch::channel(false);
-        let live = Arc::new(Live { runbook_id: run.runbook_id.clone(), called: run.parent.is_some(), tx, cancel, lines: Mutex::new(Vec::new()), gates: Mutex::default() });
+        let live = Arc::new(Live { runbook_id: run.runbook_id.clone(), called: run.parent.is_some(), tx, cancel, lines: Mutex::new(Vec::new()), gates: Mutex::default(), outputs: Mutex::default() });
         {
             let mut all = self.live.lock().unwrap();
             if alone && let Some((busy, _)) = all.iter().find(|(_, l)| l.runbook_id == run.runbook_id && !l.called) {
-                return Ok(Started::Busy(busy.clone()));
+                return Ok((Started::Busy(busy.clone()), None));
             }
             self.store.put_run(&run)?;
             all.insert(run.id.clone(), live.clone());
         }
         let me = self.clone();
         let snapshot = run.clone();
+        let started_live = live.clone();
         tokio::spawn(async move {
             let id = run.id.clone();
             me.clone().execute(run, values, live, cancel_rx).await;
@@ -282,7 +292,7 @@ impl Executor {
                 me.metrics.run_finished(&done);
             }
         });
-        Ok(Started::Run(Box::new(snapshot)))
+        Ok((Started::Run(Box::new(snapshot)), Some(started_live)))
     }
 
     fn publish(&self, live: &Live, run: &Run) {
@@ -407,7 +417,7 @@ impl Executor {
             sh.update(self, |r| range.clone().for_each(|i| r.steps[i].status = Status::Skipped));
             return;
         }
-        let (run_id, run_timeout, finish_anyway, limit_lines, env, template_values, exact_order) = {
+        let (run_id, run_timeout, finish_anyway, limit_lines, env, mut template_values, exact_order) = {
             let r = sh.run.lock().unwrap();
             (r.id.clone(), r.timeout_seconds, r.on_step_failure == FailurePolicy::FinishThenFail, r.output_limit.lines, sh.values.env(&r, host), sh.values.template_values(&r, host), r.exact_order)
         };
@@ -416,6 +426,10 @@ impl Executor {
         let name = host.name.as_str();
         let local = host.id == LOCAL_HOST_ID;
         let workdir = self.work_root.join(&run_id);
+        // The JSON answers of this host's HTTP steps, by step id, for `json.<path>` outputs.
+        let mut answers: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+        // Every output set on this host, later steps winning: what a call step's caller gets.
+        let mut handed_on: BTreeMap<String, (String, String)> = BTreeMap::new();
         // A step failed that doesn't continue on error: this host fails.
         let mut host_failed = false;
         // This host's later steps are skipped.
@@ -458,6 +472,10 @@ impl Executor {
             }
             sh.system(i, name, &format!("Step {number}: {}", step.name));
 
+            // An output this step reads must have been set: otherwise it doesn't run.
+            let missing = resolve_outputs(&step, &mut template_values, &answers).err();
+            let mut answer: Option<serde_json::Value> = None;
+
             // What the step runs: its command, or the script that writes a copied file.
             let prepared = match &step.copy {
                 Some(copy) => copy_script(copy, &template_values, sh.values).map(|(script, extra)| {
@@ -479,15 +497,31 @@ impl Executor {
                     sh.system(i, name, &format!("Attempt {attempt} of {tries}."));
                 }
                 sh.update(self, |r| r.steps[i].attempts = attempt);
+                // Only what the last attempt set counts.
+                sh.sink.lock().unwrap().clear_outputs(i);
+                if let Some(msg) = &missing {
+                    break JobEnd::not_run(msg.clone());
+                }
                 let result = if let Some(approval) = &step.approval {
                     self.approval_step(sh, i, number - 1, &step.name, name, approval, &template_values, &mut cancel_rx).await
+                } else if let Some(http) = &step.http {
+                    let (end, json) = self.http_step(sh, i, name, http, &template_values, timeout, &mut cancel_rx).await;
+                    answer = json;
+                    end
                 } else if let Some(call) = &step.call {
                     let parent = sh.run.lock().unwrap().clone();
                     match self.start_call(&parent, i, host, call, &template_values) {
-                        Ok(child) => {
+                        Ok((child, child_live)) => {
                             sh.system(i, name, &format!("Running \"{}\" as run #{} on {}.", child.runbook_name, run_number(&child.id), name));
                             sh.update(self, |r| r.steps[i].child_run_id = Some(child.id.clone()));
-                            self.wait_child(&child.id, timeout, &mut cancel_rx).await
+                            let end = self.wait_child(&child.id, timeout, &mut cancel_rx).await;
+                            // What the called run's steps handed on comes back as this step's outputs.
+                            let outputs = std::mem::take(&mut *child_live.outputs.lock().unwrap());
+                            let mut sink = sh.sink.lock().unwrap();
+                            for (key, (value, shown)) in &outputs {
+                                sink.set_output(i, name, key, value, shown);
+                            }
+                            end
                         }
                         Err(msg) => JobEnd::not_run(msg),
                     }
@@ -558,7 +592,22 @@ impl Executor {
                 }
             };
 
-            let over_limit = sh.sink.lock().unwrap().limit_hit;
+            let (over_limit, outputs) = {
+                let mut sink = sh.sink.lock().unwrap();
+                (sink.limit_hit, sink.take_outputs(i))
+            };
+            // Later steps on this host read them as `{{ steps.<id>.outputs.<name> }}`.
+            if !step.id.is_empty() {
+                let prefix = format!("steps.{}.outputs.", step.id);
+                template_values.retain(|k, _| !k.starts_with(&prefix));
+                template_values.extend(outputs.iter().map(|(k, (value, _))| (format!("{prefix}{k}"), value.clone())));
+                match answer.take() {
+                    Some(json) => answers.insert(step.id.clone(), json),
+                    None => answers.remove(&step.id),
+                };
+            }
+            let shown: BTreeMap<String, String> = outputs.iter().map(|(k, (_, shown))| (k.clone(), shown.clone())).collect();
+            handed_on.extend(outputs);
             let status = match result.end {
                 End::Exited if result.exit_code == Some(0) => Status::Succeeded,
                 End::Cancelled if !over_limit => Status::Cancelled,
@@ -567,8 +616,10 @@ impl Executor {
             sh.update(self, |r| {
                 let s = &mut r.steps[i];
                 s.finished_at = Some(now_ms());
-                s.exit_code = result.exit_code;
+                // An HTTP step has a status, not an exit code.
+                s.exit_code = if step.http.is_some() { None } else { result.exit_code };
                 s.status = status;
+                s.outputs = shown;
             });
             if status == Status::Succeeded {
                 continue;
@@ -597,6 +648,10 @@ impl Executor {
         }
         if local {
             let _ = std::fs::remove_dir_all(&workdir);
+        }
+        // A called run has one host: what it set goes back to the calling step.
+        if sh.live.called {
+            *sh.live.outputs.lock().unwrap() = handed_on;
         }
         if host_failed {
             let stop = sh.stop_on_host_failure;
@@ -728,7 +783,7 @@ impl Executor {
     }
 
     /// Start the run a call step asks for, on the calling step's host.
-    fn start_call(self: &Arc<Self>, parent: &Run, step: usize, host: &RunHost, call: &CallStep, values: &BTreeMap<String, String>) -> Result<Run, String> {
+    fn start_call(self: &Arc<Self>, parent: &Run, step: usize, host: &RunHost, call: &CallStep, values: &BTreeMap<String, String>) -> Result<(Run, Arc<Live>), String> {
         if parent.depth + 1 > MAX_CALL_DEPTH {
             return Err(format!("Calls can nest at most {MAX_CALL_DEPTH} deep."));
         }
@@ -746,9 +801,73 @@ impl Executor {
         let run_values = self.prepare(&rb, &given).map_err(|e| format!("Could not start \"{}\": {e}", rb.name))?;
         let child = Run::called(&rb, parent, step, host.clone(), &run_values.inputs);
         // A called run is part of its caller: "one run at a time" doesn't apply to it.
-        match self.start(child, run_values, false).map_err(|e| e.to_string())? {
-            Started::Run(run) => Ok(*run),
-            Started::Busy(_) => Err(format!("Could not start \"{}\".", rb.name)),
+        match self.start_live(child, run_values, false).map_err(|e| e.to_string())? {
+            (Started::Run(run), Some(live)) => Ok((*run, live)),
+            _ => Err(format!("Could not start \"{}\".", rb.name)),
+        }
+    }
+
+    /// An HTTP step: this server sends the request, once for the host the step runs for.
+    /// The status and the answer go to the output and become the step's outputs; the
+    /// answer's JSON, if it is JSON, comes back for `json.<path>` references.
+    #[allow(clippy::too_many_arguments)]
+    async fn http_step(&self, sh: &Shared<'_>, i: usize, host: &str, http: &HttpStep, values: &BTreeMap<String, String>, timeout: Duration, cancel_rx: &mut watch::Receiver<bool>) -> (JobEnd, Option<serde_json::Value>) {
+        use crate::http_step::{MAX_RESPONSE, Request, SendError};
+        let masked = |text: &str| sh.sink.lock().unwrap().mask(text);
+        // The runbook's secrets, by the variable names its commands know them by.
+        let mut values = values.clone();
+        values.extend(sh.values.secrets.iter().map(|(name, value)| (format!("secrets.{name}"), value.clone())));
+        // Values go into the URL percent-encoded. The log shows them as they are, so a
+        // secret among them is recognized and hidden.
+        let url = template::expand_url(&http.url, &values);
+        let shown_url = template::expand_plain(&http.url, &values);
+        if let Err(why) = crate::model::check_http_url(&url) {
+            return (JobEnd::not_run(masked(&format!("{shown_url} can't be called: {why}"))), None);
+        }
+        let headers: Vec<(String, String)> = http.headers.iter().map(|(k, v)| (k.clone(), template::expand_plain(v, &values))).collect();
+        if let Some((name, _)) = headers.iter().find(|(_, v)| v.chars().any(|c| c.is_control())) {
+            return (JobEnd::not_run(format!("The value of the {name} header has a line break once its references are filled in.")), None);
+        }
+        let request = Request { method: http.method.clone(), url: url.clone(), headers, body: http.body.as_ref().map(|b| template::expand_body(b, &values)), follow_redirects: http.follow_redirects, timeout };
+        sh.sink.lock().unwrap().note(i, host, &format!("{} {shown_url}", http.method));
+        let sending = tokio::task::spawn_blocking(move || crate::http_step::send(&request));
+        let sent = tokio::select! {
+            done = sending => done.unwrap_or_else(|e| Err(SendError::Failed(format!("The request couldn't be sent: {e}.")))),
+            // The request itself ends on its own, within the step's timeout.
+            _ = wait_cancel(cancel_rx) => return (JobEnd { end: End::Cancelled, exit_code: None, error: None }, None),
+        };
+        let res = match sent {
+            Ok(res) => res,
+            Err(SendError::TimedOut) => return (JobEnd { end: End::TimedOut, exit_code: None, error: None }, None),
+            Err(SendError::Failed(why)) => return (JobEnd::not_run(masked(&why.replace(&url, &shown_url))), None),
+        };
+        let json = res.json();
+        let text = String::from_utf8_lossy(&res.body).into_owned();
+        {
+            let mut sink = sh.sink.lock().unwrap();
+            let size = match res.body.len() {
+                0 => "no body".to_string(),
+                n if n < 1024 => format!("{n} bytes"),
+                n => format!("{:.1} KB", n as f64 / 1024.0),
+            };
+            sink.system(i, host, &format!("{} in {} ms, {size}", res.status_line(), res.took.as_millis()));
+            // An answer is data: a line in it that looks like `::output` sets nothing.
+            for line in text.lines() {
+                sink.line(i, host, "stdout", line);
+            }
+            if res.truncated {
+                sink.system(i, host, &format!("The answer is longer than {} KB; the rest isn't shown or kept.", MAX_RESPONSE / 1024));
+            }
+            sink.set_output(i, host, "status", &res.status.to_string(), &res.status.to_string());
+            if !res.truncated && text.len() <= MAX_OUTPUT_VALUE {
+                let shown = sink.mask(&text);
+                sink.set_output(i, host, "body", &text, &shown);
+            }
+        }
+        if http.accepts(res.status) {
+            (JobEnd { end: End::Exited, exit_code: Some(0), error: None }, json)
+        } else {
+            (JobEnd::not_run(format!("The answer was {}; this step expects {}.", res.status_line(), http.expected())), json)
         }
     }
 
@@ -1029,6 +1148,55 @@ echo "Wrote {bytes} bytes to $dest (mode {mode})""#,
     Ok((script, ("OPSKILLS_COPY_CONTENT".into(), content)))
 }
 
+/// Every piece of a step that can hold `{{ ... }}` references.
+fn step_texts(step: &StepResult) -> Vec<&str> {
+    let mut out = vec![step.run.as_str()];
+    if let Some(copy) = &step.copy {
+        out.push(&copy.to);
+        out.extend(copy.content.as_deref());
+    }
+    if let Some(call) = &step.call {
+        out.extend(call.inputs.values().map(String::as_str));
+    }
+    if let Some(approval) = &step.approval {
+        out.push(&approval.message);
+    }
+    if let Some(http) = &step.http {
+        out.push(&http.url);
+        out.extend(http.headers.values().map(String::as_str));
+        out.extend(http.body.as_deref());
+    }
+    out
+}
+
+/// Make sure every step output `step` reads has a value in `values`, taking places in an
+/// HTTP step's JSON answer from `answers`. An output nobody set is an error: the step
+/// must not run with the reference's own text in its place.
+fn resolve_outputs(step: &StepResult, values: &mut BTreeMap<String, String>, answers: &BTreeMap<String, serde_json::Value>) -> Result<(), String> {
+    for text in step_texts(step) {
+        for (scope, name) in template::references(text) {
+            let key = format!("steps.{name}");
+            if scope != "steps" || values.contains_key(&key) {
+                continue;
+            }
+            let Some((id, output)) = template::step_output(&name) else { continue };
+            if let Some(path) = output.strip_prefix("json.")
+                && let Some(answer) = answers.get(id)
+            {
+                match crate::http_step::json_at(answer, path) {
+                    Some(value) => {
+                        values.insert(key, value);
+                        continue;
+                    }
+                    None => return Err(format!("The answer to step {id} has no {output}.")),
+                }
+            }
+            return Err(format!("The step {id} set no output {output}."));
+        }
+    }
+    Ok(())
+}
+
 /// Why a step attempt didn't succeed, for the run log.
 fn failure_message(result: &JobEnd, timeout: Duration) -> String {
     match result.end {
@@ -1091,7 +1259,13 @@ struct Sink<'a> {
     fail_on_limit: bool,
     /// The limit was reached and the run is being stopped for it.
     limit_hit: bool,
+    /// What each step (by its index in the run) handed on so far: each value, and the
+    /// same with secrets hidden, for the run's record.
+    outputs: HashMap<usize, BTreeMap<String, (String, String)>>,
 }
+
+/// A step hands a value to later steps by printing a line that starts with this.
+const OUTPUT_MARK: &str = "::output ";
 
 pub use crate::model::MASK;
 
@@ -1125,6 +1299,7 @@ impl<'a> Sink<'a> {
             limit,
             fail_on_limit,
             limit_hit: false,
+            outputs: HashMap::new(),
         }
     }
 
@@ -1152,8 +1327,68 @@ impl<'a> Sink<'a> {
         out
     }
 
-    /// One output line from the step at index `step`, on the host named `host`.
+    /// One line a step printed, from the step at index `step` on the host named `host`.
+    /// A line like `::output name=value` sets an output and isn't shown.
     fn push(&mut self, step: usize, host: &str, stream: &str, text: &str) {
+        let Some(rest) = text.strip_prefix(OUTPUT_MARK) else {
+            return self.line(step, host, stream, text);
+        };
+        match rest.split_once('=').map(|(name, value)| (name.trim(), value)) {
+            Some((name, value)) if template::valid_output_name(name) => {
+                // Hide secrets as the line would have them hidden, then take the value again.
+                let masked = self.mask(text);
+                let shown = masked.strip_prefix(OUTPUT_MARK).and_then(|r| r.split_once('=')).filter(|(n, _)| n.trim() == name).map_or(MASK.to_string(), |(_, v)| v.to_string());
+                self.set_output(step, host, name, value, &shown);
+            }
+            _ => {
+                self.line(step, host, stream, text);
+                self.quiet_system(step, host, "That line isn't an output: write ::output name=value, with a name of letters, digits, _ or -.");
+            }
+        }
+    }
+
+    /// Set an output of the step at index `step`: `value` for later steps, `shown` for
+    /// the record. Too long or one too many, it isn't kept, and the log says so.
+    fn set_output(&mut self, step: usize, host: &str, name: &str, value: &str, shown: &str) {
+        let shown = self.mask(shown);
+        let outputs = self.outputs.entry(step).or_default();
+        let note = if value.len() > MAX_OUTPUT_VALUE {
+            outputs.remove(name);
+            format!("The output {name} is longer than {} KB, so it isn't kept.", MAX_OUTPUT_VALUE / 1024)
+        } else if !outputs.contains_key(name) && outputs.len() >= MAX_STEP_OUTPUTS {
+            format!("This step already set {MAX_STEP_OUTPUTS} outputs, so {name} isn't kept.")
+        } else {
+            outputs.insert(name.to_string(), (value.to_string(), shown));
+            format!("Set output {name}.")
+        };
+        self.quiet_system(step, host, &note);
+    }
+
+    /// Forget what the step at index `step` set, before it is tried again.
+    fn clear_outputs(&mut self, step: usize) {
+        self.outputs.remove(&step);
+    }
+
+    /// What the step at index `step` set, now that it has ended.
+    fn take_outputs(&mut self, step: usize) -> BTreeMap<String, (String, String)> {
+        self.outputs.remove(&step).unwrap_or_default()
+    }
+
+    /// A system line that gives way once the run is at its output limit.
+    fn quiet_system(&mut self, step: usize, host: &str, text: &str) {
+        if self.count < self.limit {
+            self.emit(step, host, "system", text);
+        }
+    }
+
+    /// A system line with secrets hidden, for text made from the runbook's values.
+    fn note(&mut self, step: usize, host: &str, text: &str) {
+        let text = self.mask(text);
+        self.emit(step, host, "system", &text);
+    }
+
+    /// One output line, shown as it is with secrets hidden.
+    fn line(&mut self, step: usize, host: &str, stream: &str, text: &str) {
         if self.count >= self.limit {
             if !self.truncated {
                 self.truncated = true;

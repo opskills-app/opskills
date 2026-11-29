@@ -36,6 +36,8 @@ mod history;
 mod metrics;
 mod storage;
 mod approvals;
+mod outputs;
+mod http_steps;
 
 struct TestServer {
     app: Router,

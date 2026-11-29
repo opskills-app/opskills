@@ -47,6 +47,9 @@ machines.
   [Users and roles](users.md) and [Workspaces](workspaces.md).
 - Every API route has an access rule; a route without one is refused, and anything in a
   workspace you don't belong to answers 404.
+- HTTP steps are requests the OpSkills server sends, to addresses the runbook's Editors
+  write. A value from whoever starts a run is percent-encoded into the URL, so it can't
+  change where the request goes, unless the Editor made the whole address an input.
 - Every change is written to the audit log with who made it and how (a user, a token, a
   schedule, a webhook or an agent) and its workspace; server admins and each workspace's
   Admins read it on the **Audit log** page. Secret values never appear in it. See

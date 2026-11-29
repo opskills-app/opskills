@@ -1,18 +1,21 @@
-import { useEffect, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, FileText, Hand, KeyRound, Plus, Save, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow } from "lucide-react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, FileText, Globe, Hand, KeyRound, Plus, Save, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow } from "lucide-react";
 import {
   api,
   defaultRollout,
+  HTTP_METHODS,
   LOCAL_HOST_ID,
   MAX_OUTPUT_LINES,
   runsOnServer,
   secretEnvName,
+  stepId,
   stepKind,
   useData,
   type ApprovalStep,
   type CallStep,
   type CopyStep,
   type FailurePolicy,
+  type HttpStep,
   type InputDef,
   type InputKind,
   type Rollout,
@@ -628,6 +631,20 @@ function StepOptions({ step, index, onChange }: { step: Step; index: number; onC
       </button>
       {open && (
         <div className="mt-3 grid grid-cols-1 gap-4 rounded-xl bg-surface-2/60 p-4 sm:grid-cols-3">
+          <div className="sm:col-span-3">
+            <label className={smallLabel} htmlFor={`st-id-${index}`}>
+              Step id
+            </label>
+            <input
+              id={`st-id-${index}`}
+              value={step.id ?? ""}
+              onChange={(e) => onChange({ id: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 40) })}
+              placeholder={stepId({ name: step.name }, index)}
+              spellCheck={false}
+              className={`mt-1.5 font-mono ${field} bg-surface sm:max-w-xs`}
+            />
+            <p className="mt-1.5 text-xs text-muted">What later steps call this step when they read its outputs. Left empty, it comes from the step's name, so give it one of your own if you may rename the step.</p>
+          </div>
           <div>
             <label className={smallLabel} htmlFor={`st-timeout-${index}`}>
               Timeout
@@ -685,8 +702,139 @@ const kindsOfStep: { id: StepKind; label: string; icon: typeof Terminal }[] = [
   { id: "run", label: "Command", icon: Terminal },
   { id: "copy", label: "Copy a file", icon: FileText },
   { id: "call", label: "Call a runbook", icon: Workflow },
+  { id: "http", label: "HTTP request", icon: Globe },
   { id: "approval", label: "Wait for approval", icon: Hand },
 ];
+
+/** The change that makes `step` a step of kind `k`, keeping what it had of that kind. */
+function asKind(step: Step, k: StepKind): Partial<Step> {
+  return {
+    copy: k === "copy" ? (step.copy ?? { to: "", content: "" }) : undefined,
+    call: k === "call" ? (step.call ?? { runbook: "", inputs: {} }) : undefined,
+    http: k === "http" ? (step.http ?? { method: "GET", url: "" }) : undefined,
+    approval: k === "approval" ? (step.approval ?? { message: "", required: 1 }) : undefined,
+  };
+}
+
+/** How a later step reads one of this step's outputs. */
+function OutputHint({ step, index, children }: { step: Step; index: number; children: (ref: (name: string) => string) => ReactNode }) {
+  const id = stepId(step, index);
+  return <p className="mt-1.5 text-xs text-muted">{children((name) => `{{ steps.${id}.outputs.${name} }}`)}</p>;
+}
+
+const mono = "font-mono text-[11.5px] text-ink-2";
+
+/** An HTTP step's request: method, URL, headers, body and what counts as success. */
+function HttpFields({ http, step, index, secrets, onChange }: { http: HttpStep; step: Step; index: number; secrets: string[]; onChange: (h: HttpStep) => void }) {
+  const rows: [string, string][] = http.header_rows ?? Object.entries(http.headers ?? {});
+  const setRows = (next: [string, string][]) => onChange({ ...http, header_rows: next });
+  const hasBody = !["GET", "HEAD"].includes(http.method);
+  const expectText = http.expect_text ?? (http.expect ?? []).join(", ");
+  return (
+    <div className="mt-4 space-y-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-[130px_minmax(0,1fr)]">
+        <div>
+          <label className={smallLabel} htmlFor={`http-method-${index}`}>
+            Method
+          </label>
+          <select id={`http-method-${index}`} value={http.method} onChange={(e) => onChange({ ...http, method: e.target.value })} className={`mt-1.5 ${field}`}>
+            {HTTP_METHODS.map((m) => (
+              <option key={m}>{m}</option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <label className={smallLabel} htmlFor={`http-url-${index}`}>
+            URL
+          </label>
+          <input
+            id={`http-url-${index}`}
+            required
+            value={http.url}
+            onChange={(e) => onChange({ ...http, url: e.target.value })}
+            placeholder="https://lb.example.com/api/pools/web/members/{{ host.name }}/drain"
+            spellCheck={false}
+            className={`mt-1.5 font-mono ${field}`}
+          />
+        </div>
+      </div>
+      <div>
+        <p className={smallLabel}>Headers</p>
+        <div className="mt-1.5 space-y-2">
+          {rows.map(([name, value], r) => (
+            <div key={r} className="flex items-center gap-2">
+              <input
+                aria-label={`Step ${index + 1} header ${r + 1} name`}
+                value={name}
+                onChange={(e) => setRows(rows.map((row, k) => (k === r ? [e.target.value, row[1]] : row)))}
+                placeholder="Authorization"
+                spellCheck={false}
+                className="h-10 w-2/5 min-w-0 rounded-xl bg-surface-2 px-3 font-mono text-[13px] outline-none focus:ring-2 focus:ring-accent"
+              />
+              <input
+                aria-label={`Step ${index + 1} header ${r + 1} value`}
+                value={value}
+                onChange={(e) => setRows(rows.map((row, k) => (k === r ? [row[0], e.target.value] : row)))}
+                placeholder={secrets.length ? `Bearer {{ secrets.${secrets[0]} }}` : "Bearer {{ secrets.API_TOKEN }}"}
+                spellCheck={false}
+                className="h-10 min-w-0 flex-1 rounded-xl bg-surface-2 px-3 font-mono text-[13px] outline-none focus:ring-2 focus:ring-accent"
+              />
+              <button type="button" onClick={() => setRows(rows.filter((_, k) => k !== r))} className="rounded-lg p-2 text-muted hover:text-rose-600" aria-label={`Remove header ${r + 1}`}>
+                <Trash2 className="size-4" />
+              </button>
+            </div>
+          ))}
+          <button type="button" onClick={() => setRows([...rows, ["", ""]])} className="flex items-center gap-1.5 text-xs font-medium text-muted hover:text-accent">
+            <Plus className="size-3.5" /> Add header
+          </button>
+        </div>
+      </div>
+      {hasBody && (
+        <div>
+          <label className={smallLabel} htmlFor={`http-body-${index}`}>
+            Body
+          </label>
+          <textarea
+            id={`http-body-${index}`}
+            value={http.body ?? ""}
+            onChange={(e) => onChange({ ...http, body: e.target.value })}
+            placeholder={'{"wait": true, "host": "{{ host.name }}"}'}
+            rows={Math.min(12, Math.max(3, (http.body ?? "").split("\n").length + 1))}
+            spellCheck={false}
+            className="mt-1.5 w-full resize-y rounded-xl bg-term px-4 py-3 font-mono text-[13px] leading-relaxed text-term-ink outline-none placeholder:text-white/30 focus:ring-2 focus:ring-accent"
+          />
+          <p className="mt-1.5 text-xs text-muted">A JSON body is sent as JSON, and values are filled in inside its strings, so quotes in a value can't break it. Anything else is sent as text. Up to 64 KB.</p>
+        </div>
+      )}
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label className={smallLabel} htmlFor={`http-expect-${index}`}>
+            Statuses that count as success
+          </label>
+          <input id={`http-expect-${index}`} value={expectText} onChange={(e) => onChange({ ...http, expect_text: e.target.value })} placeholder="Any 2xx" spellCheck={false} className={`mt-1.5 ${field}`} />
+        </div>
+        <label className="flex items-start gap-2 self-end pb-2 text-sm">
+          <input type="checkbox" checked={!!http.follow_redirects} onChange={(e) => onChange({ ...http, follow_redirects: e.target.checked })} className="mt-0.5 size-4 accent-accent" />
+          <span>
+            Follow redirects
+            <span className="block text-xs text-muted">Off, a redirect is the answer.</span>
+          </span>
+        </label>
+      </div>
+      <p className="text-xs text-muted">
+        The OpSkills server sends the request, once for each host the step runs for; nothing is needed on the hosts. The URL, headers and body can use run values like {"{{ host.name }}"}, and this runbook's secrets as{" "}
+        <code className={mono}>{`{{ secrets.${secrets[0] ?? "NAME"} }}`}</code>.
+      </p>
+      <OutputHint step={step} index={index}>
+        {(ref) => (
+          <>
+            Later steps read the answer as <code className={mono}>{ref("status")}</code>, <code className={mono}>{ref("body")}</code> and, from a JSON answer, a place in it like <code className={mono}>{ref("json.id")}</code>.
+          </>
+        )}
+      </OutputHint>
+    </div>
+  );
+}
 
 function StepKindSwitch({ kind, index, onChange }: { kind: StepKind; index: number; onChange: (k: StepKind) => void }) {
   return (
@@ -922,17 +1070,33 @@ function CallFields({ call, index, runbooks, onChange }: { call: CallStep; index
 }
 
 /** Drop the fields of the kinds a step isn't, so the API sees exactly one. */
-function cleanStep(s: Step): Step {
+function cleanStep(step: Step): Step {
+  // An id left empty comes from the step's name.
+  const s: Step = { ...step, id: step.id?.trim() || undefined };
   const kind = stepKind(s);
+  if (kind === "http") {
+    const h = s.http!;
+    const http: HttpStep = { method: h.method, url: h.url.trim() };
+    const rows = (h.header_rows ?? Object.entries(h.headers ?? {})).filter(([name]) => name.trim());
+    if (rows.length) http.headers = Object.fromEntries(rows.map(([name, value]) => [name.trim(), value]));
+    if (h.body && !["GET", "HEAD"].includes(h.method)) http.body = h.body;
+    const expect = (h.expect_text ?? (h.expect ?? []).join(","))
+      .split(/[\s,]+/)
+      .filter(Boolean)
+      .map(Number);
+    if (expect.length) http.expect = expect;
+    if (h.follow_redirects) http.follow_redirects = true;
+    return { ...s, run: "", copy: undefined, call: undefined, approval: undefined, http };
+  }
   if (kind === "copy") {
     const c = s.copy!;
     const copy: CopyStep = c.secret !== undefined ? { to: c.to, secret: c.secret } : { to: c.to, content: c.content ?? "" };
     if (c.mode?.trim()) copy.mode = c.mode.trim();
-    return { ...s, run: "", call: undefined, copy };
+    return { ...s, run: "", call: undefined, approval: undefined, http: undefined, copy };
   }
   if (kind === "call") {
     const inputs = Object.fromEntries(Object.entries(s.call!.inputs).filter(([, v]) => v !== ""));
-    return { ...s, run: "", copy: undefined, approval: undefined, call: { runbook: s.call!.runbook, inputs } };
+    return { ...s, run: "", copy: undefined, approval: undefined, http: undefined, call: { runbook: s.call!.runbook, inputs } };
   }
   if (kind === "approval") {
     const a = s.approval!;
@@ -944,7 +1108,7 @@ function cleanStep(s: Step): Step {
     // Approval steps don't retry, continue on error or take a step timeout.
     return { name: s.name, run: "", approval };
   }
-  return { ...s, copy: undefined, call: undefined, approval: undefined };
+  return { ...s, copy: undefined, call: undefined, approval: undefined, http: undefined };
 }
 
 export function RunbookEditor({ id, template }: { id?: string; template?: string }) {
@@ -1119,22 +1283,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                   </button>
                 </div>
               </div>
-              <StepKindSwitch
-                kind={stepKind(step)}
-                index={i}
-                onChange={(k) =>
-                  setStep(
-                    i,
-                    k === "run"
-                      ? { copy: undefined, call: undefined, approval: undefined }
-                      : k === "copy"
-                        ? { call: undefined, approval: undefined, copy: step.copy ?? { to: "", content: "" } }
-                        : k === "call"
-                          ? { copy: undefined, approval: undefined, call: step.call ?? { runbook: "", inputs: {} } }
-                          : { copy: undefined, call: undefined, approval: step.approval ?? { message: "", required: 1 } },
-                  )
-                }
-              />
+              <StepKindSwitch kind={stepKind(step)} index={i} onChange={(k) => setStep(i, asKind(step, k))} />
               {stepKind(step) === "run" && (
                 <textarea
                   value={step.run}
@@ -1146,6 +1295,16 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                   className="mt-4 w-full resize-y rounded-xl bg-term px-4 py-3 font-mono text-[13px] leading-relaxed text-term-ink outline-none placeholder:text-white/30 focus:ring-2 focus:ring-accent"
                 />
               )}
+              {stepKind(step) === "run" && (
+                <OutputHint step={step} index={i}>
+                  {(ref) => (
+                    <>
+                      To hand a value to later steps, print <code className={mono}>{'echo "::output version=1.2.3"'}</code>; they read it as <code className={mono}>{ref("version")}</code>.
+                    </>
+                  )}
+                </OutputHint>
+              )}
+              {step.http && <HttpFields http={step.http} step={step} index={i} secrets={input.secrets.map(secretEnvName)} onChange={(http) => setStep(i, { http })} />}
               {step.copy && (
                 <CopyFields
                   copy={step.copy}
@@ -1156,6 +1315,15 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                 />
               )}
               {step.call && <CallFields call={step.call} index={i} runbooks={(others.data ?? []).filter((r) => r.id !== id)} onChange={(call) => setStep(i, { call })} />}
+              {step.call && (
+                <OutputHint step={step} index={i}>
+                  {(ref) => (
+                    <>
+                      What the called runbook's steps hand on comes back as this step's outputs, like <code className={mono}>{ref("name")}</code>.
+                    </>
+                  )}
+                </OutputHint>
+              )}
               {step.approval && <ApprovalFields approval={step.approval} index={i} onChange={(approval) => setStep(i, { approval })} />}
               {!step.approval && <StepOptions step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
             </Card>
@@ -1358,6 +1526,9 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
               </li>
               <li>
                 <code className="font-mono text-xs">{"{{ host.name }}"}</code>, <code className="font-mono text-xs">{"{{ host.attr.env }}"}</code>, <code className="font-mono text-xs">{"{{ run.id }}"}</code> and <code className="font-mono text-xs">{"{{ inputs.x }}"}</code> in a command become quoted values.
+              </li>
+              <li>
+                A step hands a value to later steps by printing <code className="font-mono text-xs">::output name=value</code>; they read it as <code className="font-mono text-xs">{"{{ steps.<id>.outputs.name }}"}</code>.
               </li>
               <li>A step that exits with a non-zero code fails. What happens next is set under "When a step fails".</li>
             </ul>

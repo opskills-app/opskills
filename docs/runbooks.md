@@ -1,9 +1,10 @@
 # Writing runbooks
 
 A runbook is a list of steps. A step runs a shell command, copies a file to its
-host, or calls another runbook. This guide covers the parts that make a runbook
-reusable and safe to run: step types, inputs, run values, step options, and what
-happens when a step fails.
+host, calls another runbook, sends an HTTP request, or waits for approval. This guide
+covers the parts that make a runbook reusable and safe to run: step types, inputs, run
+values, outputs handed from step to step, step options, and what happens when a step
+fails.
 
 Everything here works from the runbook editor in the web app and from the API
 (`POST /api/v1/runbooks`, `PUT /api/v1/runbooks/{id}`).
@@ -83,6 +84,64 @@ own run page links back to the run that called it.
 - A runbook that others call can't be deleted until those calls are removed.
 - Called runs don't wait for a free run slot (`runs.max_concurrent`); they count as
   part of the run that called them.
+- What the called runbook's steps hand on comes back as the call step's
+  [outputs](#step-outputs).
+
+### Send an HTTP request
+
+Calls another system's API: take a host out of a load balancer, open a ticket, tell a
+deploy tracker. In the editor, pick **HTTP request**:
+
+```json
+{"name": "Drain from the load balancer", "http": {
+  "method": "POST",
+  "url": "https://lb.acme.example/api/pools/web/members/{{ host.name }}/drain",
+  "headers": {"Authorization": "Bearer {{ secrets.LB_TOKEN }}"},
+  "body": "{\"wait\": true}",
+  "expect": [200, 202]
+}}
+```
+
+| Field | What it is |
+|---|---|
+| `method` | `GET` (the default), `HEAD`, `POST`, `PUT`, `PATCH` or `DELETE` |
+| `url` | The address, starting with `https://` or `http://` |
+| `headers` | Up to 20 request headers |
+| `body` | What to send, up to 64 KB. Not for `GET` and `HEAD` |
+| `expect` | The status codes that count as success, like `[200, 202]`. Any 2xx when left out |
+| `follow_redirects` | Follow up to 5 redirects. Off by default: a redirect is then the answer |
+
+- **The OpSkills server sends the request**, not the host. Nothing is needed on your
+  hosts, and a host doesn't even have to be online. It is sent once for each host the
+  step runs for, so `{{ host.name }}` names the host being worked on. The server must
+  be able to reach the address, and an `https://` address needs a certificate from a
+  public certificate authority.
+- **Values.** The URL, headers and body can use the run's values (`{{ inputs.x }}`,
+  `{{ host.name }}`, [step outputs](#step-outputs)) and the runbook's secrets as
+  `{{ secrets.NAME }}`, by the name commands know them by: `prod/lb/LB_TOKEN` is
+  `{{ secrets.LB_TOKEN }}`. Select the secret under the runbook's secrets first.
+- **In the URL, each value is one piece.** It is percent-encoded, so a space, a slash
+  or a question mark in an input can't change where the request goes. A reference at
+  the very start of the URL is used as written, for an address that comes from an
+  input: `{{ inputs.api }}/pools`.
+- **A JSON body stays JSON.** Values are filled in inside its strings and escaped, so
+  quotes or line breaks in a value can't break it. It is sent as `application/json`;
+  any other body is sent as `text/plain`. Set a `Content-Type` header to say otherwise.
+- **The answer goes to the output**: the status, how long it took, and the first 64 KB
+  of what came back, with secrets masked like any output. If an API answers with
+  something to keep out of the log, like a new token, add a
+  [masking pattern](#hiding-text-in-output) for it.
+- **The step fails** when the status isn't one it expects, when nothing answers within
+  the step's timeout, or when the request can't be sent. Retries and continue on error
+  work as for any step.
+- **Its outputs** are `status`, `body` (an answer of up to 4 KB) and, when the answer is
+  JSON, any place in it as `json.<path>`:
+  `{{ steps.drain_from_the_load_balancer.outputs.json.member.id }}`. Items of a list
+  go by position, from 0: `json.items.0.name`. A step that reads a place the answer
+  doesn't have fails before it runs.
+
+Whoever can edit runbooks can already run commands on the OpSkills server, so an HTTP
+step reaches nothing they couldn't reach before.
 
 ### Wait for approval
 
@@ -195,6 +254,7 @@ the quote marks in the value. Write it bare, as above.
 | `{{ host.attr.<key> }}` | The host's [attribute](inventory.md#attributes), like `{{ host.attr.env }}`; empty when the host doesn't have it |
 | `{{ run.id }}`, `{{ run.started_by }}` | This run, and who started it |
 | `{{ runbook.id }}`, `{{ runbook.name }}` | This runbook |
+| `{{ steps.<id>.outputs.<name> }}` | What an earlier step handed on; see [Step outputs](#step-outputs) |
 
 Saving a runbook checks every reference, so a misspelled input name is caught
 before anything runs. Other uses of double braces, like the Go templates in
@@ -214,6 +274,54 @@ part of their name: `prod/db/DB_PASSWORD` is `$DB_PASSWORD`. A runbook uses the 
 of its own [workspace](workspaces.md) and the shared secrets shared with it
 (`shared/...`); a choice input can pick a secret's folder, like
 `{{ inputs.env }}/DB_PASSWORD`. See [Vault](vault.md).
+
+## Step outputs
+
+A step can hand values to the steps after it on the same host. In a command, print a
+line that starts with `::output`, then a name, `=` and the value:
+
+```sh
+echo "::output version=$(cat VERSION)"
+```
+
+Later steps read it through the step's id:
+
+```sh
+./deploy.sh {{ steps.build.outputs.version }}
+```
+
+- **Every step has an id.** It comes from the step's name (`Build the app` is
+  `build_the_app`), or you set one: **Options > Step id** in the editor, `"id": "build"`
+  in the API. An id is up to 40 lower case letters, digits or underscores. The runbook
+  page shows each step's id next to its name. Give a step an id of its own if you may
+  rename it later.
+- **A reference works like any other**: in a command it becomes one quoted shell word,
+  and it works in a copied file's content, a called runbook's inputs, an approval
+  message and an HTTP step.
+- **The `::output` line isn't shown.** The output says `Set output version.` in its
+  place. The run page lists each step's outputs under the step, and `GET /runs/{id}`
+  has them in each step's `outputs`, with the step's `id`.
+- **A value is one line of up to 4 KB**, and a step can set up to 50 outputs. A name is
+  letters, digits, `_` or `-`, starting with a letter or `_`. Setting a name again
+  replaces its value. For more than that, write a file in the working folder: the steps
+  of a run on a host share it.
+- **Saving checks references**: an output must come from a step before the one that
+  reads it.
+- **A step doesn't run without its outputs.** If a step reads an output that was never
+  set, it fails with `The step build set no output version.` instead of running with a
+  hole in its command.
+- **Each host has its own.** On several hosts, a step reads what the earlier steps set
+  on its own host.
+- **Only the last try counts** when a step is retried.
+- **Secrets stay hidden.** If a value holds a vault secret, or matches one of the
+  runbook's [masking patterns](#hiding-text-in-output), the run's record shows
+  `••••••` in its place, while later steps still get the real value. Anything else you
+  put in an output is kept with the run and shown on its page, so don't hand on a
+  secret that nothing masks.
+- **[Call steps](#call-another-runbook)** get the outputs the called runbook's steps
+  set; when two of its steps use the same name, the later one wins.
+- **[HTTP steps](#send-an-http-request)** set `status` and `body`, and offer
+  `json.<path>` for a JSON answer.
 
 ## Step options
 

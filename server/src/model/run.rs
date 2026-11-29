@@ -9,6 +9,9 @@ use super::*;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StepResult {
+    /// The id later steps read this step's outputs by; empty in runs from before outputs.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub id: String,
     pub name: String,
     pub run: String,
     #[serde(default = "local_id")]
@@ -37,9 +40,14 @@ pub struct StepResult {
     pub call: Option<CallStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<ApprovalStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http: Option<HttpStep>,
     /// The run a call step started (its latest attempt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_run_id: Option<String>,
+    /// What the step handed on to later steps, with secrets hidden as in the output.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub outputs: BTreeMap<String, String>,
 }
 
 /// The run and step that started a run through a call step.
@@ -277,7 +285,8 @@ impl Run {
             steps: hosts
                 .iter()
                 .flat_map(|h| {
-                    runbook.steps.iter().map(move |s| StepResult {
+                    runbook.steps.iter().enumerate().map(move |(n, s)| StepResult {
+                        id: s.effective_id(n + 1),
                         name: s.name.clone(),
                         run: s.run.clone(),
                         host_id: h.id.clone(),
@@ -294,7 +303,9 @@ impl Run {
                         copy: s.copy.clone(),
                         call: s.call.clone(),
                         approval: s.approval.clone(),
+                        http: s.http.clone(),
                         child_run_id: None,
+                        outputs: BTreeMap::new(),
                     })
                 })
                 .collect(),
