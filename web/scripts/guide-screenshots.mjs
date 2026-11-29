@@ -144,6 +144,11 @@ async function shoot(encoder, page, guide, name, target) {
   if (target) {
     const pad = 16;
     await target.scrollIntoViewIfNeeded();
+    // Keep its top clear of the web app's sticky header.
+    await target.evaluate((el) => {
+      const top = el.getBoundingClientRect().top;
+      if (getComputedStyle(el).position !== "fixed" && top < 140 && window.scrollY > 0) window.scrollBy(0, top - 140);
+    });
     let box = await target.boundingBox();
     let vp = page.viewportSize();
     const original = vp;
@@ -905,6 +910,210 @@ staticClients:
   } finally {
     try {
       docker("rm", "-f", "guide-dex");
+    } catch {}
+    s.stop();
+  }
+};
+
+guides.approvals = async ({ browser, encoder, port }) => {
+  const s = await startNetworkedServer("guide-approvals", port, "https://opskills.acme.example");
+  const acme = startAcme();
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    const olgaUser = await api(ctx, s.base, "POST", "/users", { name: "olga", email: "olga@acme.example", admin: false, workspaces: { default: "operator" } });
+    const rb = await api(ctx, s.base, "POST", "/runbooks", {
+      name: "Deploy to production",
+      description: "Deploys a release to production after someone on call approves it.",
+      tags: ["deploy"],
+      inputs: [{ name: "version", label: "Version", type: "text", required: true }],
+      steps: [
+        { name: "Check the release", run: "echo Release {{ inputs.version }} passed its checks in staging." },
+        { name: "Approve the production deploy", approval: { message: "Deploy {{ inputs.version }} to production. Traffic is low until 18:00.", role: "operator", required: 1, timeout_seconds: 28800 } },
+        { name: "Deploy", run: "echo Deploying {{ inputs.version }} to production; sleep 1; echo Done." },
+      ],
+      notifications: [{ on: ["waiting"], webhook: "http://chat.acme.example/hooks/approvals" }],
+    });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/runbooks/${rb.id}/edit`);
+    await page.waitForSelector("text=Message for the approvers");
+    await page.locator("text=Message for the approvers").evaluate((el) => el.scrollIntoView({ block: "center" }));
+    // As someone would type it (the editor shows a saved wait in seconds).
+    await page.locator('input[placeholder="24h"]').fill("8h");
+    await page.waitForTimeout(600);
+    await shoot(encoder, page, "approvals", "editor");
+    const run = await api(ctx, s.base, "POST", `/runbooks/${rb.id}/runs`, { inputs: { version: "v2.4.0" } });
+    await page.goto(`${s.base}/#/runs/${run.id}`);
+    await page.waitForSelector("text=Waiting for approval");
+    await page.waitForTimeout(1000);
+    await shoot(encoder, page, "approvals", "waiting");
+    const octx = await signInAs(browser, s.base, "olga", olgaUser.password);
+    const op = await octx.newPage();
+    await op.goto(`${s.base}/#/runs/${run.id}`);
+    await op.waitForSelector('button:has-text("Approve")');
+    await op.fill('textarea[aria-label="Comment"]', "Checked the release notes. Go ahead.");
+    await op.waitForTimeout(400);
+    await shoot(encoder, op, "approvals", "approve");
+    await op.click('button:has-text("Approve")');
+    await waitRun(ctx, s.base, run.id);
+    await page.reload();
+    await page.waitForSelector("text=Succeeded");
+    await page.waitForTimeout(1000);
+    await shoot(encoder, page, "approvals", "approved");
+    for (const r of acme.received()) console.log(`  ${r.kind}: ${JSON.stringify(r.data).slice(0, 500)}`);
+  } finally {
+    acme.stop();
+    s.stop();
+  }
+};
+
+guides.history = async ({ browser, encoder, port }) => {
+  const s = await startServer("guide-history", port);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    const ok = (name, run) => ({ name, tags: ["ops"], steps: [{ name: "Do it", run }] });
+    const backup = await api(ctx, s.base, "POST", "/runbooks", ok("Back up the database", "echo Dumped orders; echo Uploaded."));
+    const rotate = await api(ctx, s.base, "POST", "/runbooks", ok("Rotate the logs", "echo Rotated 14 log files."));
+    const check = await api(ctx, s.base, "POST", "/runbooks", ok("Check the certificates", 'n=$(cat /tmp/guide-checks 2>/dev/null || echo 0); echo $((n + 1)) > /tmp/guide-checks; if [ $((n % 3)) = 1 ]; then echo "shop.acme.example expires in 6 days" >&2; exit 1; fi; echo All certificates are valid for 30 days or more.'));
+    const deploy = await api(ctx, s.base, "POST", "/runbooks", ok("Deploy the web app", "sleep 2; echo Deployed."));
+    const ids = [];
+    for (let i = 0; i < 6; i++) for (const rb of [backup, rotate, check]) ids.push((await api(ctx, s.base, "POST", `/runbooks/${rb.id}/runs`, {})).id);
+    for (const id of ids) await waitRun(ctx, s.base, id);
+    const slow = await api(ctx, s.base, "POST", `/runbooks/${deploy.id}/runs`, {});
+    await api(ctx, s.base, "POST", `/runs/${slow.id}/cancel`, {});
+    for (let i = 0; i < 2; i++) await waitRun(ctx, s.base, (await api(ctx, s.base, "POST", `/runbooks/${deploy.id}/runs`, {})).id);
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/runs`);
+    await page.waitForSelector("text=Runs per day");
+    await page.waitForTimeout(1000);
+    await shoot(encoder, page, "history", "runs");
+    await page.selectOption('select[aria-label="Status"]', "failed");
+    await page.waitForTimeout(1000);
+    await shoot(encoder, page, "history", "failed");
+    await page.selectOption('select[aria-label="Status"]', "");
+    await page.fill('input[placeholder="Runbook, person, run, error"]', "rotate");
+    await page.waitForTimeout(1000);
+    const boxes = page.locator('input[aria-label^="Select run"]:not([disabled])');
+    await boxes.nth(0).check();
+    await boxes.nth(1).check();
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "history", "select");
+    await page.goto(`${s.base}/#/settings`);
+    const card = cardWith(page, "Run history");
+    await card.waitFor();
+    await card.locator('label:has-text("Remove old runs")').first().click();
+    await card.locator('input[aria-label="Remove runs after, in days"]').fill("90");
+    await card.locator('input[aria-label="Remove output after, in days"]').fill("30");
+    await card.locator('input[aria-label="Always keep the newest runs of each runbook"]').fill("20");
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "history", "retention", card);
+  } finally {
+    s.stop();
+  }
+};
+
+guides.metrics = async ({ browser, encoder, port }) => {
+  const token = "acme-metrics-token-6c1f0b9e2d";
+  const s = await startServer("guide-metrics", port, ["--network", NET, "-p", "127.0.0.1:19101:9101", "-e", "OPSKILLS_METRICS__ENABLED=true", "-e", `OPSKILLS_METRICS__TOKEN=${token}`, "-e", "OPSKILLS_METRICS__LISTEN=0.0.0.0:9101"]);
+  const prom = "guide-prometheus";
+  try {
+    docker("rm", "-f", prom);
+  } catch {}
+  const config = `global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: opskills
+    authorization:
+      credentials_file: /tmp/opskills-token
+    static_configs:
+      - targets: ["guide-metrics:9101"]
+`;
+  docker("run", "-d", "--name", prom, "--network", NET, "-p", "127.0.0.1:19090:9090", "-e", `PROM_CONFIG=${config}`, "-e", `PROM_TOKEN=${token}`, "--entrypoint", "sh", "prom/prometheus:v3.5.0", "-c", 'printf "%s" "$PROM_CONFIG" > /tmp/prometheus.yml && printf "%s" "$PROM_TOKEN" > /tmp/opskills-token && exec /bin/prometheus --config.file=/tmp/prometheus.yml --storage.tsdb.path=/tmp/data');
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    const good = await api(ctx, s.base, "POST", "/runbooks", { name: "Rotate the logs", steps: [{ name: "Rotate", run: "echo Rotated." }] });
+    const bad = await api(ctx, s.base, "POST", "/runbooks", { name: "Check the certificates", steps: [{ name: "Check", run: "echo shop.acme.example expires in 6 days >&2; exit 1" }] });
+    for (let i = 0; i < 9; i++) await waitRun(ctx, s.base, (await api(ctx, s.base, "POST", `/runbooks/${good.id}/runs`, {})).id);
+    for (let i = 0; i < 2; i++) await waitRun(ctx, s.base, (await api(ctx, s.base, "POST", `/runbooks/${bad.id}/runs`, {})).id);
+    const text = await (await fetch("http://127.0.0.1:19101/metrics", { headers: { authorization: `Bearer ${token}` } })).text();
+    console.log(text.split("\n").filter((l) => /^opskills_(runs_total|runs_active|hosts|build_info)/.test(l)).join("\n"));
+    const refused = await fetch("http://127.0.0.1:19101/metrics");
+    console.log(`  without the token: ${refused.status}`);
+    await sleep(15000);
+    const page = await ctx.newPage();
+    await page.setViewportSize({ width: 1280, height: 720 });
+    const q = encodeURIComponent('sum by (status) (opskills_runs_total)');
+    await page.goto(`http://127.0.0.1:19090/query?g0.expr=${q}&g0.tab=table`);
+    await page.waitForTimeout(3000);
+    await shoot(encoder, page, "metrics", "prometheus");
+  } finally {
+    try {
+      docker("rm", "-f", prom);
+    } catch {}
+    s.stop();
+  }
+};
+
+guides["output-storage"] = async ({ browser, encoder, port }) => {
+  const s = await startNetworkedServer("guide-storage", port, "https://opskills.acme.example");
+  const minio = "guide-minio";
+  try {
+    docker("rm", "-f", minio);
+  } catch {}
+  // Acme's MinIO, played by moto, a test server for the S3 API.
+  // It would read "minio" from the host name as a bucket name, unless told not to.
+  docker("run", "-d", "--name", minio, "--network", NET, "--network-alias", "minio.acme.example", "-p", "127.0.0.1:19000:9000", "-e", "S3_IGNORE_SUBDOMAIN_BUCKETNAME=true", "motoserver/moto:5.2.5", "-p", "9000");
+  try {
+    for (let i = 0; i < 40; i++) {
+      try {
+        if ((await fetch("http://127.0.0.1:19000/acme-opskills-output", { method: "PUT" })).ok) break;
+      } catch {}
+      await sleep(250);
+    }
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    await api(ctx, s.base, "POST", "/shared-secrets", { name: "s3/ACCESS_KEY_ID", value: "AKIAACMEOPSKILLS0001", description: "Access key of the opskills-output user" });
+    await api(ctx, s.base, "POST", "/shared-secrets", { name: "s3/SECRET_ACCESS_KEY", value: "acme-minio-secret-key-not-real", description: "Secret key of the opskills-output user" });
+    const rb = await api(ctx, s.base, "POST", "/runbooks", { name: "Deploy the web app", steps: [{ name: "Deploy", run: "for i in $(seq 1 40); do echo Deploying part $i of 40; done; echo Deployed." }] });
+    const before = await api(ctx, s.base, "POST", `/runbooks/${rb.id}/runs`, {});
+    await waitRun(ctx, s.base, before.id);
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const card = cardWith(page, "Output storage");
+    await card.waitFor();
+    await card.locator('label:has-text("An S3-compatible bucket")').click();
+    await card.locator('input[placeholder="https://s3.us-east-1.amazonaws.com"]').fill("http://minio.acme.example:9000");
+    await card.locator('input[placeholder="acme-opskills-output"]').fill("acme-opskills-output");
+    const selects = card.locator("select");
+    await selects.nth(0).selectOption("shared/s3/ACCESS_KEY_ID");
+    await selects.nth(1).selectOption("shared/s3/SECRET_ACCESS_KEY");
+    await card.locator('label:has-text("Path-style addresses")').click();
+    await card.locator('button:has-text("Test the bucket")').click();
+    await page.waitForSelector("text=The bucket works", { timeout: 15000 }).catch(async (e) => {
+      throw new Error("the bucket check failed:\n" + (await card.innerText()));
+    });
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "output-storage", "bucket", card);
+    await card.locator('button:has-text("Save")').click();
+    await page.waitForSelector("text=Saved.");
+    const after = await api(ctx, s.base, "POST", `/runbooks/${rb.id}/runs`, {});
+    await waitRun(ctx, s.base, after.id);
+    await sleep(9000);
+    await page.reload();
+    await cardWith(page, "Output storage").waitFor();
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "output-storage", "stored", cardWith(page, "Output storage").locator("h3").locator("xpath=.."));
+    const list = await (await fetch("http://127.0.0.1:19000/acme-opskills-output?list-type=2")).text();
+    console.log("  objects:", [...list.matchAll(/<Key>([^<]+)<\/Key>/g)].map((m) => m[1]).join(" "));
+    await page.goto(`${s.base}/#/runs/${after.id}`);
+    await page.waitForSelector("text=Deployed.");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "output-storage", "run");
+  } finally {
+    try {
+      docker("rm", "-f", minio);
     } catch {}
     s.stop();
   }
