@@ -899,6 +899,8 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
           steps: rb.steps,
           on_step_failure: rb.on_step_failure ?? "stop",
           output_limit: rb.output_limit,
+          exact_order: rb.exact_order ?? false,
+          mask: rb.mask ?? [],
           rollout: rb.rollout ?? defaultRollout,
           schedules: rb.schedules ?? [],
           notifications: rb.notifications ?? [],
@@ -1176,6 +1178,35 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                 </select>
               </div>
               <p className="mt-1.5 text-xs text-muted">Up to {MAX_OUTPUT_LINES.toLocaleString()} lines per run.</p>
+            </div>
+            <div>
+              <label className="flex items-start gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={input.exact_order ?? false}
+                  onChange={(e) => setInput((s) => ({ ...s, exact_order: e.target.checked }))}
+                  className="mt-0.5 size-4 accent-[var(--color-accent)]"
+                />
+                <span>
+                  <span className="font-medium">Keep exact order</span>
+                  <span className="mt-0.5 block text-xs text-muted">Errors (stderr) go into the output stream, so every line stays in place; they're no longer shown apart.</span>
+                </span>
+              </label>
+            </div>
+            <div>
+              <label className="text-sm font-medium" htmlFor="rb-mask">
+                Hide in output
+              </label>
+              <textarea
+                id="rb-mask"
+                rows={2}
+                value={(input.mask ?? []).join("\n")}
+                onChange={(e) => setInput((s) => ({ ...s, mask: e.target.value.split("\n") }))}
+                placeholder={"password=\\S+\nAuthorization: .*"}
+                spellCheck={false}
+                className="mt-2 w-full rounded-xl bg-surface-2 px-4 py-3 font-mono text-xs outline-none focus:ring-2 focus:ring-accent"
+              />
+              <p className="mt-1.5 text-xs text-muted">Regular expressions, one per line; matches show as •••••• like vault secrets, which are always hidden.</p>
             </div>
           </Card>
           <RunOn targets={input.targets} onChange={(targets) => setInput((s) => ({ ...s, targets }))} onHosts={onHosts} setOnHosts={setOnHosts} />

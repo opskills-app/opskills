@@ -16,8 +16,8 @@ use serde_json::json;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::executor::{Event, StartError};
-use crate::model::{LogLine, 
-    LOCAL_HOST_ID, LOCAL_HOST_NAME, Run, RunHost, Runbook,
+use crate::model::{
+    LOCAL_HOST_ID, LOCAL_HOST_NAME, LogLine, Run, RunHost, Runbook, Status,
 };
 use crate::model::Role;
 use crate::audit::{self, By};
@@ -151,11 +151,14 @@ struct LogsQuery {
     stream: Option<String>,
     /// Only lines containing this text (ignoring case).
     q: Option<String>,
+    /// Only errors: stderr, plus the messages of steps that failed or were cancelled.
+    #[serde(default)]
+    errors: bool,
 }
 
 impl LogsQuery {
-    /// Whether `l` passes the filters.
-    fn filter(&self) -> ApiResult<impl Fn(&LogLine) -> bool + '_> {
+    /// Whether a line of `run` passes the filters.
+    fn filter(&self, run: &Run) -> ApiResult<impl Fn(&LogLine) -> bool + '_> {
         let streams: Option<Vec<&str>> = self.stream.as_deref().map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect());
         if let Some(list) = &streams
             && let Some(bad) = list.iter().find(|s| !["stdout", "stderr", "system"].contains(s))
@@ -163,8 +166,10 @@ impl LogsQuery {
             return Err(crate::api::bad(format!("{bad:?} isn't a stream; use stdout, stderr or system.")));
         }
         let q = self.q.as_deref().map(str::to_lowercase).filter(|q| !q.is_empty());
+        let failed: Vec<bool> = run.steps.iter().map(|s| matches!(s.status, Status::Failed | Status::Cancelled)).collect();
         Ok(move |l: &LogLine| {
-            self.step.is_none_or(|s| l.step == s)
+            (!self.errors || l.stream == "stderr" || (l.stream == "system" && failed.get(l.step).copied().unwrap_or(false)))
+                && self.step.is_none_or(|s| l.step == s)
                 && self.host.as_deref().is_none_or(|h| l.host == h)
                 && streams.as_ref().is_none_or(|list| list.contains(&l.stream.as_str()))
                 && q.as_ref().is_none_or(|q| l.line.to_lowercase().contains(q.as_str()))
@@ -178,7 +183,7 @@ async fn run_logs(State(st): State<Arc<AppState>>, Path(id): Path<String>, Query
     let run = st.store.run(&id)?.ok_or_else(|| ApiError::not_found("Run"))?;
     let backward = q.tail.is_some() || q.before.is_some();
     let limit = q.tail.or(q.limit).unwrap_or(5000).clamp(1, 20_000);
-    let keep = q.filter()?;
+    let keep = q.filter(&run)?;
     let (lines, more) = st.store.logs_matching(&id, q.after.unwrap_or(0), q.before, backward, limit, keep)?;
     Ok(Json(json!({ "lines": lines, "more": more, "total": run.log_lines })))
 }
@@ -187,7 +192,7 @@ async fn run_logs(State(st): State<Arc<AppState>>, Path(id): Path<String>, Query
 /// or only the lines with `raw=true`. Takes the same filters as the JSON output.
 async fn run_logs_text(State(st): State<Arc<AppState>>, Path(id): Path<String>, Query(q): Query<LogsQuery>, Query(f): Query<TextFormat>) -> ApiResult<Response> {
     let run = st.store.run(&id)?.ok_or_else(|| ApiError::not_found("Run"))?;
-    let keep = q.filter()?;
+    let keep = q.filter(&run)?;
     let (lines, _) = st.store.logs_matching(&id, 0, None, false, 200_000, keep)?;
     let mut text = String::with_capacity(lines.len() * 64);
     for l in &lines {

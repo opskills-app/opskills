@@ -55,6 +55,12 @@ async fn output_is_masked_filtered_and_downloadable() {
     let back = logs(&s, &c, &run, &format!("before={first}&limit=2&stream=stdout")).await;
     assert_eq!(texts(&back), ["INFO line 297", "INFO line 298"]);
     assert_eq!(back["more"], true);
+    let errors = logs(&s, &c, &run, "errors=true").await;
+    assert_eq!(texts(&errors).len(), 6, "a run that succeeded has only its stderr lines as errors");
+    let here = logs(&s, &c, &run, "host=OpSkills%20server&limit=20000").await;
+    assert_eq!(here["lines"].as_array().unwrap().len() as u64, done["log_lines"].as_u64().unwrap());
+    let elsewhere = logs(&s, &c, &run, "host=web-1").await;
+    assert_eq!(elsewhere["lines"].as_array().unwrap().len(), 0);
     let bad = call(&s.app, "GET", &format!("/api/v1/runs/{run}/logs?stream=stdin"), None, Some(&c), false).await;
     assert_eq!(bad.status, StatusCode::BAD_REQUEST);
 
@@ -71,6 +77,22 @@ async fn output_is_masked_filtered_and_downloadable() {
     assert_eq!(body.lines().count(), 6);
     let raw = call(&s.app, "GET", &format!("/api/v1/runs/{run}/logs.txt?raw=true&step=1"), None, Some(&c), false).await;
     assert!(raw.body.contains("second step\n") && !raw.body.contains('\t'), "{}", raw.body);
+}
+
+#[tokio::test]
+async fn errors_include_the_messages_of_failed_steps() {
+    let s = server();
+    let c = sign_in(&s).await;
+    let rb = create(&s, &c, json!({"name": "fails", "steps": [{"name": "fine", "run": "echo ok; echo warn >&2"}, {"name": "breaks", "run": "echo before; echo boom >&2; exit 3"}]})).await;
+    let run = start(&s, &c, &rb).await;
+    let done = wait_finished(&s, &c, &run).await;
+    assert_eq!(done["status"], "failed");
+    let errors = logs(&s, &c, &run, "errors=true").await;
+    let lines: Vec<(u64, String, String)> = errors["lines"].as_array().unwrap().iter().map(|l| (l["step"].as_u64().unwrap(), l["stream"].as_str().unwrap().to_string(), l["line"].as_str().unwrap().to_string())).collect();
+    assert_eq!(lines[0], (0, "stderr".into(), "warn".into()), "{lines:?}");
+    assert!(lines.iter().all(|(step, stream, _)| stream == "stderr" || *step == 1), "system lines only from the failed step: {lines:?}");
+    assert!(lines.iter().any(|(_, stream, line)| stream == "system" && line.contains('3')), "the exit reason: {lines:?}");
+    assert!(!lines.iter().any(|(_, _, line)| line == "before" || line == "ok"), "{lines:?}");
 }
 
 #[tokio::test]
