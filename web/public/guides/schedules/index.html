@@ -101,12 +101,13 @@
           <figure>
             <div class="shot"><img src="/guides/img/schedules/scheduled-run.webp" alt="A run triggered by the schedule before the migration, with keep_days 30, all three steps succeeded" width="1600" height="1000" loading="lazy"></div>
           </figure>
-          <p>Times that pass while the server is down are skipped, not made up later. If the server falls behind, it starts one run for the latest time, not one for each missed time.</p>
+          <p>A schedule fires for times after you saved it: adding a nightly schedule in the morning doesn't run it at once. Times that pass while the server is down are skipped, not made up later.</p>
+          <div class="note"><b>Could a run still be going at the next time?</b> Let the runbook run one at a time, so the schedule skips that time instead of starting a second run: see <a href="/guides/run-control/">Keep runs from overlapping</a>.</div>
         </section>
         </div>
         <div class="next">
           <h2>Next</h2>
-          <ul><li><a href="/guides/webhooks/">Start runs from CI with a webhook</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/runbooks.md#schedules">Schedules in depth: cron names, the API, how missed times work</a></li></ul>
+          <ul><li><a href="/guides/run-control/">Keep runs from overlapping, or turn a runbook off</a></li><li><a href="/guides/webhooks/">Start runs from CI with a webhook</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/runbooks.md#schedules">Schedules in depth: cron names, the API, how missed times work</a></li></ul>
         </div>
       </article>
       <aside aria-label="On this page">
@@ -124,7 +125,7 @@
   <footer>
     <div class="wrap">
       <span>&copy; 2026 OpSkills</span>
-      <span><a href="/guides/">Guides</a> &middot; <a href="https://github.com/opskills-app/opskills/tree/main/docs">Docs</a> &middot; <a href="https://github.com/opskills-app/opskills">GitHub</a> &middot; AGPL-3.0</span>
+      <span><a href="/guides/">Guides</a> &middot; <a href="https://github.com/opskills-app/opskills/tree/main/docs">Docs</a> &middot; <a href="https://github.com/opskills-app/opskills">GitHub</a> &middot; AGPL-3.0, with <a href="https://github.com/opskills-app/opskills#license">no warranty</a></span>
     </div>
   </footer>
   <script src="/guides/guides.js"></script>

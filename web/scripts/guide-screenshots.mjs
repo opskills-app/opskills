@@ -1359,6 +1359,64 @@ guides.ec2 = async ({ browser, encoder, port }) => {
   }
 };
 
+guides["run-control"] = async ({ browser, encoder, port }) => {
+  const s = await startServer("guide-run-control", port);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    // A sync that runs every minute and, this time, takes longer than that.
+    const def = {
+      name: "Sync the product catalog",
+      description: "Copies the product catalog to the search index. Runs every minute; a big change can take longer.",
+      tags: ["sync"],
+      steps: [
+        { name: "Export the catalog", run: "echo Exporting 48,210 products; sleep 75; echo Exported." },
+        { name: "Load the search index", run: "echo Loading the index; sleep 1; echo Done." },
+      ],
+    };
+    const rb = await api(ctx, s.base, "POST", "/runbooks", def);
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/runbooks/${rb.id}/edit`);
+    const runs = page.locator('div.p-6:has(> p:text-is("Runs"))');
+    await runs.waitFor();
+    await runs.locator('label:has-text("One run at a time") input').check();
+    await page.waitForTimeout(300);
+    await shoot(encoder, page, "run-control", "one-at-a-time", runs);
+    await api(ctx, s.base, "PUT", `/runbooks/${rb.id}`, { ...def, one_at_a_time: true, schedules: [{ name: "every minute", cron: "* * * * *", timezone: "Europe/Berlin" }] });
+    // The schedule starts a run at the next minute; it is still going at the one after.
+    let first;
+    for (let i = 0; i < 150 && !first; i++) {
+      const list = await api(ctx, s.base, "GET", `/runs?runbook_id=${rb.id}`);
+      first = (list.runs ?? list)[0];
+      if (!first) await sleep(500);
+    }
+    if (!first) throw new Error("the schedule didn't start a run");
+    await page.goto(`${s.base}/#/runbooks/${rb.id}`);
+    await page.waitForSelector('button:has-text("Run now")');
+    await page.click('button:has-text("Run now")');
+    await page.waitForSelector("text=still going");
+    await page.waitForTimeout(500);
+    await shoot(encoder, page, "run-control", "refused");
+    await page.waitForSelector("text=Last time it couldn't start", { timeout: 90000 });
+    await shoot(encoder, page, "run-control", "schedule-skipped", cardWith(page, "Schedules"));
+    // Off.
+    await api(ctx, s.base, "POST", `/runs/${first.id}/cancel`, {});
+    await waitRun(ctx, s.base, first.id);
+    await api(ctx, s.base, "PUT", `/runbooks/${rb.id}`, { ...def, one_at_a_time: true, enabled: false, schedules: [{ name: "every minute", cron: "* * * * *", timezone: "Europe/Berlin" }] });
+    await page.reload();
+    await page.waitForSelector("text=This runbook is off");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "run-control", "off");
+    // Duplicate.
+    await page.click('button:has-text("Duplicate")');
+    await page.waitForFunction(() => [...document.querySelectorAll("input")].some((i) => i.value.startsWith("Copy of")));
+    await page.waitForTimeout(600);
+    await shoot(encoder, page, "run-control", "duplicate");
+  } finally {
+    s.stop();
+  }
+};
+
 const wanted = process.argv.slice(2);
 const names = wanted.length ? wanted : Object.keys(guides);
 const browser = await chromium.launch({ executablePath: CHROME });
