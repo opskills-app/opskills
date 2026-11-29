@@ -60,7 +60,8 @@ code { font: 0.92em "JetBrains Mono", ui-monospace, monospace; background: var(-
 @media (min-width: 640px) { .wrap { padding: 0 32px; } }
 
 /* Nav */
-.nav { position: sticky; top: 0; z-index: 20; backdrop-filter: blur(12px); background: color-mix(in oklab, var(--canvas) 82%, transparent); }
+/* The home page's line height, so the bar lines up exactly with it. */
+.nav { position: sticky; top: 0; z-index: 20; line-height: 1.55; backdrop-filter: blur(12px); background: color-mix(in oklab, var(--canvas) 82%, transparent); }
 .nav .wrap { display: flex; align-items: center; gap: 24px; height: 72px; }
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 600; font-size: 22px; letter-spacing: -0.02em; }
 .brand svg { width: 32px; height: 32px; }
