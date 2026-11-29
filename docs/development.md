@@ -9,13 +9,12 @@ become releases.
 |---|---|
 | [`server/`](../server/) | The `opskills` server and agent in Rust, with [packaging](../server/packaging/): the server `.deb` and the agent `.deb` and `.rpm` |
 | [`ui/`](../ui/) | The web app: React, TypeScript, Vite and Tailwind CSS, built into the server |
-| [`web/`](../web/) | The opskills.app website and its guides, deployed to Cloudflare Workers |
 | [`docs/`](.) | User documentation and [release notes](releases/) |
 | [`deploy/`](../deploy/) | Deploying agents to many hosts: SSH script, Ansible playbook, cloud-init |
 | [`notes/`](../notes/) | Design documents: [packaging and configuration](../notes/01-packaging-and-config.md), [architecture](../notes/02-architecture.md) |
 | [`compose.yaml`](../compose.yaml) | Run the published image with Docker Compose |
 | [`Dockerfile`](../Dockerfile) | Builds the container image and all packages from source |
-| [`RELEASING.md`](../RELEASING.md) | How releases and the website are built and published by GitHub Actions |
+| [`RELEASING.md`](../RELEASING.md) | How releases are built and published by GitHub Actions |
 
 ## What you need
 
@@ -109,12 +108,5 @@ Before your first pull request is merged, you'll be asked to agree to the
 
 ## Website
 
-```bash
-cd web
-npm install
-npm run dev        # local preview
-npm run deploy     # deploy to Cloudflare (requires `npx wrangler login`)
-```
-
-`opskills.app` serves the site. `getopskills.com` and `opskills.dev` redirect to it.
-Merges to `main` that change `web/` deploy it; see [RELEASING.md](../RELEASING.md).
+The opskills.app website is in a repository of its own, with its own checks and deploy.
+A release updates it: see [RELEASING.md](../RELEASING.md).
