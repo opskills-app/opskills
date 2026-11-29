@@ -10,20 +10,18 @@ built or uploaded from a laptop.
 |---|---|---|
 | [`docker.yml`](.github/workflows/docker.yml) | Pull requests, merges to `main`, version tags | Builds and tests the image for `linux/amd64` and `linux/arm64`. Merges publish `opskills/opskills:edge`; a tag `v1.2.3` publishes `1.2.3`, `1.2` and `latest` |
 | [`tag.yml`](.github/workflows/tag.yml) | Merges to `main` that change `server/Cargo.toml` or `docs/releases/` | If the version in `server/Cargo.toml` has no tag yet and `docs/releases/vX.Y.Z.md` exists, tags the merge commit `vX.Y.Z` and starts `release.yml` and `docker.yml` on it |
-| [`release.yml`](.github/workflows/release.yml) | Version tags; pull requests that change packaging | Builds the server and agent packages and checks their versions and architectures (read only). For tags, a separate job attests their build provenance, writes `SHA256SUMS` and publishes the GitHub release, then `site.yml` runs. Pull requests only build and check |
-| [`site.yml`](.github/workflows/site.yml) | After a release, merges to `main` that change `web/`, or by hand | Deploys `web/` as it is on `main` to Cloudflare and checks the live page. It skips the deploy while the site links to a release that doesn't exist yet |
+| [`release.yml`](.github/workflows/release.yml) | Version tags; pull requests that change packaging | Builds the server and agent packages and checks their versions and architectures (read only). For tags, a separate job attests their build provenance, writes `SHA256SUMS` and publishes the GitHub release, then starts the website's deploy. Pull requests only build and check |
 
 ## Cutting a release
 
 1. **Version bump pull request.** Set the new version in `server/Cargo.toml` and
    `ui/package.json` (then `npm install --package-lock-only` in `ui/`), and update
-   the version in `README.md`, `docs/`, `compose.yaml` and
-   `web/public/index.html`. Add the release notes as `docs/releases/vX.Y.Z.md`:
+   the version in `README.md`, `docs/` and `compose.yaml`. Add the release notes as `docs/releases/vX.Y.Z.md`:
    what's new, how to upgrade, and how to install. The workflow adds the downloads
    table and checksums.
 2. **Merge it.** `Tag releases` tags the merge commit `vX.Y.Z` (an annotated tag by
    `github-actions[bot]`) and starts `Release` and `Docker image` on it.
-3. **Watch the runs** under Actions: `Release` (packages, release, then website)
+3. **Watch the runs** under Actions: `Release` (packages, release, then the website's deploy)
    and `Docker image` (the image). When both are green, the release is out.
 
 The version and notes can also land in separate pull requests: nothing is tagged
@@ -53,14 +51,25 @@ docker run --rm --platform linux/arm64 opskills/opskills:X.Y.Z --version
 If a release run fails after creating the release, fix the cause and re-run the
 workflow: it replaces the release's files and notes rather than failing.
 
+## The website
+
+The opskills.app website is in a repository of its own. A release needs no change
+there: once the release is published, `release.yml` starts the website's deploy, which
+puts the latest release on the home page. The pill at the top shows the release's
+headline, taken from the subject of the commit the release is tagged on, so title the
+version bump pull request like `v1.2.3: what's new in a few words`.
+
+If `SITE_DEPLOY_TOKEN` is missing or has expired, the release still completes with a
+warning; run the website's workflow by hand, then renew the token.
+
 ## Settings the workflows need
 
 | Name | Kind | Used by | What it is |
 |---|---|---|---|
 | `DOCKERHUB_USERNAME` | Variable | `docker.yml` | Docker Hub account that owns `opskills/opskills` |
 | `DOCKERHUB_TOKEN` | Secret | `docker.yml` | Docker Hub access token with read and write access |
-| `CLOUDFLARE_ACCOUNT_ID` | Variable | `site.yml` | The Cloudflare account that hosts the site |
-| `CLOUDFLARE_API_TOKEN` | Secret | `site.yml` | A Cloudflare API token that can deploy the `opskills-web` Worker and its custom domains |
+| `SITE_REPOSITORY` | Variable | `release.yml` | The website's repository, as `owner/name` |
+| `SITE_DEPLOY_TOKEN` | Secret | `release.yml` | A fine-grained personal access token for the website's repository only, with **Actions: Read and write**, used to start its deploy |
 
-Pull requests from forks never get these secrets, and `site.yml` and the publishing
+Pull requests from forks never get these secrets, and the publishing
 parts of `release.yml` don't run for pull requests.
