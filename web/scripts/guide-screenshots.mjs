@@ -1417,6 +1417,108 @@ guides["run-control"] = async ({ browser, encoder, port }) => {
   }
 };
 
+// Single sign-on, per provider: the Sign-in settings as each provider needs them. The
+// values follow each provider's issuer format; the Keycloak guide also signs in for real.
+const SSO_SETTINGS = {
+  okta: { label: "Okta", issuer: "https://example.okta.com", client_id: "0oa1b2c3d4EXAMPLE5d7", trust_unverified_email: false },
+  entra: { label: "Microsoft", issuer: "https://login.microsoftonline.com/00000000-1111-2222-3333-444444444444/v2.0", client_id: "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", trust_unverified_email: true },
+  google: { label: "Google", issuer: "https://accounts.google.com", client_id: "123456789012-abc123def456ghi789.apps.googleusercontent.com", trust_unverified_email: false },
+};
+
+async function ssoSettingsShot({ browser, encoder, port }, provider) {
+  const s = await startServer(`guide-sso-${provider}`, port, ["-e", "OPSKILLS_SERVER__PUBLIC_URL=https://opskills.acme.example"]);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    await api(ctx, s.base, "POST", "/shared-secrets", { name: "oidc/CLIENT_SECRET", value: "not-a-real-client-secret", description: "Client secret of the OpSkills app at the identity provider" });
+    await api(ctx, s.base, "PUT", "/settings/sign-in", { oidc: { enabled: true, client_secret: "shared/oidc/CLIENT_SECRET", link_by_email: true, create_accounts: true, allowed_domains: ["acme.example"], ...SSO_SETTINGS[provider] }, passwords_for_server_admins_only: false });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const card = cardWith(page, "Sign-in");
+    await card.waitFor();
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, `sso-${provider}`, "settings", card);
+    const visitor = await desktop(browser);
+    const v = await visitor.newPage();
+    await v.goto(`${s.base}/`);
+    await v.waitForSelector(`text=Sign in with ${SSO_SETTINGS[provider].label}`);
+    await v.waitForTimeout(500);
+    await shoot(encoder, v, `sso-${provider}`, "sign-in-page", v.locator("form").locator("xpath=.."));
+  } finally {
+    s.stop();
+  }
+}
+guides["sso-okta"] = (tools) => ssoSettingsShot(tools, "okta");
+guides["sso-entra"] = (tools) => ssoSettingsShot(tools, "entra");
+guides["sso-google"] = (tools) => ssoSettingsShot(tools, "google");
+
+guides["sso-keycloak"] = async ({ browser, encoder, port }) => {
+  // A real Keycloak, inside the server's container so both reach it on the loopback
+  // address (the server takes an http issuer only there).
+  const name = "guide-sso-keycloak";
+  const kcPort = 8180;
+  const kcBase = `http://127.0.0.1:${kcPort}`;
+  const s = await startServer(name, port, ["-p", `127.0.0.1:${kcPort}:${kcPort}`, "-e", `OPSKILLS_SERVER__PUBLIC_URL=http://127.0.0.1:${port}`]);
+  try {
+    docker("rm", "-f", "guide-keycloak");
+  } catch {}
+  docker("run", "-d", "--name", "guide-keycloak", "--network", `container:${name}`, "-e", "KC_BOOTSTRAP_ADMIN_USERNAME=admin", "-e", "KC_BOOTSTRAP_ADMIN_PASSWORD=guide-keycloak-admin", "quay.io/keycloak/keycloak:26.4", "start-dev", `--http-port=${kcPort}`);
+  try {
+    for (let i = 0; i < 240; i++) {
+      try {
+        if ((await fetch(`${kcBase}/realms/master/.well-known/openid-configuration`)).ok) break;
+      } catch {}
+      await sleep(1000);
+    }
+    const token = (await (await fetch(`${kcBase}/realms/master/protocol/openid-connect/token`, { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "password", client_id: "admin-cli", username: "admin", password: "guide-keycloak-admin" }) })).json()).access_token;
+    const kc = async (path, body) => {
+      const r = await fetch(`${kcBase}/admin${path}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+      if (!r.ok) throw new Error(`Keycloak ${path}: ${r.status} ${await r.text()}`);
+    };
+    // What the guide does by hand in the admin console.
+    await kc("/realms", { realm: "acme", enabled: true });
+    await kc("/realms/acme/clients", { clientId: "opskills", name: "OpSkills", protocol: "openid-connect", publicClient: false, standardFlowEnabled: true, directAccessGrantsEnabled: false, redirectUris: [`${s.base}/api/v1/auth/oidc/callback`], secret: "guide-keycloak-client-secret" });
+    await kc("/realms/acme/users", { username: "maria", email: "maria@acme.example", emailVerified: true, enabled: true, firstName: "Maria", lastName: "Acme", credentials: [{ type: "password", value: "maria-keycloak-pass-1", temporary: false }] });
+
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    await api(ctx, s.base, "POST", "/shared-secrets", { name: "oidc/CLIENT_SECRET", value: "guide-keycloak-client-secret", description: "Client secret of the opskills client in Keycloak" });
+    await api(ctx, s.base, "POST", "/runbooks", RESTART);
+    await api(ctx, s.base, "POST", "/users", { name: "maria", email: "maria@acme.example", admin: false, workspaces: { default: "operator" } });
+    const oidc = { enabled: true, label: "Keycloak", issuer: "https://keycloak.acme.example/realms/acme", client_id: "opskills", client_secret: "shared/oidc/CLIENT_SECRET", link_by_email: true, create_accounts: false, allowed_domains: [], trust_unverified_email: false };
+    await api(ctx, s.base, "PUT", "/settings/sign-in", { oidc, passwords_for_server_admins_only: false });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const card = cardWith(page, "Sign-in");
+    await card.waitFor();
+    await page.waitForTimeout(800);
+    await asPublic(page, s.base, "https://opskills.acme.example");
+    await shoot(encoder, page, "sso-keycloak", "settings", card);
+    // Now the real realm, and a sign-in through it.
+    await api(ctx, s.base, "PUT", "/settings/sign-in", { oidc: { ...oidc, issuer: `${kcBase}/realms/acme` }, passwords_for_server_admins_only: false });
+    const visitor = await desktop(browser);
+    const v = await visitor.newPage();
+    await v.goto(`${s.base}/`);
+    await v.waitForSelector("text=Sign in with Keycloak");
+    await v.waitForTimeout(500);
+    await shoot(encoder, v, "sso-keycloak", "sign-in-page", v.locator("form").locator("xpath=.."));
+    await v.click("text=Sign in with Keycloak");
+    await v.waitForSelector("#username", { timeout: 30000 });
+    await v.fill("#username", "maria");
+    await v.fill("#password", "maria-keycloak-pass-1");
+    await v.click("#kc-login");
+    await v.waitForURL(`${s.base}/**`, { timeout: 30000 });
+    await v.waitForSelector("text=Hello, maria");
+    await page.reload();
+    await shoot(encoder, page, "sso-keycloak", "linked", cardWith(page, "Users"));
+  } finally {
+    try {
+      docker("rm", "-f", "guide-keycloak");
+    } catch {}
+    s.stop();
+  }
+};
+
 const wanted = process.argv.slice(2);
 const names = wanted.length ? wanted : Object.keys(guides);
 const browser = await chromium.launch({ executablePath: CHROME });

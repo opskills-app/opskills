@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Single sign-on with Keycloak: OpSkills guide</title>
+  <meta name="description" content="Set up Keycloak sign-in for OpSkills: a client in your realm, its secret in the vault, and the settings in OpSkills. Tested end to end.">
+  <meta property="og:title" content="Single sign-on with Keycloak: OpSkills guide">
+  <meta property="og:description" content="Set up Keycloak sign-in for OpSkills: a client in your realm, its secret in the vault, and the settings in OpSkills. Tested end to end.">
+  <meta property="og:image" content="https://opskills.app/og.jpg">
+  <meta property="og:url" content="https://opskills.app/guides/sso-keycloak/">
+  <meta name="theme-color" content="#5932ea">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%235932ea'/%3E%3Cpath d='M18 6l10.4 6v12L18 30 7.6 24V12z' fill='none' stroke='white' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M13.6 18.2l3.2 3.2 5.8-6.4' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem("opskills-theme"); } catch (e) {}
+      var dark = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    })();
+  </script>
+  <link rel="stylesheet" href="/guides/guides.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="nav">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="OpSkills home">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M18 2.5l13.4 7.75v15.5L18 33.5 4.6 25.75V10.25z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M12.5 18.2l3.8 3.8 7.4-8" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        OpSkills
+      </a>
+      <nav class="links" aria-label="Sections">
+        <a href="/#features">Features</a>
+        <a href="/guides/" aria-current="page">Guides</a>
+        <a href="/#how">How it works</a>
+        <a href="/#self-hosted">Self-hosted</a>
+        <a href="/#install">Install</a>
+        <a href="https://github.com/opskills-app/opskills">GitHub</a>
+      </nav>
+      <div class="spacer"></div>
+      <a class="icon-btn" href="https://github.com/opskills-app/opskills" aria-label="OpSkills on GitHub">
+        <svg aria-hidden="true"><use href="#i-github"/></svg>
+      </a>
+      <button class="icon-btn" id="theme" type="button" aria-label="Toggle dark mode">
+        <svg class="theme-light" aria-hidden="true"><use href="#i-moon"/></svg>
+        <svg class="theme-dark" aria-hidden="true"><use href="#i-sun"/></svg>
+      </button>
+      <a class="btn btn-primary nav-cta" href="/#install">Install</a>
+    </div>
+  </header>
+
+  <main class="wrap docs">
+    <button class="side-toggle" type="button" aria-expanded="false" aria-controls="side">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      Browse guides
+    </button>
+    <noscript><style>.side { display: block; }</style></noscript>
+    <nav class="side" id="side" aria-label="All guides">
+      <a class="side-home" href="/guides/">Guides home</a>
+      <label class="side-filter"><span class="sr-only">Filter guides</span><input id="guide-filter" type="search" placeholder="Filter guides" autocomplete="off" spellcheck="false"></label>
+      <details class="side-group">
+        <summary>Getting started</summary>
+        <ul>
+          <li><a href="/guides/install/">Install OpSkills and sign in</a></li>
+          <li><a href="/guides/first-runbook/">Write and run your first runbook</a></li>
+          <li><a href="/guides/inputs-and-secrets/">Inputs and secrets</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Hosts</summary>
+        <ul>
+          <li><a href="/guides/add-hosts/">Add hosts with the agent</a></li>
+          <li><a href="/guides/many-hosts/">Run a runbook on many hosts</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Inventory</summary>
+        <ul>
+          <li><a href="/guides/inventory/">Describe your hosts with an inventory</a></li>
+          <li><a href="/guides/ssh-hosts/">Reach hosts over SSH, without the agent</a></li>
+          <li><a href="/guides/ec2/">List your EC2 instances as hosts</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Automation</summary>
+        <ul>
+          <li><a href="/guides/schedules/">Run a runbook on a schedule</a></li>
+          <li><a href="/guides/run-control/">Keep runs from overlapping, or turn a runbook off</a></li>
+          <li><a href="/guides/webhooks/">Start runs from CI with a webhook</a></li>
+          <li><a href="/guides/notifications/">Get notified in chat and by email</a></li>
+          <li><a href="/guides/api-tokens/">Automate with API tokens</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Teams</summary>
+        <ul>
+          <li><a href="/guides/users/">Add people and give them roles</a></li>
+          <li><a href="/guides/workspaces/">Give each team its own workspace</a></li>
+          <li><a href="/guides/audit-log/">See who did what in the audit log</a></li>
+        </ul>
+      </details>
+      <details class="side-group" open>
+        <summary>Single sign-on</summary>
+        <ul>
+          <li><a href="/guides/sign-in/">Sign in with your identity provider</a></li>
+          <li><a href="/guides/sso-okta/">Single sign-on with Okta</a></li>
+          <li><a href="/guides/sso-entra/">Single sign-on with Microsoft Entra ID</a></li>
+          <li><a href="/guides/sso-google/">Single sign-on with Google Workspace</a></li>
+          <li><a href="/guides/sso-keycloak/" aria-current="page">Single sign-on with Keycloak</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Operations</summary>
+        <ul>
+          <li><a href="/guides/approvals/">Ask for approval before a risky step</a></li>
+          <li><a href="/guides/history/">Find runs and keep the history tidy</a></li>
+          <li><a href="/guides/metrics/">Watch OpSkills with Prometheus</a></li>
+          <li><a href="/guides/output-storage/">Keep run output in a bucket</a></li>
+        </ul>
+      </details>
+      <p class="side-empty" hidden>No guide matches.</p>
+      <a class="side-ref" href="https://github.com/opskills-app/opskills/tree/main/docs">Reference docs on GitHub</a>
+    </nav>
+    <div class="doc">
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="/guides/">Guides</a><span aria-hidden="true">&rsaquo;</span><a href="/guides/#sso">Single sign-on</a><span aria-hidden="true">&rsaquo;</span><span aria-current="page">Single sign-on with Keycloak</span></nav>
+      <div class="guide">
+        <article>
+          <h1>Single sign-on with Keycloak</h1>
+          <p class="lede">Let your team sign in to OpSkills through your own Keycloak, over OpenID Connect. This guide's screenshots come from a real sign-in through Keycloak 26.</p>
+          <div class="facts"><span>About 15 minutes</span><span>Keycloak realm admin and OpSkills server admin</span></div>
+          <div class="need"><b>You'll need</b><ul><li>OpSkills reachable at its public address over HTTPS, set as <code>server.public_url</code> (<a href="https://github.com/opskills-app/opskills/blob/main/docs/install.md#https-behind-a-reverse-proxy">HTTPS behind a reverse proxy</a>).</li><li>A Keycloak realm with your users, reachable over HTTPS from the OpSkills server and from people's browsers.</li><li>A server admin in OpSkills.</li></ul></div>
+          <div class="steps">
+        <section class="step" id="redirect">
+          <h2>Copy the redirect URL from OpSkills</h2>
+          <p>In OpSkills, open <b>Settings &gt; Sign-in</b>. The box at the top shows the redirect URL to register at the provider: your public address plus <code>/api/v1/auth/oidc/callback</code>. Copy it.</p>
+          <div class="code"><div class="bar"><span>Redirect URL</span><button class="copy" type="button" data-copy="c1">Copy</button></div>
+<pre id="c1">https://opskills.acme.example/api/v1/auth/oidc/callback</pre></div>
+        </section>
+        <section class="step" id="app">
+          <h2>Create the client in Keycloak</h2>
+          <p>In the Keycloak admin console, in your realm:</p>
+          <ol>
+            <li>Open <b>Clients</b> and choose <b>Create client</b>. Keep the client type <b>OpenID Connect</b>, and give it the client ID <code>opskills</code>. <b>Next</b>.</li>
+            <li>Turn <b>Client authentication</b> on, and keep only <b>Standard flow</b> ticked. <b>Next</b>.</li>
+            <li>Under <b>Valid redirect URIs</b>, paste the redirect URL from OpSkills. <b>Save</b>.</li>
+            <li>On the client's <b>Credentials</b> tab, copy the <b>Client secret</b>.</li>
+          </ol>
+          <p>People's accounts in Keycloak need an email address, marked as verified, for OpSkills to link or create accounts by it.</p>
+        </section>
+        <section class="step" id="secret">
+          <h2>Keep the client secret in the vault</h2>
+          <p>In OpSkills, open <b>Vault &gt; Shared</b> and add the client secret from Keycloak as a shared secret, for example in the folder <code>oidc</code> with the name <code>CLIENT_SECRET</code>. Don't share it with any workspace: only the server uses it.</p>
+        </section>
+        <section class="step" id="settings">
+          <h2>Fill in OpSkills</h2>
+          <p>Back under <b>Settings &gt; Sign-in</b>:</p>
+          <table>
+            <thead><tr><th>Field</th><th>Value</th></tr></thead>
+            <tbody>
+              <tr><td>Button label</td><td><code>Keycloak</code>, or your company's name for it</td></tr>
+              <tr><td>Issuer URL</td><td><code>https://&lt;your Keycloak&gt;/realms/&lt;realm&gt;</code></td></tr>
+              <tr><td>Client ID</td><td><code>opskills</code></td></tr>
+              <tr><td>Client secret</td><td><code>shared/oidc/CLIENT_SECRET</code></td></tr>
+            </tbody>
+          </table>
+          <p>Press <b>Check</b> next to the issuer: OpSkills reads the provider's settings and says what it found. Then choose who gets in, and <b>Save</b>:</p>
+          <ul>
+            <li><b>Link accounts by email</b> (on by default): give each existing user their email under <b>Settings &gt; Users</b>, and their first sign-in links to that account.</li>
+            <li><b>Create accounts on first sign-in</b>, for the email domains you list: new people get an account in no workspace, until a workspace Admin adds them.</li>
+          </ul>
+          <figure>
+            <div class="shot"><img src="/guides/img/sso-keycloak/settings.webp" alt="The Sign-in settings in OpSkills, filled in for this provider" width="1600" height="1424" loading="lazy"></div>
+          </figure>
+
+        </section>
+        <section class="step" id="try">
+          <h2>Try it</h2>
+          <p>Stay signed in as the admin, and open OpSkills in a private window. The sign-in page has a new button:</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/sso-keycloak/sign-in-page.webp" alt="The OpSkills sign-in page with a Sign in with Keycloak button above the password form" width="904" height="1322" loading="lazy"></div>
+          </figure>
+          <p>Press it, sign in at Keycloak, and you land in OpSkills as the linked user. Under <b>Settings &gt; Users</b>, the account now says it signs in with the provider:</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/sso-keycloak/linked.webp" alt="The Users list: maria signs in with the provider, with an Unlink button" width="1600" height="619" loading="lazy"></div>
+          </figure>
+          <p>Someone whose email Keycloak hasn't verified is sent back to the sign-in page with that reason. Once everyone signs in this way, <b>Passwords only for server admins</b> makes it the only way in for everyone else.</p>
+          <div class="note">Authentik, Zitadel, Dex and other OpenID Connect providers work the same way: a confidential web client with the authorization code flow and the redirect URL, then its issuer, client ID and secret in OpSkills.</div>
+        </section>
+          </div>
+          <div class="next">
+            <h2>Related</h2>
+            <ul><li><a href="/guides/sign-in/">How single sign-on works in OpSkills</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/sign-in.md#if-it-doesnt-work">Troubleshooting sign-in</a></li><li><a href="/guides/users/">Add people and give them roles</a></li></ul>
+          </div>
+        <nav class="pager" aria-label="Previous and next guide">
+          <a class="prev" href="/guides/sso-google/"><span>Previous</span><b>Single sign-on with Google Workspace</b></a>
+          <a class="following" href="/guides/approvals/"><span>Next</span><b>Ask for approval before a risky step</b></a>
+        </nav>
+        </article>
+        <aside aria-label="On this page">
+          <b>On this page</b>
+          <ol>
+            <li><a href="#redirect">Copy the redirect URL from OpSkills</a></li>
+            <li><a href="#app">Create the client in Keycloak</a></li>
+            <li><a href="#secret">Keep the client secret in the vault</a></li>
+            <li><a href="#settings">Fill in OpSkills</a></li>
+            <li><a href="#try">Try it</a></li>
+          </ol>
+        </aside>
+      </div>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>&copy; 2026 OpSkills</span>
+      <span><a href="/guides/">Guides</a> &middot; <a href="https://github.com/opskills-app/opskills/tree/main/docs">Docs</a> &middot; <a href="https://github.com/opskills-app/opskills">GitHub</a> &middot; AGPL-3.0, with <a href="https://github.com/opskills-app/opskills#license">no warranty</a></span>
+    </div>
+  </footer>
+  <script src="/guides/guides.js"></script>
+</body>
+</html>

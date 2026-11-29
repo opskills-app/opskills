@@ -104,13 +104,22 @@
           <li><a href="/guides/api-tokens/">Automate with API tokens</a></li>
         </ul>
       </details>
-      <details class="side-group" open>
+      <details class="side-group">
         <summary>Teams</summary>
         <ul>
           <li><a href="/guides/users/">Add people and give them roles</a></li>
           <li><a href="/guides/workspaces/">Give each team its own workspace</a></li>
           <li><a href="/guides/audit-log/">See who did what in the audit log</a></li>
+        </ul>
+      </details>
+      <details class="side-group" open>
+        <summary>Single sign-on</summary>
+        <ul>
           <li><a href="/guides/sign-in/" aria-current="page">Sign in with your identity provider</a></li>
+          <li><a href="/guides/sso-okta/">Single sign-on with Okta</a></li>
+          <li><a href="/guides/sso-entra/">Single sign-on with Microsoft Entra ID</a></li>
+          <li><a href="/guides/sso-google/">Single sign-on with Google Workspace</a></li>
+          <li><a href="/guides/sso-keycloak/">Single sign-on with Keycloak</a></li>
         </ul>
       </details>
       <details class="side-group">
@@ -126,7 +135,7 @@
       <a class="side-ref" href="https://github.com/opskills-app/opskills/tree/main/docs">Reference docs on GitHub</a>
     </nav>
     <div class="doc">
-      <nav class="crumbs" aria-label="Breadcrumb"><a href="/guides/">Guides</a><span aria-hidden="true">&rsaquo;</span><a href="/guides/#teams">Teams</a><span aria-hidden="true">&rsaquo;</span><span aria-current="page">Sign in with your identity provider</span></nav>
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="/guides/">Guides</a><span aria-hidden="true">&rsaquo;</span><a href="/guides/#sso">Single sign-on</a><span aria-hidden="true">&rsaquo;</span><span aria-current="page">Sign in with your identity provider</span></nav>
       <div class="guide">
         <article>
           <h1>Sign in with your identity provider</h1>
@@ -138,6 +147,7 @@
           <h2>Add OpSkills to your provider</h2>
           <p>Under <b>Settings &gt; Sign-in</b>, copy the redirect URL. At your provider, create a web app for OpenID Connect with the authorization code flow and that redirect URL. You get a client ID and a client secret.</p>
           <p>Keep the client secret in the vault as a shared secret, under <b>Vault &gt; Shared</b>, for example as <code>oidc/CLIENT_SECRET</code>. It doesn't need to be shared with any workspace.</p>
+          <div class="note"><b>Step by step for your provider:</b> <a href="/guides/sso-okta/">Okta</a>, <a href="/guides/sso-entra/">Microsoft Entra ID</a>, <a href="/guides/sso-google/">Google Workspace</a>, <a href="/guides/sso-keycloak/">Keycloak</a>. Any other provider that speaks OpenID Connect works the same way.</div>
         </section>
         <section class="step" id="settings">
           <h2>Fill in the settings</h2>
@@ -173,11 +183,11 @@
           </div>
           <div class="next">
             <h2>Related</h2>
-            <ul><li><a href="/guides/">All guides</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/sign-in.md#okta-step-by-step">Okta, step by step, and troubleshooting sign-in</a></li></ul>
+            <ul><li><a href="/guides/sso-okta/">Single sign-on with Okta</a></li><li><a href="/guides/sso-entra/">Single sign-on with Microsoft Entra ID</a></li><li><a href="/guides/sso-google/">Single sign-on with Google Workspace</a></li><li><a href="/guides/sso-keycloak/">Single sign-on with Keycloak</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/sign-in.md#if-it-doesnt-work">Troubleshooting sign-in</a></li></ul>
           </div>
         <nav class="pager" aria-label="Previous and next guide">
           <a class="prev" href="/guides/audit-log/"><span>Previous</span><b>See who did what in the audit log</b></a>
-          <a class="following" href="/guides/approvals/"><span>Next</span><b>Ask for approval before a risky step</b></a>
+          <a class="following" href="/guides/sso-okta/"><span>Next</span><b>Single sign-on with Okta</b></a>
         </nav>
         </article>
         <aside aria-label="On this page">
