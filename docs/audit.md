@@ -15,16 +15,16 @@ values never appear in the log, only secret names.
 |---|---|
 | Sign-ins | Signed in (with a password or the sign-in provider), failed to sign in (with the name that was tried and why), signed out, changed their password |
 | Users | Added a user (with their workspaces and roles, or by a first sign-in with the provider), made someone a server admin or not, changed an email, linked to or unlinked from the sign-in provider, reset a password, removed a user |
-| Workspaces | Added, renamed, deleted (with how many runs of history went with it) |
+| Workspaces | Added, renamed, deleted (with how many runs of history went with it), changed how long runs are kept |
 | Members | Added a member (with the role), changed a member's role (from and to), removed a member |
 | API tokens | Created a token (with when it expires), revoked a token (and whose, when an admin revokes someone else's) |
 | Runbooks | Created, edited (with the old name when renamed), deleted |
-| Runs | Started (by hand, by a schedule or by a webhook), retried, cancelled |
+| Runs | Started (by hand, with an API token, by a schedule or by a webhook), retried, cancelled, deleted (one, or many with their numbers), removed by the retention policy (how many runs and outputs) |
 | Webhooks | Added, changed (on or off, signed or not), new URL, deleted |
 | Vault | Added a secret, changed a secret (whether the value was replaced), moved a secret (from where), deleted a secret |
 | Shared secrets | Added, changed, moved or deleted a shared secret; shared it with workspaces or stopped sharing it (which ones) |
 | Hosts | Created an enrollment token, enrolled a host (with its OS and architecture), renamed or tagged a host, shared a host into a workspace or took it out, removed a host |
-| Settings | Changed or turned off the email settings, changed the sign-in settings |
+| Settings | Changed or turned off the email settings, changed the sign-in settings, changed the run history default |
 
 ## Who did it
 

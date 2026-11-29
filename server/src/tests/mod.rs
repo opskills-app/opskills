@@ -31,6 +31,7 @@ mod inventory;
 mod ssh;
 mod plugins;
 mod output;
+mod history;
 
 struct TestServer {
     app: Router,

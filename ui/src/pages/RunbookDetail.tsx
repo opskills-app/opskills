@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { ArrowLeft, Copy, FileText, Pencil, Play, Terminal, Trash2, Workflow } from "lucide-react";
-import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, useData, type FailurePolicy, type Host, type Rollout, type Runbook, type Step } from "../api";
+import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step } from "../api";
 import { inputLabel } from "../components/StartRun";
 import { WebhooksCard } from "../components/Webhooks";
 import { duration, fromNow, runDuration, runNumber, timeAgo, when } from "../format";
@@ -254,6 +254,65 @@ function RunOnSummary({ rb, hosts }: { rb: Runbook; hosts: Host[] }) {
   );
 }
 
+const barColor: Record<string, string> = {
+  succeeded: "bg-[#009966]",
+  failed: "bg-[#ff2056]",
+  cancelled: "bg-zinc-400 dark:bg-zinc-500",
+};
+
+/** The last 30 days in numbers, and the last 30 runs as bars (height is how long each took). */
+function RecentRuns({ runbookId, history }: { runbookId: string; history: Run[] }) {
+  const stats = useData(() => api.runStats({ runbookId, since: "30d" }), [runbookId], 15000);
+  const s = stats.data;
+  if (!s || (s.total === 0 && history.length === 0)) return null;
+  const last = history.slice(0, 30).reverse();
+  const took = (run: Run) => (run.started_at && run.finished_at ? run.finished_at - run.started_at : null);
+  const longest = Math.max(1, ...last.map((run) => took(run) ?? 0));
+  const rate = s.success_rate === null ? "None" : `${Math.round(s.success_rate * 100)}%`;
+  return (
+    <Card>
+      <CardHeader title="Last 30 days" />
+      <div className="px-6 pb-6 sm:px-8">
+        <dl className="grid grid-cols-3 gap-3 text-sm">
+          <div>
+            <dt className="text-muted">Runs</dt>
+            <dd className="mt-0.5 text-lg font-semibold tabular-nums">{s.total}</dd>
+          </div>
+          <div>
+            <dt className="text-muted">Succeeded</dt>
+            <dd className="mt-0.5 text-lg font-semibold tabular-nums">{rate}</dd>
+          </div>
+          <div>
+            <dt className="text-muted">Typical</dt>
+            <dd className="mt-0.5 text-lg font-semibold tabular-nums">{s.duration ? duration(s.duration.median_ms) : "None"}</dd>
+          </div>
+        </dl>
+        {last.length > 0 && (
+          <>
+            <div className="mt-5 flex h-14 items-end gap-[3px] border-b border-line-strong" aria-label={`The last ${last.length} runs, oldest first`}>
+              {last.map((run) => {
+                const t = took(run);
+                return (
+                  <a
+                    key={run.id}
+                    href={`#/runs/${run.id}`}
+                    title={`#${runNumber(run.id)} ${run.status}${t !== null ? `, ${duration(t)}` : ""}, ${timeAgo(run.created_at)}`}
+                    aria-label={`Run #${runNumber(run.id)}: ${run.status}${t !== null ? `, ${duration(t)}` : ""}`}
+                    className="flex h-full max-w-3 min-w-0 flex-1 items-end hover:opacity-70"
+                  >
+                    <span className={cx("w-full rounded-t-[2px]", barColor[run.status] ?? "bg-sky-500")} style={{ height: `${Math.max(8, ((t ?? longest) / longest) * 100)}%` }} />
+                  </a>
+                );
+              })}
+            </div>
+            <p className="mt-2 text-xs text-muted">The last {last.length} runs, oldest first; taller took longer.</p>
+          </>
+        )}
+      </div>
+    </Card>
+  );
+}
+
 export function RunbookDetail({ id }: { id: string }) {
   const rb = useData(() => api.runbook(id), [id]);
   useFollowWorkspace(rb.data?.workspace);
@@ -403,6 +462,7 @@ export function RunbookDetail({ id }: { id: string }) {
         </div>
 
         <aside className="space-y-4">
+          <RecentRuns runbookId={r.id} history={history} />
           <Card>
             <CardHeader title="Details" />
             <dl className="space-y-3 px-6 pb-6 text-sm sm:px-8">
