@@ -43,6 +43,12 @@ async fn get_runbook(State(st): State<Arc<AppState>>, Path(id): Path<String>) ->
 /// names must all be in that workspace.
 fn parse_input(st: &AppState, ws: &str, body: &str) -> ApiResult<RunbookInput> {
     let input: RunbookInput = serde_json::from_str(body).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid runbook: {e}")))?;
+    checked_input(st, ws, input)
+}
+
+/// Check what a runbook would be made of, for the workspace `ws`: its own rules, that
+/// its secrets are there for the workspace, and that its hosts exist in it.
+pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput) -> ApiResult<RunbookInput> {
     let input = input.validate().map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
     // Every secret a reference can stand for must be there for this workspace, for
     // every choice of the inputs that pick its folders.
@@ -137,6 +143,7 @@ async fn create_runbook(State(st): State<Arc<AppState>>, Extension(user): Extens
         secrets: input.secrets,
         targets: input.targets,
         timeout_seconds: input.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT),
+        run_timeout_seconds: input.run_timeout_seconds,
         enabled: input.enabled.unwrap_or(true),
         one_at_a_time: input.one_at_a_time.unwrap_or(false),
         created_at: now,
@@ -175,6 +182,7 @@ async fn update_runbook(State(st): State<Arc<AppState>>, Extension(user): Extens
         secrets: input.secrets,
         targets: input.targets,
         timeout_seconds: input.timeout_seconds.unwrap_or(existing.timeout_seconds),
+        run_timeout_seconds: input.run_timeout_seconds,
         enabled,
         one_at_a_time: input.one_at_a_time.unwrap_or(existing.one_at_a_time),
         updated_at: now_ms(),

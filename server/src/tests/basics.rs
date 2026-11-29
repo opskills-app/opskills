@@ -162,6 +162,7 @@ async fn interrupted_runs_are_marked_failed() {
             secrets: vec![],
             targets: crate::model::Targets::default(),
             timeout_seconds: 60,
+            run_timeout_seconds: None,
             enabled: true,
             one_at_a_time: false,
             created_at: 0,

@@ -17,17 +17,19 @@ use tokio_stream::wrappers::BroadcastStream;
 
 use crate::executor::{Event, StartError};
 use crate::model::{
-    LOCAL_HOST_ID, LOCAL_HOST_NAME, LogLine, Run, RunHost, Runbook, Status,
+    ADHOC_TRIGGER, Adhoc, DEFAULT_STEP_TIMEOUT, LOCAL_HOST_ID, LOCAL_HOST_NAME, LogLine, Rollout, Run, RunHost, Runbook, RunbookInput, Status, Step, Targets, now_ms,
 };
+use crate::template::seconds;
 use crate::model::Role;
 use crate::audit::{self, By};
 use crate::model::AuditTarget;
 use crate::web::AppState;
-use super::{Access, ApiError, ApiResult, CurrentUser, Scope};
+use super::{Access, ApiError, ApiResult, CurrentUser, InWorkspace, Scope};
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/runbooks/{id}/runs", post(start_run))
+        .route("/runs/adhoc", post(run_adhoc))
         .route("/runs/{id}", get(get_run).delete(super::history::delete_run))
         .route("/runs/{id}/logs", get(run_logs))
         .route("/runs/{id}/logs.txt", get(run_logs_text))
@@ -40,6 +42,8 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 
 pub(super) const ACCESS: &[(&str, &str, Access)] = &[
     ("POST", "/runbooks/{id}/runs", Access::Role(Role::Operator, Scope::Runbook)),
+    // A command nobody reviewed as a runbook: for those who could write it into one.
+    ("POST", "/runs/adhoc", Access::Role(Role::Editor, Scope::Query)),
     ("GET", "/runs/{id}", Access::Role(Role::Viewer, Scope::Run)),
     ("GET", "/runs/{id}/logs", Access::Role(Role::Viewer, Scope::Run)),
     ("GET", "/runs/{id}/logs.txt", Access::Role(Role::Viewer, Scope::Run)),
@@ -90,6 +94,128 @@ pub fn start_runbook(st: &AppState, rb: &Runbook, given: &serde_json::Map<String
     let run = started(st.executor.start(run, values, rb.one_at_a_time)?)?;
     audit::record(st, by, Some(&rb.workspace), "run.start", Some(AuditTarget::new("run", &run.id, &rb.name)), Some(format!("{trigger} run")));
     Ok(run)
+}
+
+/// Body of `POST /runs/adhoc`: a command to run now, without a runbook.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AdhocInput {
+    command: String,
+    /// What the run is called in the history; the command's first line when left out.
+    #[serde(default)]
+    name: String,
+    /// Where it runs. Empty means the OpSkills server itself.
+    #[serde(default)]
+    targets: Targets,
+    /// The command's timeout, in seconds or like "10m"; 10 minutes when left out.
+    #[serde(default, deserialize_with = "seconds::option::deserialize")]
+    timeout_seconds: Option<u64>,
+    /// A limit for the whole run, over all its hosts.
+    #[serde(default, deserialize_with = "seconds::option::deserialize")]
+    run_timeout_seconds: Option<u64>,
+    #[serde(default)]
+    rollout: Rollout,
+    /// Vault secrets the command gets as environment variables. None unless listed.
+    #[serde(default)]
+    secrets: Vec<String>,
+}
+
+/// What an ad hoc run is made of, checked like a runbook with one step for the
+/// workspace `ws`. It is never stored: the run keeps what it needs.
+fn adhoc_runbook(st: &AppState, ws: &str, input: AdhocInput) -> ApiResult<Runbook> {
+    let bad = |m: &str| ApiError::new(StatusCode::BAD_REQUEST, m.to_string());
+    if input.command.trim().is_empty() {
+        return Err(bad("Type a command to run."));
+    }
+    let first_line = input.command.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    let name = match input.name.trim() {
+        "" => first_line.chars().take(100).collect::<String>(),
+        given => given.to_string(),
+    };
+    let checked = super::runbooks::checked_input(
+        st,
+        ws,
+        RunbookInput {
+            name,
+            description: String::new(),
+            tags: vec![],
+            inputs: vec![],
+            steps: vec![Step { name: "Command".into(), run: input.command, ..Step::default() }],
+            on_step_failure: Default::default(),
+            output_limit: None,
+            exact_order: false,
+            mask: vec![],
+            rollout: input.rollout,
+            schedules: vec![],
+            notifications: vec![],
+            secrets: input.secrets,
+            targets: input.targets,
+            timeout_seconds: input.timeout_seconds,
+            run_timeout_seconds: input.run_timeout_seconds,
+            enabled: None,
+            one_at_a_time: None,
+        },
+    )
+    // There is one step, and no inputs to add.
+    .map_err(|e| ApiError::new(e.status, e.detail.trim_start_matches("Step 1: ").replace(" Add an input with that name or fix the spelling.", " A command run this way has no inputs.")))?;
+    let now = now_ms();
+    Ok(Runbook {
+        id: String::new(),
+        workspace: ws.to_string(),
+        name: checked.name,
+        description: checked.description,
+        tags: checked.tags,
+        inputs: checked.inputs,
+        steps: checked.steps,
+        on_step_failure: checked.on_step_failure,
+        output_limit: checked.output_limit.unwrap_or_default(),
+        exact_order: checked.exact_order,
+        mask: checked.mask,
+        rollout: checked.rollout,
+        schedules: checked.schedules,
+        notifications: checked.notifications,
+        secrets: checked.secrets,
+        targets: checked.targets,
+        timeout_seconds: checked.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT),
+        run_timeout_seconds: checked.run_timeout_seconds,
+        enabled: true,
+        one_at_a_time: false,
+        created_at: now,
+        updated_at: now,
+    })
+}
+
+/// A command for the audit log: its first line, and how many more there are.
+fn command_summary(command: &str) -> String {
+    let mut lines = command.lines().map(str::trim).filter(|l| !l.is_empty());
+    let first: String = lines.next().unwrap_or_default().chars().take(300).collect();
+    match lines.count() {
+        0 => first,
+        1 => format!("{first} (and 1 more line)"),
+        n => format!("{first} (and {n} more lines)"),
+    }
+}
+
+/// Run a command now, without a runbook: on the hosts given, as a run like any other.
+async fn run_adhoc(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Extension(InWorkspace(ws)): Extension<InWorkspace>, body: String) -> ApiResult<Response> {
+    let input: AdhocInput = serde_json::from_str(&body).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid request: {e}")))?;
+    let rb = adhoc_runbook(&st, &ws, input)?;
+    let values = st.executor.prepare(&rb, &serde_json::Map::new()).map_err(|e| match e {
+        StartError::BadInput(m) => ApiError::new(StatusCode::BAD_REQUEST, m),
+        StartError::Conflict(m) => ApiError::new(StatusCode::CONFLICT, m),
+        StartError::Internal(e) => e.into(),
+    })?;
+    let (hosts, skipped) = run_hosts(&st, &rb)?;
+    let by = By::user(&user);
+    let mut run = Run::new(&rb, &by.label(), hosts, &values.inputs);
+    run.starter = Some(user.user.clone());
+    run.trigger = ADHOC_TRIGGER.into();
+    run.adhoc = Some(Adhoc { targets: rb.targets.clone() });
+    run.skipped_hosts = skipped;
+    let run = started(st.executor.start(run, values, false)?)?;
+    let detail = format!("on {} host{}: {}", run.hosts.len(), if run.hosts.len() == 1 { "" } else { "s" }, command_summary(&rb.steps[0].run));
+    audit::record(&st, &by, Some(&ws), "run.adhoc", Some(AuditTarget::new("run", &run.id, &rb.name)), Some(detail));
+    Ok((StatusCode::CREATED, Json(run)).into_response())
 }
 
 /// A runbook that's turned off starts nothing.
@@ -270,7 +396,31 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
     if !earlier.status.is_finished() {
         return Err(conflict("This run is still going. Retry it after it ends."));
     }
-    let rb = st.store.runbook(&earlier.runbook_id)?.ok_or_else(|| conflict("The runbook of this run was deleted, so it can't be retried."))?;
+    let rb = match &earlier.adhoc {
+        // An ad hoc run is its own definition, and running it again takes the role
+        // running it the first time took.
+        Some(adhoc) => {
+            let role = st.store.user(&user.user)?.and_then(|u| u.user.role_in(&earlier.workspace));
+            if role < Some(Role::Editor) {
+                return Err(ApiError::new(StatusCode::FORBIDDEN, "Only Editors and Admins can run a command that isn't a runbook."));
+            }
+            let command = earlier.steps.first().map(|s| s.run.clone()).unwrap_or_default();
+            adhoc_runbook(
+                &st,
+                &earlier.workspace,
+                AdhocInput {
+                    command,
+                    name: earlier.runbook_name.clone(),
+                    targets: adhoc.targets.clone(),
+                    timeout_seconds: Some(earlier.timeout_seconds),
+                    run_timeout_seconds: earlier.run_timeout_seconds,
+                    rollout: earlier.rollout,
+                    secrets: earlier.secrets.clone(),
+                },
+            )?
+        }
+        None => st.store.runbook(&earlier.runbook_id)?.ok_or_else(|| conflict("The runbook of this run was deleted, so it can't be retried."))?,
+    };
     check_on(&rb)?;
     let mut hosts = earlier.unfinished_hosts();
     if hosts.is_empty() {
@@ -310,6 +460,7 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
     run.starter = Some(user.user.clone());
     run.trigger = "retry".into();
     run.retry_of = Some(earlier.id.clone());
+    run.adhoc = earlier.adhoc.clone();
     let run = started(st.executor.start(run, values, rb.one_at_a_time)?)?;
     tracing::info!(run_id = %run.id, retry_of = %earlier.id, hosts = run.hosts.len(), "retrying unfinished hosts");
     audit::record(&st, &By::user(&user), Some(&rb.workspace), "run.retry", Some(AuditTarget::new("run", &run.id, &rb.name)), Some(format!("{} host(s) of run {}", run.hosts.len(), earlier.id)));

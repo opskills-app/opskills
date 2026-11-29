@@ -57,7 +57,7 @@ const kinds: { id: InputKind; label: string }[] = [
 const newInput = (): InputDef => ({ name: "", label: "", description: "", type: "text", required: false, default: null, choices: [], pattern: null });
 
 /** A number of seconds stays a number; "10m" and the like go to the server as written. */
-function durationValue(text: string): number | string | null {
+export function durationValue(text: string): number | string | null {
   const t = text.trim();
   if (t === "") return null;
   return /^\d+$/.test(t) ? Number(t) : t;
@@ -99,7 +99,7 @@ function useFilterPreview(filter: string) {
   return state;
 }
 
-function RunOn({ targets, onChange, onHosts, setOnHosts }: { targets: Targets; onChange: (t: Targets) => void; onHosts: boolean; setOnHosts: (v: boolean) => void }) {
+export function RunOn({ targets, onChange, onHosts, setOnHosts }: { targets: Targets; onChange: (t: Targets) => void; onHosts: boolean; setOnHosts: (v: boolean) => void }) {
   const hosts = useData(() => api.hosts(), []);
   const others = (hosts.data ?? []).filter((h) => !h.builtin);
   // Only hosts the agent reaches can be picked by name; listed-only hosts come in by tag or filter.
@@ -240,7 +240,7 @@ const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none foc
 const smallLabel = "text-xs font-medium text-muted";
 
 /** How a run spreads over several hosts. */
-function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollout; stepPolicy: FailurePolicy; onChange: (r: Rollout) => void }) {
+export function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollout; stepPolicy: FailurePolicy; onChange: (r: Rollout) => void }) {
   const set = (patch: Partial<Rollout>) => onChange({ ...rollout, ...patch });
   const modes: { id: Rollout["mode"]; label: string; hint: string }[] = [
     { id: "sequential", label: "One by one", hint: "Each host runs all steps, then the next host starts." },
@@ -322,7 +322,7 @@ function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollout; step
 }
 
 /** Only the fields that apply to the chosen mode, as the API expects. */
-function cleanRollout(r: Rollout | undefined): Rollout {
+export function cleanRollout(r: Rollout | undefined): Rollout {
   if (!r) return { ...defaultRollout };
   const out: Rollout = { mode: r.mode, canary: Number(r.canary) || 0, pause_seconds: typeof r.pause_seconds === "string" ? (durationValue(r.pause_seconds) ?? 0) : (r.pause_seconds ?? 0) };
   if (r.mode === "parallel") out.max_parallel = Number(r.max_parallel) || 0;
@@ -1115,9 +1115,11 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
   const editing = !!id;
   // "copy-<id>" in place of a template starts a new runbook from an existing one.
   const copyOf = !id && template?.startsWith("copy-") ? template.slice(5) : undefined;
+  // "run-<id>" starts one from a command that was run without a runbook.
+  const fromRun = !id && template?.startsWith("run-") ? template.slice(4) : undefined;
   const [input, setInput] = useState<RunbookInput>(() => structuredClone(templates.find((t) => t.key === template)?.input ?? blank));
   const [tagsText, setTagsText] = useState(input.tags.join(", "));
-  const [loaded, setLoaded] = useState(!editing && !copyOf);
+  const [loaded, setLoaded] = useState(!editing && !copyOf && !fromRun);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const vault = useData(() => api.secrets(), []);
@@ -1149,6 +1151,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
           secrets: rb.secrets ?? [],
           targets: rb.targets ?? { hosts: [], tags: [] },
           timeout_seconds: rb.timeout_seconds,
+          run_timeout_seconds: rb.run_timeout_seconds ? durationText(rb.run_timeout_seconds) : "",
           enabled: copyOf ? true : (rb.enabled ?? true),
           one_at_a_time: rb.one_at_a_time ?? false,
         });
@@ -1159,6 +1162,29 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
       (e) => setError(e.message),
     );
   }, [id, copyOf]);
+
+  useEffect(() => {
+    if (!fromRun) return;
+    api.run(fromRun).then(
+      (run) => {
+        setWorkspaceOf(run.workspace);
+        const targets = run.adhoc?.targets ?? { hosts: [], tags: [] };
+        setInput({
+          ...structuredClone(blank),
+          name: run.runbook_name.slice(0, 100),
+          steps: [{ name: "Run the command", run: run.steps[0]?.run ?? "" }],
+          rollout: run.rollout ?? defaultRollout,
+          secrets: run.secrets ?? [],
+          targets,
+          timeout_seconds: run.timeout_seconds,
+          run_timeout_seconds: run.run_timeout_seconds ? durationText(run.run_timeout_seconds) : "",
+        });
+        setOnHosts(!runsOnServer(targets));
+        setLoaded(true);
+      },
+      (e) => setError(e.message),
+    );
+  }, [fromRun]);
 
   function applyTemplate(key: string) {
     const t = templates.find((x) => x.key === key);
@@ -1202,6 +1228,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
       notifications: (input.notifications ?? []).map(cleanNotification),
       rollout: onHosts ? cleanRollout(input.rollout) : { ...defaultRollout },
       timeout_seconds: typeof input.timeout_seconds === "string" ? (durationValue(input.timeout_seconds) ?? undefined) : input.timeout_seconds,
+      run_timeout_seconds: typeof input.run_timeout_seconds === "string" ? (durationValue(input.run_timeout_seconds) ?? undefined) : (input.run_timeout_seconds ?? undefined),
     };
     try {
       const rb = editing ? await api.updateRunbook(id!, body) : await api.createRunbook(body);
@@ -1374,6 +1401,19 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
               </label>
               <input id="rb-timeout" value={input.timeout_seconds ?? ""} onChange={(e) => setInput({ ...input, timeout_seconds: e.target.value })} placeholder="600" className={`mt-2 ${field}`} />
               <p className="mt-1.5 text-xs text-muted">Seconds, or like 10m or 2h. A step still running after this is stopped and fails. Steps can override it.</p>
+            </div>
+            <div>
+              <label className="text-sm font-medium" htmlFor="rb-run-timeout">
+                Run timeout
+              </label>
+              <input
+                id="rb-run-timeout"
+                value={input.run_timeout_seconds ?? ""}
+                onChange={(e) => setInput({ ...input, run_timeout_seconds: e.target.value })}
+                placeholder="No limit"
+                className={`mt-2 ${field}`}
+              />
+              <p className="mt-1.5 text-xs text-muted">The longest a whole run may take, like 30m or 2h, over all its steps and hosts and any wait for approval. Longer, the run is stopped and fails.</p>
             </div>
           </Card>
           <Card className="space-y-4 p-6">

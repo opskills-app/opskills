@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Download, Filter, Loader2, Redo2, RotateCcw, Search, Server, Trash2, TriangleAlert, WrapText, X } from "lucide-react";
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, BookPlus, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Download, Filter, Loader2, Redo2, RotateCcw, Search, Server, Trash2, TriangleAlert, WrapText, X } from "lucide-react";
 import { api, isActive, type LogLine, type Run, type Runbook, type StepResult } from "../api";
 import { clock, duration, runDuration, runNumber, timeAgo } from "../format";
 import { Button, Card, CardHeader, cx, ErrorNote, StatusPill } from "../components/ui";
@@ -262,8 +262,9 @@ export function RunDetail({ id }: { id: string }) {
     setRetrying(true);
     setActionError(null);
     try {
-      const rb = await api.runbook(run!.runbook_id);
-      if (rb.inputs?.some((d) => d.type === "secret")) {
+      // A command run without a runbook has no inputs to ask for again.
+      const rb = run!.adhoc ? null : await api.runbook(run!.runbook_id);
+      if (rb?.inputs?.some((d) => d.type === "secret")) {
         setRetryAsk(rb);
       } else {
         const again = await api.retryRun(run!.id);
@@ -325,16 +326,24 @@ export function RunDetail({ id }: { id: string }) {
           onClose={() => setRetryAsk(null)}
         />
       )}
-      <a href={`#/runbooks/${run.runbook_id}`} className="mb-3 inline-flex items-center gap-1 text-sm text-muted hover:text-ink">
-        <ArrowLeft className="size-3.5" /> {run.runbook_name}
-      </a>
+      {run.adhoc ? (
+        <a href="#/runs" className="mb-3 inline-flex items-center gap-1 text-sm text-muted hover:text-ink">
+          <ArrowLeft className="size-3.5" /> Runs
+        </a>
+      ) : (
+        <a href={`#/runbooks/${run.runbook_id}`} className="mb-3 inline-flex items-center gap-1 text-sm text-muted hover:text-ink">
+          <ArrowLeft className="size-3.5" /> {run.runbook_name}
+        </a>
+      )}
 
       <div className="mb-6 flex flex-wrap items-start justify-between gap-4">
         <div>
           <div className="flex flex-wrap items-center gap-3">
             <h1 className="text-[26px] font-semibold tracking-tight">Run #{runNumber(run.id)}</h1>
             <StatusPill status={run.status} />
+            {run.adhoc && <span className="rounded-md bg-surface-2 px-2 py-0.5 text-xs font-medium text-muted">Command, no runbook</span>}
           </div>
+          {run.adhoc && <p className="mt-1 truncate font-mono text-[13px] text-ink-2">{run.runbook_name}</p>}
           <p className="mt-1 text-sm text-muted">
             {run.retry_of ? (
               <>
@@ -354,12 +363,13 @@ export function RunDetail({ id }: { id: string }) {
               </>
             ) : (
               <>
-                {run.trigger === "manual" ? "Started" : run.trigger === "api" ? "Started with an API token" : `Triggered by ${run.trigger},`} by {run.started_by}
+                {run.trigger === "manual" ? "Started" : run.trigger === "adhoc" ? "Run" : run.trigger === "api" ? "Started with an API token" : `Triggered by ${run.trigger},`} by {run.started_by}
               </>
             )}{" "}
             {timeAgo(run.created_at, now)}
             {hostNames.length > 0 && <> · on {hostNames.length > 3 ? `${hostNames.length} hosts` : hostNames.join(", ")}</>}
             {run.secrets?.length > 0 && <> · secrets: <span className="font-mono text-xs">{run.secrets.join(", ")}</span> (masked in output)</>}
+            {run.run_timeout_seconds && <> · stops after {duration(run.run_timeout_seconds * 1000)}</>}
           </p>
         </div>
         <div className={canRun ? "flex items-center gap-2" : "hidden"}>
@@ -379,9 +389,22 @@ export function RunDetail({ id }: { id: string }) {
                   <Trash2 className="size-4" />
                 </Button>
               )}
-              <Button variant="primary" disabled={busy === run.runbook_id} onClick={() => runNow(run.runbook_id, run.inputs)}>
-                <RotateCcw className="size-3.5" /> Run again
-              </Button>
+              {run.adhoc ? (
+                canEdit && (
+                  <>
+                    <Button onClick={() => go(`runbooks/new/run-${run.id}`)} title="Start a runbook from this command, its hosts and settings">
+                      <BookPlus className="size-4" /> Save as runbook
+                    </Button>
+                    <Button variant="primary" onClick={() => go(`run-command/${run.id}`)} title="Open the command to change it or run it again">
+                      <RotateCcw className="size-3.5" /> Run again
+                    </Button>
+                  </>
+                )
+              ) : (
+                <Button variant="primary" disabled={busy === run.runbook_id} onClick={() => runNow(run.runbook_id, run.inputs)}>
+                  <RotateCcw className="size-3.5" /> Run again
+                </Button>
+              )}
             </>
           )}
         </div>

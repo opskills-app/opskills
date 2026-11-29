@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useState } from "react";
-import { Trash2 } from "lucide-react";
+import { Terminal, Trash2 } from "lucide-react";
 import { api, useData, type Run, type RunFilter } from "../api";
 import { duration, runDuration, runNumber, timeAgo } from "../format";
 import { Avatar, Button, Card, cx, ErrorNote, SearchField, StatusPill } from "../components/ui";
 import { RunsPerDay } from "../components/RunChart";
 import { useCan } from "../session";
+import { go } from "../router";
 
 const PAGE = 50;
 const select = "h-11 rounded-xl bg-surface-2 px-3 text-sm outline-none focus:ring-2 focus:ring-accent";
@@ -33,6 +34,7 @@ export const triggerLabels: Record<string, string> = {
   webhook: "Webhook",
   retry: "Retry",
   runbook: "Called by a runbook",
+  adhoc: "Command",
 };
 
 function percent(rate: number | null | undefined) {
@@ -49,6 +51,7 @@ export function RunsPage() {
   const [q, setQ] = useState("");
   const [query, setQuery] = useState("");
   const admin = useCan("admin");
+  const canEdit = useCan("editor");
 
   // Search as you type, a moment after typing stops.
   useEffect(() => {
@@ -130,6 +133,13 @@ export function RunsPage() {
 
   return (
     <div className="space-y-6">
+      {canEdit && (
+        <div className="flex justify-end">
+          <Button onClick={() => go("run-command")} title="Run a command once, without a runbook">
+            <Terminal className="size-4" /> Run a command
+          </Button>
+        </div>
+      )}
       <Card className="px-4 py-5 sm:px-8">
         <div className="flex flex-wrap items-center gap-2">
           <div className="flex w-full rounded-xl bg-surface-2 p-1 sm:w-auto" role="group" aria-label="Period">

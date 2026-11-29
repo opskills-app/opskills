@@ -53,6 +53,7 @@ Paths are under `/api/v1`. Rows link to the guide with the details.
 | `POST /notifications/test` | Send a test message: `{"webhook": "https://...", "headers": [...], "auth": {...}, "body": "..."}` or `{"email": ["a@example.com"]}` |
 | `GET /runs/{id}/notifications` | The notifications sent about a run and whether each got through |
 | `POST /runbooks/{id}/runs` | Start a run; body `{"inputs": {...}}` when the runbook has inputs. `409` when the runbook is off, or runs one at a time and a run is still going |
+| `POST /runs/adhoc` | Run a command now, without a runbook (Editors): `{"command": "df -h /", "targets": {"filter": "tags:web"}}`. See [Run a command](commands.md#api) |
 | `GET /runs`, `GET /runs/{id}` | List runs, newest first, filtered by `runbook_id`, `status`, `trigger`, `user`, `host`, `since`, `until`, `q` and paged with `before`; read one. See [Run history](history.md#api) |
 | `GET /runs/stats` | Counts, success rate, durations and runs per day for the same filters |
 | `DELETE /runs/{id}`, `POST /runs/delete` | Delete a finished run (Editors), or many (Admins) |

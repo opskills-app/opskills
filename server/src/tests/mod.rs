@@ -38,6 +38,8 @@ mod storage;
 mod approvals;
 mod outputs;
 mod http_steps;
+mod adhoc;
+mod run_timeout;
 
 struct TestServer {
     app: Router,

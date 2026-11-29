@@ -273,6 +273,8 @@ export interface Runbook {
   secrets: string[];
   targets: Targets;
   timeout_seconds: number;
+  /** The longest a whole run may take, in seconds; no limit when left out. */
+  run_timeout_seconds?: number;
   /** Off: nothing starts it. */
   enabled?: boolean;
   /** A start while a run of it is still going is refused. */
@@ -298,8 +300,22 @@ export interface RunbookInput {
   targets: Targets;
   /** Seconds, or a duration string like "10m". */
   timeout_seconds?: number | string;
+  /** The longest a whole run may take: seconds, or a duration string like "2h". */
+  run_timeout_seconds?: number | string | null;
   enabled?: boolean;
   one_at_a_time?: boolean;
+}
+
+/** A command to run now, without a runbook. */
+export interface AdhocInput {
+  command: string;
+  /** What the run is called in the history; the command's first line when left out. */
+  name?: string;
+  targets?: Targets;
+  timeout_seconds?: number | string;
+  run_timeout_seconds?: number | string;
+  rollout?: Rollout;
+  secrets?: string[];
 }
 
 export interface Host {
@@ -548,6 +564,10 @@ export interface Run {
   started_at: number | null;
   finished_at: number | null;
   timeout_seconds: number;
+  /** The limit for the whole run, in seconds, if it has one. */
+  run_timeout_seconds?: number;
+  /** Set for a command run without a runbook: where it was aimed. */
+  adhoc?: { targets: Targets };
   secrets: string[];
   /** Input values the run started with; secret ones are masked. */
   inputs?: Record<string, string>;
@@ -902,6 +922,7 @@ export const api = {
   run: (id: string) => request<Run>("GET", `/runs/${encodeURIComponent(id)}`),
   cancelRun: (id: string) => request<void>("POST", `/runs/${encodeURIComponent(id)}/cancel`),
   /** Rerun the hosts of a finished run that didn't finish well; secret inputs must be given again. */
+  runAdhoc: (body: AdhocInput) => request<Run>("POST", "/runs/adhoc", body),
   retryRun: (id: string, inputs?: Record<string, string>) => request<Run>("POST", `/runs/${encodeURIComponent(id)}/retry`, inputs ? { inputs } : undefined),
   secrets: () => request<Secret[]>("GET", "/secrets"),
   createSecret: (s: { name: string; kind: SecretKind; description: string; value: string }) => request<Secret>("POST", "/secrets", s),

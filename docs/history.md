@@ -9,7 +9,8 @@ Filters sit in one row at the top, and everything below follows them:
 
 - **Period:** the last 24 hours, 7, 30 or 90 days, or all time.
 - **Runbook**, **status** and **trigger**: how the run started, from the web app, with
-  an API token, on a schedule, from a webhook, as a retry, or called by another runbook.
+  an API token, on a schedule, from a webhook, as a retry, called by another runbook, or
+  as a [command](commands.md) without a runbook.
 - **Search:** text in the runbook name, the run number, who started it, or its error.
 
 Under the filters:
@@ -77,7 +78,7 @@ which can be combined:
 |---|---|
 | `runbook_id=ID` | Of one runbook |
 | `status=failed,cancelled` | With these statuses: `pending`, `queued`, `running`, `succeeded`, `failed`, `cancelled` |
-| `trigger=schedule,webhook` | Started this way: `manual` (the web app), `api` (an API token), `schedule`, `webhook`, `retry`, `runbook` (called by another runbook) |
+| `trigger=schedule,webhook` | Started this way: `manual` (the web app), `api` (an API token), `schedule`, `webhook`, `retry`, `runbook` (called by another runbook), `adhoc` (a [command](commands.md) without a runbook) |
 | `user=alice` | Started by alice, in the web app or with one of her API tokens |
 | `host=web-1` | That went to this host |
 | `since=7d`, `until=...` | Started at or after, or before: milliseconds since 1970, an RFC 3339 time (`2026-11-01T00:00:00Z`) or a time ago (`24h`, `7d`) |
