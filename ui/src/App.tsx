@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Activity, BookOpen, ChevronRight, KeyRound, LayoutGrid, LogOut, Moon, Plus, ScrollText, Search, Server, Settings, Sun } from "lucide-react";
+import { Activity, BookOpen, ChevronRight, KeyRound, LayoutGrid, LogOut, Moon, Plus, ScrollText, Search, Server, Settings, Sun, X } from "lucide-react";
 import { CommandPalette } from "./components/CommandPalette";
 import { Avatar, Button, cx, Kbd } from "./components/ui";
 import { api, setApiWorkspace, UNAUTHORIZED_EVENT, type Me, type MyWorkspace, type Role, type SignInOptions } from "./api";
@@ -176,6 +176,49 @@ function WorkspaceSwitcher({ session, className }: { session: Session; className
   );
 }
 
+/**
+ * The sidebar's invitation to write a runbook. Closing it hides it until the browser is
+ * closed; with "Don't show this again" ticked, it stays hidden in this browser for this
+ * user. (New runbook is always in the header too.)
+ */
+function NewRunbookCard({ user }: { user: string }) {
+  const key = `opskills-hide-new-runbook-card:${user}`;
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return localStorage.getItem(key) === "1" || sessionStorage.getItem(key) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const [forGood, setForGood] = useState(false);
+  if (hidden) return null;
+  const close = () => {
+    try {
+      (forGood ? localStorage : sessionStorage).setItem(key, "1");
+    } catch {
+      // Storage may be blocked; it still closes for now.
+    }
+    setHidden(true);
+  };
+  return (
+    <div className="relative overflow-hidden rounded-[22px] bg-gradient-to-br from-fuchsia-300 via-violet-500 to-indigo-600 px-5 pt-7 pb-4 text-center text-white">
+      <div className="pointer-events-none absolute -top-10 -right-8 size-28 rounded-full bg-white/15" />
+      <div className="pointer-events-none absolute -bottom-12 -left-6 size-24 rounded-full bg-white/10" />
+      <button type="button" onClick={close} aria-label="Close" title="Close" className="absolute top-2 right-2 z-10 rounded-full p-1.5 text-white/85 hover:bg-white/20 hover:text-white focus-visible:outline-2 focus-visible:outline-white">
+        <X className="size-4" />
+      </button>
+      <p className="relative text-sm leading-snug font-semibold">Turn a procedure into a runbook</p>
+      <button onClick={() => go("runbooks/new")} className="relative mt-4 h-10 w-full rounded-full bg-white text-sm font-semibold text-violet-700 shadow-md hover:bg-violet-50">
+        New runbook
+      </button>
+      <label className="relative mt-3 flex cursor-pointer items-center justify-center gap-1.5 text-[11px] text-white/90">
+        <input type="checkbox" checked={forGood} onChange={(e) => setForGood(e.target.checked)} className="size-3.5 accent-white" />
+        Don't show this again
+      </label>
+    </div>
+  );
+}
+
 function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; version: string; sourceUrl: string; onSignOut: () => void }) {
   const { me, workspace } = session;
   const user = me.user;
@@ -253,16 +296,7 @@ function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; v
 
         <div className="flex-1" />
 
-        {canEdit && (
-          <div className="relative overflow-hidden rounded-[22px] bg-gradient-to-br from-fuchsia-300 via-violet-500 to-indigo-600 px-5 py-6 text-center text-white">
-            <div className="pointer-events-none absolute -top-10 -right-8 size-28 rounded-full bg-white/15" />
-            <div className="pointer-events-none absolute -bottom-12 -left-6 size-24 rounded-full bg-white/10" />
-            <p className="relative text-sm leading-snug font-semibold">Turn a procedure into a runbook</p>
-            <button onClick={() => go("runbooks/new")} className="relative mt-4 h-10 w-full rounded-full bg-white text-sm font-semibold text-violet-700 shadow-md hover:bg-violet-50">
-              New runbook
-            </button>
-          </div>
-        )}
+        {canEdit && <NewRunbookCard user={user} />}
 
         <div className="mt-6 flex items-center gap-3 px-2 py-1">
           <Avatar name={user} size="size-10" />
