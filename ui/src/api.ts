@@ -608,6 +608,26 @@ export interface RunHistory {
   last_purge: { at: number; runs_removed: number; outputs_removed: number } | null;
 }
 
+/** An S3-compatible bucket for ended runs' output. */
+export interface S3Settings {
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  path_style: boolean;
+  /** Secret names, like shared/s3/ACCESS_KEY_ID. */
+  access_key_secret: string;
+  secret_key_secret: string;
+}
+
+export interface OutputStorageState {
+  s3: S3Settings | null;
+  runs: { going: number; file: number; s3: number };
+  bytes: { file: number; s3: number };
+  pending_uploads: number;
+  last_error: { at: number; error: string } | null;
+}
+
 function runQuery(f: RunFilter): URLSearchParams {
   const q = new URLSearchParams();
   const set = (k: string, v?: string) => v && q.set(k, v);
@@ -788,6 +808,10 @@ export const api = {
   runHistory: (slug: string) => request<RunHistory>("GET", `/workspaces/${encodeURIComponent(slug)}/history`),
   setRetention: (slug: string, retention: Retention | null) => request<{ retention: Retention | null }>("PUT", `/workspaces/${encodeURIComponent(slug)}/retention`, { retention }),
   retentionDefault: () => request<{ default: Retention | null }>("GET", "/settings/retention"),
+  outputStorage: () => request<OutputStorageState>("GET", "/settings/output-storage"),
+  saveOutputStorage: (s3: S3Settings) => request<{ s3: S3Settings }>("PUT", "/settings/output-storage", { s3 }),
+  stopOutputBucket: () => request<void>("DELETE", "/settings/output-storage"),
+  testOutputStorage: (s3: S3Settings) => request<{ ok: boolean; object: string }>("POST", "/settings/output-storage/test", { s3 }),
   setRetentionDefault: (retention: Retention | null) => request<{ default: Retention | null }>("PUT", "/settings/retention", { retention }),
   run: (id: string) => request<Run>("GET", `/runs/${encodeURIComponent(id)}`),
   cancelRun: (id: string) => request<void>("POST", `/runs/${encodeURIComponent(id)}/cancel`),
