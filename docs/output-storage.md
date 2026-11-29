@@ -91,6 +91,27 @@ the database so it gives the space back. This takes a few seconds per hundred th
 lines of output; the log reports how many runs moved and the database size before and
 after. Make sure the data folder has room for the backup (the size of the database).
 
-Older versions refuse the upgraded database. To go back, stop OpSkills, restore the
-backup as `opskills.redb`, and start the older version: runs from after the upgrade are
-missing then, as with any restore.
+Older versions refuse the upgraded database. To go back, stop OpSkills, put the backup
+back as `opskills.redb` keeping its owner (`cp -p`), and start the older version. Runs
+from after the upgrade are missing then, as with any restore.
+
+**Docker:**
+
+```bash
+docker stop opskills && docker rm opskills
+docker run --rm -v opskills-data:/data busybox \
+  sh -c 'cd /data && cp -p "$(ls opskills.redb.schema-5-backup-* | tail -1)" opskills.redb'
+# then start opskills/opskills:0.22.0 with the same volume
+```
+
+**Debian/Ubuntu:**
+
+```bash
+sudo systemctl stop opskills
+cd /var/lib/opskills && sudo cp -p "$(ls opskills.redb.schema-5-backup-* | tail -1)" opskills.redb
+sudo apt install --allow-downgrades ./opskills_0.22.0_amd64.deb
+sudo systemctl start opskills
+```
+
+Without `-p` the restored file belongs to root, and OpSkills, which runs as its own user,
+can't open it.
