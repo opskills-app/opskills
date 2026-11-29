@@ -5,7 +5,8 @@ import { api, ROLES, SHARED_PREFIX, useData, type ApiToken, type EmailSettings, 
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, useCan, useIsServerAdmin, useMe, useSession, useWorkspace } from "../session";
 import { MIN_PASSWORD } from "./ChangePassword";
 import { PluginsCard } from "./Plugins";
-import { timeAgo } from "../format";
+import { size, timeAgo } from "../format";
+import { describeRetention, RetentionForm } from "../components/Retention";
 import { Avatar, Button, Card, CardHeader, ErrorNote, Modal, PageHeader } from "../components/ui";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
@@ -966,6 +967,61 @@ function ThisWorkspaceCard() {
   );
 }
 
+/** How much run history the workspace keeps, and for how long (its Admins). */
+function RunHistoryCard() {
+  const session = useSession();
+  const slug = session?.workspace.slug ?? "default";
+  const admin = useCan("admin");
+  const h = useData(() => (admin ? api.runHistory(slug) : Promise.resolve(null)), [slug, admin]);
+  if (!admin || !h.data) return null;
+  const d = h.data;
+  const facts = [
+    `${d.runs.toLocaleString()} run${d.runs === 1 ? "" : "s"} (${size(d.runs_bytes)})`,
+    `${d.output_lines.toLocaleString()} output lines (${size(d.output_bytes)})`,
+    d.oldest_run_at ? `the oldest from ${new Date(d.oldest_run_at).toLocaleDateString()}` : "",
+  ].filter(Boolean);
+  return (
+    <Card className="mb-4">
+      <CardHeader title="Run history" hint={`This workspace keeps ${facts.join(", ")}.`} />
+      <div className="space-y-4 px-6 pb-6 sm:px-8">
+        <p className="text-sm text-ink-2">
+          Now: <span className="font-medium">{describeRetention(d.effective)}</span>
+          {d.retention === null && <span className="text-muted"> (the server's default)</span>}.
+          {d.last_purge && (d.last_purge.runs_removed > 0 || d.last_purge.outputs_removed > 0) && (
+            <span className="text-muted">
+              {" "}
+              The last pass, {timeAgo(d.last_purge.at)}, removed {d.last_purge.runs_removed} run(s) and the output of {d.last_purge.outputs_removed} more.
+            </span>
+          )}
+        </p>
+        <RetentionForm
+          key={JSON.stringify(d.retention)}
+          value={d.retention}
+          inherit={d.default}
+          onSave={async (r) => {
+            await api.setRetention(slug, r);
+            setTimeout(h.reload, 1500);
+          }}
+        />
+      </div>
+    </Card>
+  );
+}
+
+/** The retention every workspace uses unless it sets its own (server admins). */
+function RetentionDefaultCard() {
+  const d = useData(() => api.retentionDefault(), []);
+  if (!d.data) return null;
+  return (
+    <Card className="mb-4">
+      <CardHeader title="Run history default" hint="How long workspaces keep runs unless their Admins choose otherwise in their own Settings." />
+      <div className="px-6 pb-6 sm:px-8">
+        <RetentionForm key={JSON.stringify(d.data.default)} value={d.data.default} onSave={async (r) => void (await api.setRetentionDefault(r), d.reload())} />
+      </div>
+    </Card>
+  );
+}
+
 /** Who's in the current workspace. Its Admins add existing accounts, set roles and remove members. */
 function MembersCard() {
   const session = useSession();
@@ -1172,6 +1228,7 @@ export function SettingsPage() {
       <AccountCard />
       <ApiTokensCard />
       <ThisWorkspaceCard />
+      <RunHistoryCard />
       <MembersCard />
       <RolesCard />
       {serverAdmin && (
@@ -1181,6 +1238,7 @@ export function SettingsPage() {
           <AllTokensCard />
           <SignInCard />
           <EmailCard />
+          <RetentionDefaultCard />
           <PluginsCard />
         </>
       )}

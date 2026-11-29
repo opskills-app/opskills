@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Download, Filter, Loader2, Redo2, RotateCcw, Search, Server, TriangleAlert, WrapText, X } from "lucide-react";
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Download, Filter, Loader2, Redo2, RotateCcw, Search, Server, Trash2, TriangleAlert, WrapText, X } from "lucide-react";
 import { api, isActive, type LogLine, type Run, type Runbook, type StepResult } from "../api";
 import { clock, duration, runDuration, runNumber, timeAgo } from "../format";
 import { Button, Card, CardHeader, cx, ErrorNote, StatusPill } from "../components/ui";
@@ -138,6 +138,8 @@ export function RunDetail({ id }: { id: string }) {
   const [follow, setFollow] = useState(true);
   const [cancelling, setCancelling] = useState(false);
   const canRun = useCan("operator");
+  const canEdit = useCan("editor");
+  const [deleting, setDeleting] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const logRef = useRef<HTMLDivElement>(null);
   const { runNow, busy, error: runError, dialog } = useRunNow();
@@ -247,6 +249,19 @@ export function RunDetail({ id }: { id: string }) {
     }
   }
 
+  async function remove() {
+    if (!run || !window.confirm(`Delete run #${runNumber(run.id)} and its output? This can't be undone.`)) return;
+    setDeleting(true);
+    setActionError(null);
+    try {
+      await api.deleteRun(run.id);
+      go("/runs");
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err));
+      setDeleting(false);
+    }
+  }
+
   async function cancel() {
     setCancelling(true);
     setActionError(null);
@@ -312,7 +327,7 @@ export function RunDetail({ id }: { id: string }) {
               </>
             ) : (
               <>
-                {run.trigger === "manual" ? "Started" : `Triggered by ${run.trigger},`} by {run.started_by}
+                {run.trigger === "manual" ? "Started" : run.trigger === "api" ? "Started with an API token" : `Triggered by ${run.trigger},`} by {run.started_by}
               </>
             )}{" "}
             {timeAgo(run.created_at, now)}
@@ -330,6 +345,11 @@ export function RunDetail({ id }: { id: string }) {
               {unfinished.length > 0 && (
                 <Button disabled={retrying} onClick={retry} title={`Run again on ${unfinished.join(", ")}`}>
                   <Redo2 className="size-3.5" /> {retrying ? "Starting..." : `Retry ${unfinished.length} host${unfinished.length === 1 ? "" : "s"}`}
+                </Button>
+              )}
+              {canEdit && (
+                <Button onClick={remove} disabled={deleting} aria-label="Delete this run" title="Delete this run and its output">
+                  <Trash2 className="size-4" />
                 </Button>
               )}
               <Button variant="primary" disabled={busy === run.runbook_id} onClick={() => runNow(run.runbook_id, run.inputs)}>
@@ -571,7 +591,11 @@ export function RunDetail({ id }: { id: string }) {
                   <span className="inline-block h-4 w-2 animate-pulse bg-white/60" />
                 </div>
               )}
-              {!active && shown.length === 0 && <div className="px-4 py-6 text-white/40">{lines.length ? "No lines match." : "No output."}</div>}
+              {!active && shown.length === 0 && (
+                <div className="px-4 py-6 text-white/40">
+                  {lines.length ? "No lines match." : run.output_removed_at ? `The output was removed on ${new Date(run.output_removed_at).toLocaleDateString()} by this workspace's retention policy; the run's steps and results are kept.` : "No output."}
+                </div>
+              )}
             </div>
           </div>
         </div>

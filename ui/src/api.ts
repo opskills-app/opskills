@@ -486,6 +486,8 @@ export interface Run {
   depth?: number;
   /** The run whose unfinished hosts this run retries. */
   retry_of?: string;
+  /** When the retention policy removed this run's output; the run itself is kept. */
+  output_removed_at?: number;
 }
 
 /** An inbound webhook: a secret URL that starts a run of one runbook. */
@@ -560,6 +562,64 @@ export interface Workspace {
   created_at: number;
   role?: Role;
   tag_rules?: TagRule[];
+  /** Null: the server's default. */
+  retention?: Retention | null;
+}
+
+/** How long runs are kept; days count from when a run ended. */
+export interface Retention {
+  /** Remove runs older than this; null keeps them. */
+  runs_days: number | null;
+  /** Remove only their output sooner; null keeps it as long as the run. */
+  output_days: number | null;
+  /** Always keep the newest this many runs of each runbook. */
+  keep_last: number;
+}
+
+export interface RunFilter {
+  runbookId?: string;
+  status?: string;
+  trigger?: string;
+  user?: string;
+  host?: string;
+  since?: string;
+  until?: string;
+  q?: string;
+}
+
+export interface RunStats {
+  total: number;
+  by_status: Record<RunStatus, number>;
+  success_rate: number | null;
+  duration: { average_ms: number; median_ms: number; p95_ms: number; longest_ms: number; longest_run: string } | null;
+  days: { date: string; total: number; succeeded: number; failed: number; cancelled: number }[];
+}
+
+export interface RunHistory {
+  runs: number;
+  runs_bytes: number;
+  output_lines: number;
+  output_bytes: number;
+  outputs_removed: number;
+  oldest_run_at: number | null;
+  retention: Retention | null;
+  default: Retention | null;
+  effective: Retention | null;
+  last_purge: { at: number; runs_removed: number; outputs_removed: number } | null;
+}
+
+function runQuery(f: RunFilter): URLSearchParams {
+  const q = new URLSearchParams();
+  const set = (k: string, v?: string) => v && q.set(k, v);
+  set("runbook_id", f.runbookId);
+  set("status", f.status);
+  set("trigger", f.trigger);
+  set("user", f.user);
+  set("host", f.host);
+  set("since", f.since);
+  set("until", f.until);
+  set("q", f.q);
+  return q;
 }
 
 export interface User {
@@ -712,12 +772,23 @@ export const api = {
   runNotices: (runId: string) => request<Notice[]>("GET", `/runs/${encodeURIComponent(runId)}/notifications`),
   scheduleStatus: (runbookId: string) => request<ScheduleStatus[]>("GET", `/runbooks/${encodeURIComponent(runbookId)}/schedules`),
   previewSchedule: (cron: string, timezone: string) => request<{ next: number[] }>("POST", "/schedules/preview", { cron, timezone }),
-  runs: (opts: { runbookId?: string; limit?: number } = {}) => {
-    const q = new URLSearchParams();
-    if (opts.runbookId) q.set("runbook_id", opts.runbookId);
+  runs: (opts: RunFilter & { limit?: number; before?: string } = {}) => {
+    const q = runQuery(opts);
     q.set("limit", String(opts.limit ?? 200));
+    if (opts.before) q.set("before", opts.before);
     return request<Run[]>("GET", `/runs?${q}`);
   },
+  runStats: (f: RunFilter = {}) => {
+    const q = runQuery(f);
+    q.set("tz", Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
+    return request<RunStats>("GET", `/runs/stats?${q}`);
+  },
+  deleteRun: (id: string) => request<void>("DELETE", `/runs/${encodeURIComponent(id)}`),
+  deleteRuns: (ids: string[]) => request<{ deleted: number }>("POST", "/runs/delete", { ids }),
+  runHistory: (slug: string) => request<RunHistory>("GET", `/workspaces/${encodeURIComponent(slug)}/history`),
+  setRetention: (slug: string, retention: Retention | null) => request<{ retention: Retention | null }>("PUT", `/workspaces/${encodeURIComponent(slug)}/retention`, { retention }),
+  retentionDefault: () => request<{ default: Retention | null }>("GET", "/settings/retention"),
+  setRetentionDefault: (retention: Retention | null) => request<{ default: Retention | null }>("PUT", "/settings/retention", { retention }),
   run: (id: string) => request<Run>("GET", `/runs/${encodeURIComponent(id)}`),
   cancelRun: (id: string) => request<void>("POST", `/runs/${encodeURIComponent(id)}/cancel`),
   /** Rerun the hosts of a finished run that didn't finish well; secret inputs must be given again. */

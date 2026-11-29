@@ -53,3 +53,16 @@ export function fromNow(ms: number, now = Date.now()): string {
   if (s < 86400) return `in ${Math.round(s / 3600)} h`;
   return `in ${Math.round(s / 86400)} days`;
 }
+
+/** "12 KB", "3.4 MB". */
+export function size(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let n = bytes / 1024;
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${n >= 10 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+}
