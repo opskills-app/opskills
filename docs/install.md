@@ -337,36 +337,18 @@ Settings live in one TOML file (`/etc/opskills/opskills.toml` for the package).
 Any setting can be overridden with an environment variable named
 `OPSKILLS_<SECTION>__<KEY>`, which is the usual way to configure the container.
 
-| Setting | Environment variable | Default |
-|---|---|---|
-| `server.listen` | `OPSKILLS_SERVER__LISTEN` | `0.0.0.0:8080` in the container, `127.0.0.1:8080` in the package |
-| `server.public_url` | `OPSKILLS_SERVER__PUBLIC_URL` | not set |
-| `data.dir` | `OPSKILLS_DATA__DIR` | `/var/lib/opskills` |
-| `logs.format` | `OPSKILLS_LOGS__FORMAT` | `json` (or `pretty`) |
-| `logs.level` | `OPSKILLS_LOGS__LEVEL` | `info` |
-| `auth.session_hours` | `OPSKILLS_AUTH__SESSION_HOURS` | `8` (how long a sign-in lasts) |
-| `runs.max_concurrent` | `OPSKILLS_RUNS__MAX_CONCURRENT` | `4` (runs at the same time; others wait) |
-| `audit.retention_days` | `OPSKILLS_AUDIT__RETENTION_DAYS` | `90` (days of [audit log](audit.md) to keep, 1 to 90) |
-| `hosts.packages_dir` | `OPSKILLS_HOSTS__PACKAGES_DIR` | `/usr/share/opskills/packages` (agent packages offered for download) |
-| `email.smtp_host` | `OPSKILLS_EMAIL__SMTP_HOST` | not set (email notifications off) |
-| `email.smtp_port` | `OPSKILLS_EMAIL__SMTP_PORT` | `587` |
-| `email.security` | `OPSKILLS_EMAIL__SECURITY` | `starttls` (or `tls`, or `none` for a relay on your own network) |
-| `email.username`, `email.password` | `OPSKILLS_EMAIL__USERNAME`, `OPSKILLS_EMAIL__PASSWORD` | not set (no sign-in) |
-| `email.from` | `OPSKILLS_EMAIL__FROM` | not set; required with `smtp_host`, like `OpSkills <opskills@example.com>` |
-| `ssh.connect_timeout_seconds` | `OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS` | `15` (for [hosts over SSH](ssh.md); also `ssh.client`, `ssh.keyscan`) |
-| `plugins.catalog_url` | `OPSKILLS_PLUGINS__CATALOG_URL` | the official [plugin](plugins.md) catalog |
-| `plugins.catalog_key` | `OPSKILLS_PLUGINS__CATALOG_KEY` | the official catalog's public key |
-| `plugins.dir` | `OPSKILLS_PLUGINS__DIR` | not set (a folder of hand-managed plugins) |
-| `metrics.enabled`, `metrics.token` | `OPSKILLS_METRICS__ENABLED`, `OPSKILLS_METRICS__TOKEN` | off; when on, a scrape token is required (see [Metrics](metrics.md)) |
-| `metrics.listen` | `OPSKILLS_METRICS__LISTEN` | not set (`/metrics` on `server.listen`); an address of its own, like `127.0.0.1:9101` |
+**Every setting, with its variable and default, is in [Configuration](configuration.md).**
+The ones you're most likely to need:
 
-The data directory holds these files, each readable only by the server:
-`server-id`, `master.key` (the vault's encryption key), `admin.hash` (the admin
-password, stored as an Argon2id hash), `opskills.redb` (runbooks, runs, the output of
-runs still going, sessions, hosts and the encrypted vault) and `output/` (ended runs'
-output, one compressed file per run, unless it goes to a bucket: see
-[Output storage](output-storage.md)). Back up the whole directory: without
-`master.key`, vault secrets can't be decrypted.
+| Setting | Environment variable | What it's for |
+|---|---|---|
+| `server.listen` | `OPSKILLS_SERVER__LISTEN` | The address and port to listen on |
+| `server.public_url` | `OPSKILLS_SERVER__PUBLIC_URL` | The address people and hosts use, like `https://opskills.example.com` |
+| `data.dir` | `OPSKILLS_DATA__DIR` | Where OpSkills keeps its data |
+| `runs.max_concurrent` | `OPSKILLS_RUNS__MAX_CONCURRENT` | How many runs go at the same time |
+
+Back up the whole data directory ([what's in it](configuration.md#the-data-directory)):
+without `master.key`, vault secrets can't be decrypted.
 
 ### Sending email
 
