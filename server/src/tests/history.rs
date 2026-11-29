@@ -150,6 +150,9 @@ fn the_retention_plan_keeps_the_newest_and_what_is_young() {
         created_at: now - days_ago * day,
         finished_at: Some(now - days_ago * day),
         output_removed_at: None,
+        output_store: None,
+        output_bytes: None,
+        log_lines: 0,
         bytes: 0,
     };
     let heads = vec![

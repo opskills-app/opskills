@@ -36,6 +36,7 @@ mod inventory;
 mod ssh;
 mod plugins;
 mod history;
+mod storage;
 
 pub use hosts::{Package, packages, release_url};
 pub use runs::start_runbook;
@@ -61,6 +62,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(ssh::routes())
         .merge(plugins::routes())
         .merge(history::routes())
+        .merge(storage::routes())
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "No such API endpoint.") })
         .layer(middleware::from_fn_with_state(state, guard))
 }
@@ -180,6 +182,7 @@ const RULES: &[Rules] = &[
     ssh::ACCESS,
     plugins::ACCESS,
     history::ACCESS,
+    storage::ACCESS,
 ];
 
 /// Every access rule, as `(method, route, rule)`.
@@ -427,6 +430,7 @@ mod tests {
             include_str!("ssh.rs"),
             include_str!("plugins.rs"),
             include_str!("history.rs"),
+            include_str!("storage.rs"),
         ];
         let route = regex::Regex::new(r#"\.route\("([^"]+)",\s*(.+)\)\s*$"#).unwrap();
         let method = regex::Regex::new(r"\b(get|post|put|delete|patch)\(").unwrap();

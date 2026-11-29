@@ -126,7 +126,9 @@ async fn delete_workspace(State(st): State<Arc<AppState>>, Extension(me): Extens
     if !only_here.is_empty() {
         return Err(conflict(format!("These hosts are only in {}: {}. Remove them, or add them to another workspace first.", ws.name, only_here.join(", "))));
     }
+    let in_bucket = crate::output::in_bucket(&st.store.run_heads(&slug)?);
     let runs = st.store.delete_workspace(&slug)?;
+    crate::output::delete_objects(&st, in_bucket);
     tracing::info!(workspace = %slug, runs, by = %me.user, "workspace deleted");
     audit::record(&st, &By::user(&me), Some(&slug), "workspace.delete", Some(AuditTarget::new("workspace", &slug, &ws.name)), Some(format!("{runs} run(s) of history removed")));
     Ok(StatusCode::NO_CONTENT)

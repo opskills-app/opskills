@@ -33,6 +33,8 @@ struct Counters {
     /// result (started, refused)
     webhook_calls: BTreeMap<String, u64>,
     ssh_key_changes: u64,
+    /// result (stored, failed)
+    output_uploads: BTreeMap<String, u64>,
 }
 
 /// The counters of one server.
@@ -91,6 +93,10 @@ impl Metrics {
 
     pub fn ssh_key_changed(&self) {
         self.with(|c| c.ssh_key_changes += 1);
+    }
+
+    pub fn output_uploaded(&self, stored: bool) {
+        self.with(|c| *c.output_uploads.entry(if stored { "stored" } else { "failed" }.into()).or_default() += 1);
     }
 
     /// Everything in the Prometheus text format.
@@ -157,6 +163,10 @@ impl Metrics {
         }
         family(o, "opskills_ssh_host_key_changes_total", "counter", "Steps refused since the server started because a host's SSH key changed.");
         sample(o, "opskills_ssh_host_key_changes_total", &[], c.ssh_key_changes);
+        family(o, "opskills_output_uploads_total", "counter", "Ended runs' output sent to S3-compatible storage since the server started, by result.");
+        for (result, v) in &c.output_uploads {
+            sample(o, "opskills_output_uploads_total", &[("result", result)], *v);
+        }
         out
     }
 }

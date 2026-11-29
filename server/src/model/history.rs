@@ -299,6 +299,12 @@ pub struct RunHead {
     pub finished_at: Option<u64>,
     #[serde(default)]
     pub output_removed_at: Option<u64>,
+    #[serde(default)]
+    pub output_store: Option<super::OutputStore>,
+    #[serde(default)]
+    pub output_bytes: Option<u64>,
+    #[serde(default)]
+    pub log_lines: u64,
     /// Size of the stored record.
     #[serde(skip)]
     pub bytes: u64,

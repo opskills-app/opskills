@@ -37,6 +37,8 @@ pub struct AppState {
     pub vault: Arc<Vault>,
     pub notifier: Arc<crate::notify::Notifier>,
     pub metrics: Arc<crate::metrics::Metrics>,
+    /// Moves ended runs' output to files and the bucket.
+    pub output: Arc<crate::output::Keeper>,
     /// OIDC sign-ins in progress and the provider's settings.
     pub oidc: crate::oidc::OidcState,
 }
@@ -78,6 +80,7 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
         vault,
         notifier,
         metrics,
+        output: Default::default(),
         oidc: Default::default(),
     }))
 }
@@ -89,6 +92,7 @@ pub async fn serve(cfg: Config, fs: firststart::State) -> Result<()> {
     crate::inventory::spawn(state.clone());
     crate::audit::spawn_purge(state.clone());
     crate::history::spawn_purge(state.clone());
+    crate::output::spawn(state.clone());
     let metrics_listen = state.cfg.metrics.enabled.then(|| state.cfg.metrics.listen.clone()).flatten();
     if let Some(addr) = metrics_listen {
         let app = Router::new().route("/metrics", get(metrics)).with_state(state.clone()).layer(TraceLayer::new_for_http());

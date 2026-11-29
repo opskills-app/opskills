@@ -103,6 +103,22 @@ pub struct Run {
     /// When the retention policy removed this run's output (the run itself is kept).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_removed_at: Option<u64>,
+    /// Where the output of an ended run went; none while it's going (database rows).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_store: Option<OutputStore>,
+    /// The size of that output, compressed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_bytes: Option<u64>,
+}
+
+/// Where an ended run's output is kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputStore {
+    /// A file in the data folder.
+    File,
+    /// An object in the S3-compatible bucket.
+    S3,
 }
 
 impl Run {
@@ -200,6 +216,8 @@ impl Run {
             depth: 0,
             retry_of: None,
             output_removed_at: None,
+            output_store: None,
+            output_bytes: None,
         }
     }
 
