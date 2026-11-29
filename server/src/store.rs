@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, Role, Run, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
+use crate::model::{ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, PurgeReport, Retention, RetentionDefault, Role, Run, RunHead, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
 
 const RUNBOOKS: TableDefinition<&str, &str> = TableDefinition::new("runbooks");
 const RUNS: TableDefinition<&str, &str> = TableDefinition::new("runs");
@@ -88,7 +88,7 @@ fn migrate_users(w: &redb::WriteTransaction, data_dir: &Path) -> Result<()> {
 fn migrate_workspaces(w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     let mut spaces = w.open_table(WORKSPACES)?;
     if spaces.get(DEFAULT_WORKSPACE)?.is_none() {
-        let default = Workspace { slug: DEFAULT_WORKSPACE.into(), name: "Default".into(), description: String::new(), tag_rules: vec![], created_at: now_ms() };
+        let default = Workspace { slug: DEFAULT_WORKSPACE.into(), name: "Default".into(), description: String::new(), tag_rules: vec![], retention: None, created_at: now_ms() };
         spaces.insert(DEFAULT_WORKSPACE, serde_json::to_string(&default)?.as_str())?;
     }
     let mut users = w.open_table(USERS)?;
@@ -296,23 +296,123 @@ impl Store {
         })
     }
 
-    /// Newest first, optionally only in one workspace and for one runbook.
-    pub fn runs(&self, workspace: Option<&str>, runbook_id: Option<&str>, limit: usize) -> Result<Vec<Run>> {
+    /// Runs of `workspace` that `keep` accepts, newest first: up to `limit`, starting
+    /// after the run `before` (an id from an earlier page).
+    pub fn runs_matching(&self, workspace: &str, before: Option<&str>, limit: usize, keep: impl Fn(&Run) -> bool) -> Result<Vec<Run>> {
         let r = self.db.begin_read()?;
         let t = r.open_table(RUNS)?;
         let mut out = Vec::new();
-        for item in t.iter()?.rev() {
+        let range = match before {
+            Some(b) => t.range(..b)?,
+            None => t.iter()?,
+        };
+        for item in range.rev() {
             let (_, v) = item?;
             if let Ok(run) = serde_json::from_str::<Run>(v.value())
-                && runbook_id.is_none_or(|id| run.runbook_id == id)
-                && workspace.is_none_or(|w| run.workspace == w) {
-                    out.push(run);
-                    if out.len() >= limit {
-                        break;
-                    }
+                && run.workspace == workspace
+                && keep(&run)
+            {
+                out.push(run);
+                if out.len() >= limit {
+                    break;
                 }
+            }
         }
         Ok(out)
+    }
+
+    /// The short form of every run in `workspace`, for the retention pass and space use.
+    pub fn run_heads(&self, workspace: &str) -> Result<Vec<RunHead>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(RUNS)?;
+        let mut out = Vec::new();
+        for item in t.iter()? {
+            let (_, v) = item?;
+            if let Ok(head) = serde_json::from_str::<RunHead>(v.value())
+                && head.workspace == workspace
+            {
+                out.push(RunHead { bytes: v.value().len() as u64, ..head });
+            }
+        }
+        Ok(out)
+    }
+
+    /// Remove runs with their output and notification results, in one transaction.
+    /// Returns how many existed.
+    pub fn delete_runs(&self, ids: &[String]) -> Result<usize> {
+        let w = self.db.begin_write()?;
+        let mut removed = 0;
+        {
+            let mut runs = w.open_table(RUNS)?;
+            let mut logs = w.open_table(LOGS)?;
+            let mut notices = w.open_table(NOTICES)?;
+            for id in ids {
+                if runs.remove(id.as_str())?.is_some() {
+                    removed += 1;
+                }
+                notices.remove(id.as_str())?;
+                let (start, end) = (format!("{id}/"), format!("{id}/~"));
+                logs.retain_in(start.as_str()..end.as_str(), |_, _| false)?;
+            }
+        }
+        w.commit()?;
+        Ok(removed)
+    }
+
+    /// Remove the output of runs, keeping the runs and noting when.
+    pub fn remove_outputs(&self, ids: &[String], at: u64) -> Result<usize> {
+        let w = self.db.begin_write()?;
+        let mut removed = 0;
+        {
+            let mut runs = w.open_table(RUNS)?;
+            let mut logs = w.open_table(LOGS)?;
+            for id in ids {
+                let Some(json) = runs.get(id.as_str())?.map(|v| v.value().to_string()) else { continue };
+                let mut run: Run = serde_json::from_str(&json)?;
+                if run.output_removed_at.is_some() {
+                    continue;
+                }
+                run.output_removed_at = Some(at);
+                runs.insert(id.as_str(), serde_json::to_string(&run)?.as_str())?;
+                let (start, end) = (format!("{id}/"), format!("{id}/~"));
+                logs.retain_in(start.as_str()..end.as_str(), |_, _| false)?;
+                removed += 1;
+            }
+        }
+        w.commit()?;
+        Ok(removed)
+    }
+
+    /// Lines and bytes of output the runs `ids` keep.
+    pub fn output_size(&self, ids: &[String]) -> Result<(u64, u64)> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(LOGS)?;
+        let (mut lines, mut bytes) = (0, 0);
+        for id in ids {
+            let (start, end) = (format!("{id}/"), format!("{id}/~"));
+            for item in t.range(start.as_str()..end.as_str())? {
+                let (k, v) = item?;
+                lines += 1;
+                bytes += (k.value().len() + v.value().len()) as u64;
+            }
+        }
+        Ok((lines, bytes))
+    }
+
+    pub fn retention_default(&self) -> Result<Option<Retention>> {
+        Ok(self.get(SETTINGS, "retention")?.map(|s| serde_json::from_str::<RetentionDefault>(&s)).transpose()?.and_then(|d| d.default))
+    }
+
+    pub fn put_retention_default(&self, r: Option<Retention>) -> Result<()> {
+        self.put(SETTINGS, "retention", &serde_json::to_string(&RetentionDefault { default: r })?)
+    }
+
+    pub fn purge_report(&self, workspace: &str) -> Result<Option<PurgeReport>> {
+        Ok(self.get(SETTINGS, &format!("purge/{workspace}"))?.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+
+    pub fn put_purge_report(&self, workspace: &str, report: &PurgeReport) -> Result<()> {
+        self.put(SETTINGS, &format!("purge/{workspace}"), &serde_json::to_string(report)?)
     }
 
     /// Runs that were queued or running when the server stopped can never finish.
@@ -919,6 +1019,7 @@ impl Store {
                 logs.retain_in(start.as_str()..end.as_str(), |_, _| false)?;
                 removed += 1;
             }
+            w.open_table(SETTINGS)?.remove(format!("purge/{slug}").as_str())?;
             let mut users = w.open_table(USERS)?;
             let all: Vec<(String, String)> = users.iter()?.map(|r| r.map(|(k, v)| (k.value().to_string(), v.value().to_string()))).collect::<Result<_, _>>()?;
             for (name, json) in all {

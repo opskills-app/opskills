@@ -100,6 +100,9 @@ pub struct Run {
     /// The run whose unfinished hosts this run retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub retry_of: Option<String>,
+    /// When the retention policy removed this run's output (the run itself is kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_removed_at: Option<u64>,
 }
 
 impl Run {
@@ -196,6 +199,7 @@ impl Run {
             parent: None,
             depth: 0,
             retry_of: None,
+            output_removed_at: None,
         }
     }
 

@@ -23,13 +23,12 @@ use crate::model::Role;
 use crate::audit::{self, By};
 use crate::model::AuditTarget;
 use crate::web::AppState;
-use super::{Access, ApiError, ApiResult, CurrentUser, InWorkspace, Scope};
+use super::{Access, ApiError, ApiResult, CurrentUser, Scope};
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/runbooks/{id}/runs", post(start_run))
-        .route("/runs", get(list_runs))
-        .route("/runs/{id}", get(get_run))
+        .route("/runs/{id}", get(get_run).delete(super::history::delete_run))
         .route("/runs/{id}/logs", get(run_logs))
         .route("/runs/{id}/logs.txt", get(run_logs_text))
         .route("/runs/{id}/events", get(run_events))
@@ -39,7 +38,6 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 
 pub(super) const ACCESS: &[(&str, &str, Access)] = &[
     ("POST", "/runbooks/{id}/runs", Access::Role(Role::Operator, Scope::Runbook)),
-    ("GET", "/runs", Access::Role(Role::Viewer, Scope::Query)),
     ("GET", "/runs/{id}", Access::Role(Role::Viewer, Scope::Run)),
     ("GET", "/runs/{id}/logs", Access::Role(Role::Viewer, Scope::Run)),
     ("GET", "/runs/{id}/logs.txt", Access::Role(Role::Viewer, Scope::Run)),
@@ -78,6 +76,8 @@ pub fn start_runbook(st: &AppState, rb: &Runbook, given: &serde_json::Map<String
     })?;
     let (hosts, skipped) = run_hosts(st, rb)?;
     let mut run = Run::new(rb, &by.label(), hosts, &values.inputs);
+    // A run started with an API token counts as an API run.
+    let trigger = if trigger == "manual" && by.via.as_deref().is_some_and(|v| v.starts_with("token ")) { "api" } else { trigger };
     run.trigger = trigger.into();
     run.skipped_hosts = skipped;
     let run = st.executor.start(run, values)?;
@@ -117,17 +117,6 @@ fn run_hosts(st: &AppState, rb: &Runbook) -> ApiResult<(Vec<RunHost>, Vec<String
         return Err(ApiError::new(StatusCode::CONFLICT, why));
     }
     Ok((out, skipped))
-}
-
-#[derive(Deserialize)]
-struct RunsQuery {
-    runbook_id: Option<String>,
-    limit: Option<usize>,
-}
-
-async fn list_runs(State(st): State<Arc<AppState>>, Extension(InWorkspace(ws)): Extension<InWorkspace>, Query(q): Query<RunsQuery>) -> ApiResult<Json<Vec<Run>>> {
-    let limit = q.limit.unwrap_or(200).clamp(1, 1000);
-    Ok(Json(st.store.runs(Some(&ws), q.runbook_id.as_deref(), limit)?))
 }
 
 async fn get_run(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult<Json<Run>> {

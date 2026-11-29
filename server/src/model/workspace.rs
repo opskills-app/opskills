@@ -28,6 +28,9 @@ pub struct Workspace {
     /// Tags for hosts that match a filter, like `os:debian*` gets `debian`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tag_rules: Vec<super::TagRule>,
+    /// How long this workspace keeps runs; null uses the server's default.
+    #[serde(default)]
+    pub retention: Option<super::Retention>,
 }
 
 /// 1 to 40 lowercase letters, digits and dashes, starting with a letter or digit.
