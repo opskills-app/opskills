@@ -194,6 +194,10 @@ export interface Runbook {
   steps: Step[];
   on_step_failure: FailurePolicy;
   output_limit: OutputLimit;
+  /** stderr goes into stdout, so lines keep their exact order. */
+  exact_order?: boolean;
+  /** Regular expressions whose matches are hidden in output. */
+  mask?: string[];
   rollout: Rollout;
   schedules: Schedule[];
   notifications?: Notification[];
@@ -212,6 +216,8 @@ export interface RunbookInput {
   steps: Step[];
   on_step_failure?: FailurePolicy;
   output_limit?: OutputLimit;
+  exact_order?: boolean;
+  mask?: string[];
   rollout?: Rollout;
   schedules?: Schedule[];
   notifications?: Notification[];
@@ -466,6 +472,8 @@ export interface Run {
   inputs?: Record<string, string>;
   on_step_failure?: FailurePolicy;
   output_limit?: OutputLimit;
+  exact_order?: boolean;
+  mask?: string[];
   rollout?: Rollout;
   hosts: { id: string; name: string; attributes?: Record<string, string> }[];
   /** Targeted hosts left out because nothing can reach them yet. */

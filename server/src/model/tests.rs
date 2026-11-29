@@ -9,6 +9,8 @@ fn input(name: &str, steps: Vec<(&str, &str)>) -> RunbookInput {
         steps: steps.into_iter().map(|(n, r)| Step { name: n.into(), run: r.into(), ..Default::default() }).collect(),
         on_step_failure: FailurePolicy::Stop,
         output_limit: None,
+        exact_order: false,
+        mask: vec![],
         rollout: Rollout::default(),
         schedules: vec![],
         notifications: vec![],

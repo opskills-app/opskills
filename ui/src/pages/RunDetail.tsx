@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, Check, CircleStop, Loader2, Redo2, RotateCcw, Search, Server, X } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Download, Filter, Loader2, Redo2, RotateCcw, Search, Server, TriangleAlert, WrapText, X } from "lucide-react";
 import { api, isActive, type LogLine, type Run, type Runbook, type StepResult } from "../api";
 import { clock, duration, runDuration, runNumber, timeAgo } from "../format";
 import { Button, Card, CardHeader, cx, ErrorNote, StatusPill } from "../components/ui";
@@ -8,6 +8,35 @@ import { StartRunDialog } from "../components/StartRun";
 import { go } from "../router";
 import { useRunNow } from "./Runbooks";
 import { useCan, useFollowWorkspace } from "../session";
+
+/** `text` with each occurrence of `q` (ignoring case) marked. */
+function Highlight({ text, q }: { text: string; q: string }) {
+  if (!q) return <>{text || " "}</>;
+  const lower = text.toLowerCase();
+  const parts: React.ReactNode[] = [];
+  let at = 0;
+  for (let i = lower.indexOf(q); i !== -1; i = lower.indexOf(q, i + q.length)) {
+    parts.push(text.slice(at, i), <mark key={i} className="rounded-sm bg-amber-300/80 text-black">{text.slice(i, i + q.length)}</mark>);
+    at = i + q.length;
+  }
+  parts.push(text.slice(at));
+  return <>{parts}</>;
+}
+
+/** A small on/off button in the output toolbar. */
+function ToggleButton({ on, onClick, title, children }: { on: boolean; onClick: () => void; title: string; children: React.ReactNode }) {
+  return (
+    <button
+      onClick={onClick}
+      title={title}
+      aria-label={title}
+      aria-pressed={on}
+      className={cx("flex h-7 items-center gap-1 rounded-md px-2 text-xs", on ? "bg-white/15 text-white" : "text-white/50 hover:text-white/80")}
+    >
+      {children}
+    </button>
+  );
+}
 
 /** Hosts of a finished run that didn't finish well, as the server counts them for a retry. */
 function unfinishedHosts(run: Run) {
@@ -99,6 +128,12 @@ export function RunDetail({ id }: { id: string }) {
   const active = !!run && isActive(run.status);
   const now = useNow(active);
   const [stepFilter, setStepFilter] = useState<number | null>(null);
+  const [hostFilter, setHostFilter] = useState<string | null>(null);
+  const [errorsOnly, setErrorsOnly] = useState(false);
+  const [onlyMatches, setOnlyMatches] = useState(false);
+  const [wrap, setWrap] = useState(true);
+  const [times, setTimes] = useState(true);
+  const [matchAt, setMatchAt] = useState(0);
   const [q, setQ] = useState("");
   const [follow, setFollow] = useState(true);
   const [cancelling, setCancelling] = useState(false);
@@ -110,14 +145,84 @@ export function RunDetail({ id }: { id: string }) {
   // A runbook with secret inputs asks for them again before retrying.
   const [retryAsk, setRetryAsk] = useState<Runbook | null>(null);
 
+  const needle = q.trim().toLowerCase();
+  // Steps whose messages count as errors, like the server's `errors=true`.
+  const failedSteps = useMemo(() => new Set((run?.steps ?? []).flatMap((s, i) => (s.status === "failed" || s.status === "cancelled" ? [i] : []))), [run]);
   const shown = useMemo(
-    () => lines.filter((l) => (stepFilter === null || l.step === stepFilter) && (!q || l.line.toLowerCase().includes(q.toLowerCase()))),
-    [lines, stepFilter, q],
+    () =>
+      lines.filter(
+        (l) =>
+          (stepFilter === null || l.step === stepFilter) &&
+          (hostFilter === null || l.host === hostFilter) &&
+          (!errorsOnly || l.stream === "stderr" || (l.stream === "system" && failedSteps.has(l.step))) &&
+          (!onlyMatches || !needle || l.line.toLowerCase().includes(needle)),
+      ),
+    [lines, stepFilter, hostFilter, errorsOnly, failedSteps, onlyMatches, needle],
   );
+  // Sequence numbers of the shown lines that contain the search text.
+  const matches = useMemo(() => (needle ? shown.filter((l) => l.line.toLowerCase().includes(needle)).map((l) => l.seq) : []), [shown, needle]);
+
+  // What the output box keeps in view: the end (following), a match, or nothing once
+  // the reader scrolls it. Only the box scrolls, never the page.
+  const pin = useRef<"end" | number | null>("end");
+  const contentRef = useRef<HTMLDivElement>(null);
+  const applyPin = useCallback(() => {
+    const box = logRef.current;
+    const target = pin.current;
+    if (!box || target === null) return;
+    if (target === "end") {
+      box.scrollTop = box.scrollHeight;
+      return;
+    }
+    const el = box.querySelector(`[data-seq="${target}"]`);
+    if (!el) return;
+    const at = el.getBoundingClientRect();
+    box.scrollTop += at.top - box.getBoundingClientRect().top - box.clientHeight / 2 + at.height / 2;
+  }, []);
+  // Lines out of sight are drawn lazily with an estimated height, so a jump lands short
+  // once they get their real one: keep the pinned place whenever the content resizes.
+  const loaded = run !== null;
+  useEffect(() => {
+    const content = contentRef.current;
+    if (!content) return;
+    const observer = new ResizeObserver(() => applyPin());
+    observer.observe(content);
+    return () => observer.disconnect();
+  }, [applyPin, loaded]);
 
   useEffect(() => {
-    if (follow && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
-  }, [shown.length, follow]);
+    if (follow) pin.current = "end";
+    else if (pin.current === "end") pin.current = null;
+    applyPin();
+  }, [follow, shown.length, applyPin]);
+
+  // Jump to the first match while typing, and to the current one when it changes.
+  const currentMatch = needle ? matches[matchAt] : undefined;
+  useEffect(() => {
+    if (currentMatch === undefined) return;
+    pin.current = currentMatch;
+    setFollow(false);
+    applyPin();
+  }, [currentMatch, applyPin]);
+
+  const step = (by: number) => {
+    if (!matches.length) return;
+    const next = (matchAt + by + matches.length) % matches.length;
+    setMatchAt(next);
+    setFollow(false);
+    pin.current = matches[next];
+    applyPin();
+  };
+
+  // The reader scrolls the box: stop holding a place; reaching the end follows again.
+  const release = () => {
+    pin.current = null;
+    setFollow(false);
+  };
+  const onBoxScroll = () => {
+    const box = logRef.current;
+    if (box && pin.current === null && box.scrollHeight - box.clientHeight - box.scrollTop < 4) setFollow(true);
+  };
 
   if (error) return <ErrorNote>{error}</ErrorNote>;
   if (!run) return <p className="text-sm text-muted">Loading run...</p>;
@@ -340,45 +445,134 @@ export function RunDetail({ id }: { id: string }) {
             <span className="flex items-center gap-2 text-xs font-medium text-white/80">
               {active && <span className="live-dot size-2 rounded-full bg-emerald-400 text-emerald-400" />}
               {active ? "Live output" : "Output"}
-              <span className="text-white/40">{lines.length} lines</span>
+              <span className="text-white/40">{shown.length === lines.length ? `${lines.length} lines` : `${shown.length} of ${lines.length} lines`}</span>
             </span>
             {stepFilter !== null && (
               <button onClick={() => setStepFilter(null)} className="rounded bg-white/15 px-2 py-0.5 font-mono text-[11px] text-white">
                 {multi && `${run.steps[stepFilter]?.host_name} `}step {stepNo(stepFilter)} ×
               </button>
             )}
+            {multi && (
+              <select
+                aria-label="Host"
+                value={hostFilter ?? ""}
+                onChange={(e) => setHostFilter(e.target.value || null)}
+                className="h-7 rounded-md bg-white/5 px-2 text-xs text-white outline-none [&>option]:text-black"
+              >
+                <option value="">All hosts</option>
+                {[...new Set(run.steps.map((s) => s.host_name))].map((h) => (
+                  <option key={h} value={h}>
+                    {h}
+                  </option>
+                ))}
+              </select>
+            )}
             <div className="flex-1" />
             <label className="flex h-7 items-center gap-1.5 rounded-md bg-white/5 px-2">
               <Search className="size-3.5 text-white/40" />
-              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Find in output" className="w-28 bg-transparent text-xs text-white outline-none placeholder:text-white/35" />
+              <input
+                value={q}
+                onChange={(e) => {
+                  setQ(e.target.value);
+                  setMatchAt(0);
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    step(e.shiftKey ? -1 : 1);
+                  }
+                }}
+                placeholder="Find in output"
+                aria-label="Find in output"
+                className="w-28 bg-transparent text-xs text-white outline-none placeholder:text-white/35"
+              />
+              {needle && <span className="text-[11px] whitespace-nowrap text-white/50 tabular-nums">{matches.length ? `${Math.min(matchAt + 1, matches.length)}/${matches.length}` : "0"}</span>}
             </label>
-            <button
-              onClick={() => setFollow((f) => !f)}
-              className={cx("flex h-7 items-center gap-1 rounded-md px-2 text-xs", follow ? "bg-white/15 text-white" : "text-white/50 hover:text-white/80")}
-              aria-pressed={follow}
-            >
-              <ArrowDownToLine className="size-3.5" /> Follow
-            </button>
-          </div>
-          <div ref={logRef} className="scroll-thin max-h-[640px] flex-1 overflow-y-auto py-2 font-mono text-[12.5px] leading-6">
-            {shown.map((l) => (
-              <div key={l.seq} className={cx("grid gap-3 px-4 hover:bg-white/[0.04]", multi ? "grid-cols-[64px_minmax(0,88px)_28px_minmax(0,1fr)]" : "grid-cols-[64px_44px_minmax(0,1fr)]")}>
-                <span className="text-white/30 tabular-nums">{clock(l.ts)}</span>
-                {multi && (
-                  <span className="truncate text-sky-300/70" title={l.host}>
-                    {l.host}
-                  </span>
-                )}
-                <span className="text-white/35">#{stepNo(l.step)}</span>
-                <span className={cx("break-words whitespace-pre-wrap", l.stream === "stderr" && "text-amber-300", l.stream === "system" && "text-violet-300")}>{l.line || " "}</span>
-              </div>
-            ))}
-            {active && (
-              <div className="px-4 text-white/40">
-                <span className="inline-block h-4 w-2 animate-pulse bg-white/60" />
-              </div>
+            {needle && (
+              <>
+                <button onClick={() => step(-1)} aria-label="Previous match" title="Previous match (Shift+Enter)" className="flex size-7 items-center justify-center rounded-md text-white/60 hover:text-white">
+                  <ChevronUp className="size-3.5" />
+                </button>
+                <button onClick={() => step(1)} aria-label="Next match" title="Next match (Enter)" className="flex size-7 items-center justify-center rounded-md text-white/60 hover:text-white">
+                  <ChevronDown className="size-3.5" />
+                </button>
+                <ToggleButton on={onlyMatches} onClick={() => setOnlyMatches((v) => !v)} title="Only lines that match">
+                  <Filter className="size-3.5" />
+                </ToggleButton>
+              </>
             )}
-            {!active && shown.length === 0 && <div className="px-4 py-6 text-white/40">{lines.length ? "No lines match." : "No output."}</div>}
+            {!run.exact_order && (
+              <ToggleButton on={errorsOnly} onClick={() => setErrorsOnly((v) => !v)} title="Only errors (stderr and failure messages)">
+                <TriangleAlert className="size-3.5" /> Errors
+              </ToggleButton>
+            )}
+            <ToggleButton on={wrap} onClick={() => setWrap((v) => !v)} title="Wrap long lines">
+              <WrapText className="size-3.5" />
+            </ToggleButton>
+            <ToggleButton on={times} onClick={() => setTimes((v) => !v)} title="Show times">
+              <Clock3 className="size-3.5" />
+            </ToggleButton>
+            <ToggleButton on={follow} onClick={() => setFollow((f) => !f)} title="Follow new output">
+              <ArrowDownToLine className="size-3.5" /> Follow
+            </ToggleButton>
+            <a
+              href={`/api/v1/runs/${encodeURIComponent(run.id)}/logs.txt?${new URLSearchParams({
+                ...(stepFilter !== null ? { step: String(stepFilter) } : {}),
+                ...(hostFilter ? { host: hostFilter } : {}),
+                ...(errorsOnly ? { errors: "true" } : {}),
+              }).toString()}`}
+              className="flex size-7 items-center justify-center rounded-md text-white/60 hover:text-white"
+              aria-label="Download output"
+              title={stepFilter !== null || hostFilter || errorsOnly ? "Download these lines" : "Download the output"}
+            >
+              <Download className="size-3.5" />
+            </a>
+          </div>
+          <div
+            ref={logRef}
+            onWheel={(e) => {
+              if (!(e.deltaY > 0 && pin.current === "end")) release();
+            }}
+            onTouchMove={release}
+            onPointerDown={release}
+            onScroll={onBoxScroll}
+            className={cx("scroll-thin max-h-[640px] flex-1 overflow-y-auto py-2 font-mono text-[12.5px] leading-6", !wrap && "overflow-x-auto")}
+          >
+            <div ref={contentRef}>
+              {shown.map((l) => {
+                const current = needle && matches[matchAt] === l.seq;
+                return (
+                  <div
+                    key={l.seq}
+                    data-seq={l.seq}
+                    style={{ contentVisibility: "auto", containIntrinsicSize: "auto 24px" }}
+                    className={cx(
+                      "grid gap-3 px-4 hover:bg-white/[0.04]",
+                      current && "bg-amber-300/15",
+                      multi ? (times ? "grid-cols-[64px_minmax(0,88px)_28px_minmax(0,1fr)]" : "grid-cols-[minmax(0,88px)_28px_minmax(0,1fr)]") : times ? "grid-cols-[64px_44px_minmax(0,1fr)]" : "grid-cols-[44px_minmax(0,1fr)]",
+                      !wrap && "w-max min-w-full",
+                    )}
+                  >
+                    {times && <span className="text-white/30 tabular-nums">{clock(l.ts)}</span>}
+                    {multi && (
+                      <span className="truncate text-sky-300/70" title={l.host}>
+                        {l.host}
+                      </span>
+                    )}
+                    <span className="text-white/35">#{stepNo(l.step)}</span>
+                    <span className={cx(wrap ? "break-words whitespace-pre-wrap" : "whitespace-pre", l.stream === "stderr" && "text-amber-300", l.stream === "system" && "text-violet-300")}>
+                      <Highlight text={l.line} q={needle} />
+                    </span>
+                  </div>
+                );
+              })}
+              {active && (
+                <div className="px-4 text-white/40">
+                  <span className="inline-block h-4 w-2 animate-pulse bg-white/60" />
+                </div>
+              )}
+              {!active && shown.length === 0 && <div className="px-4 py-6 text-white/40">{lines.length ? "No lines match." : "No output."}</div>}
+            </div>
           </div>
         </div>
       </div>

@@ -134,6 +134,25 @@ pub enum FailurePolicy {
 }
 
 pub const MAX_OUTPUT_LINES: u64 = 20_000;
+
+/// Check a runbook's masking patterns: at most 20 regular expressions of up to 200
+/// characters, none matching empty text (that would mask between every character).
+pub fn validate_mask_patterns(patterns: Vec<String>) -> Result<Vec<String>, String> {
+    let patterns: Vec<String> = patterns.into_iter().map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    if patterns.len() > 20 {
+        return Err("At most 20 masking patterns.".into());
+    }
+    for p in &patterns {
+        if p.chars().count() > 200 {
+            return Err(format!("The masking pattern {p:?} is longer than 200 characters."));
+        }
+        let re = regex::Regex::new(p).map_err(|e| format!("The masking pattern {p:?} isn't a valid regular expression: {e}"))?;
+        if re.is_match("") {
+            return Err(format!("The masking pattern {p:?} matches empty text; make it match something, like password=\\S+."));
+        }
+    }
+    Ok(patterns)
+}
 const MIN_OUTPUT_LINES: u64 = 10;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +543,12 @@ pub struct Runbook {
     pub on_step_failure: FailurePolicy,
     #[serde(default)]
     pub output_limit: OutputLimit,
+    /// Send stderr into stdout, so lines keep their exact order (they all count as output).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact_order: bool,
+    /// Regular expressions whose matches are hidden in the output, like vault secrets.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mask: Vec<String>,
     #[serde(default)]
     pub rollout: Rollout,
     #[serde(default)]
@@ -558,6 +583,10 @@ pub struct RunbookInput {
     pub on_step_failure: FailurePolicy,
     #[serde(default)]
     pub output_limit: Option<OutputLimit>,
+    #[serde(default)]
+    pub exact_order: bool,
+    #[serde(default)]
+    pub mask: Vec<String>,
     #[serde(default)]
     pub rollout: Rollout,
     #[serde(default)]
@@ -669,6 +698,7 @@ impl RunbookInput {
             && !(MIN_OUTPUT_LINES..=MAX_OUTPUT_LINES).contains(&limit.lines) {
                 return Err(format!("The output limit must be {MIN_OUTPUT_LINES} to {MAX_OUTPUT_LINES} lines."));
             }
+        self.mask = validate_mask_patterns(std::mem::take(&mut self.mask))?;
         let mut secrets: Vec<String> = Vec::new();
         for reference in &self.secrets {
             let reference = reference.trim().to_string();

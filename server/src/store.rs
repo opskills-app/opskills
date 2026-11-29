@@ -375,6 +375,49 @@ impl Store {
         Ok(out)
     }
 
+    /// Lines of a run that `keep` accepts, up to `limit`: after `after` going forward, or,
+    /// with `backward`, before `before` (or the end) going back, returned in order. Also
+    /// whether more matching lines are left in that direction.
+    pub fn logs_matching(&self, run_id: &str, after: u64, before: Option<u64>, backward: bool, limit: usize, keep: impl Fn(&LogLine) -> bool) -> Result<(Vec<LogLine>, bool)> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(LOGS)?;
+        let start = log_key(run_id, after.saturating_add(1));
+        let end = match before {
+            Some(b) => log_key(run_id, b),
+            None => format!("{run_id}/~"),
+        };
+        let mut out = Vec::new();
+        let mut more = false;
+        let mut take = |v: &str, out: &mut Vec<LogLine>| -> bool {
+            if let Ok(line) = serde_json::from_str::<LogLine>(v)
+                && keep(&line)
+            {
+                if out.len() >= limit {
+                    more = true;
+                    return false;
+                }
+                out.push(line);
+            }
+            true
+        };
+        let range = t.range(start.as_str()..end.as_str())?;
+        if backward {
+            for item in range.rev() {
+                if !take(item?.1.value(), &mut out) {
+                    break;
+                }
+            }
+            out.reverse();
+        } else {
+            for item in range {
+                if !take(item?.1.value(), &mut out) {
+                    break;
+                }
+            }
+        }
+        Ok((out, more))
+    }
+
     // Secrets
 
     pub fn put_secret(&self, s: &StoredSecret) -> Result<()> {

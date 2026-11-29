@@ -154,6 +154,8 @@ async fn interrupted_runs_are_marked_failed() {
             steps: vec![crate::model::Step { name: "a".into(), run: "true".into(), ..Default::default() }],
             on_step_failure: crate::model::FailurePolicy::Stop,
             output_limit: crate::model::OutputLimit::default(),
+            exact_order: false,
+            mask: vec![],
             rollout: crate::model::Rollout::default(),
             schedules: vec![],
             notifications: vec![],
