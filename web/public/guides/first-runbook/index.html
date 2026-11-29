@@ -1,0 +1,163 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Write and run your first runbook: OpSkills guide</title>
+  <meta name="description" content="Turn a procedure into a runbook of steps, run it, watch the output live, and find it again in the run history.">
+  <meta property="og:title" content="Write and run your first runbook: OpSkills guide">
+  <meta property="og:description" content="Turn a procedure into a runbook of steps, run it, watch the output live, and find it again in the run history.">
+  <meta property="og:image" content="https://opskills.app/og.jpg">
+  <meta property="og:url" content="https://opskills.app/guides/first-runbook/">
+  <meta name="theme-color" content="#5932ea">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%235932ea'/%3E%3Cpath d='M18 6l10.4 6v12L18 30 7.6 24V12z' fill='none' stroke='white' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M13.6 18.2l3.2 3.2 5.8-6.4' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem("opskills-theme"); } catch (e) {}
+      var dark = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    })();
+  </script>
+  <link rel="stylesheet" href="/guides/guides.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="nav">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="OpSkills home">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M18 2.5l13.4 7.75v15.5L18 33.5 4.6 25.75V10.25z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M12.5 18.2l3.8 3.8 7.4-8" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        OpSkills
+      </a>
+      <nav class="links" aria-label="Sections">
+        <a href="/#features">Features</a>
+        <a href="/guides/" aria-current="page">Guides</a>
+        <a href="/#install">Install</a>
+        <a href="https://github.com/opskills-app/opskills/tree/main/docs">Docs</a>
+        <a href="https://github.com/opskills-app/opskills">GitHub</a>
+      </nav>
+      <div class="spacer"></div>
+      <a class="icon-btn" href="https://github.com/opskills-app/opskills" aria-label="OpSkills on GitHub">
+        <svg aria-hidden="true"><use href="#i-github"/></svg>
+      </a>
+      <button class="icon-btn" id="theme" type="button" aria-label="Toggle dark mode">
+        <svg class="theme-light" aria-hidden="true"><use href="#i-moon"/></svg>
+        <svg class="theme-dark" aria-hidden="true"><use href="#i-sun"/></svg>
+      </button>
+      <a class="btn btn-primary nav-cta" href="/#install">Install</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="crumbs"><a href="/guides/">Guides</a> &rsaquo; Getting started</div>
+    <div class="guide">
+      <article>
+        <h1>Write and run your first runbook</h1>
+        <p class="lede">A runbook is a procedure written down as steps: shell commands that run in order. Here you write one that checks disk space, run it, read its output and find it again later.</p>
+        <div class="facts"><span>About 10 minutes</span><span>Editor role or above</span></div>
+        <div class="need"><b>You'll need</b><ul><li>OpSkills running, and signed in (<a href="/guides/install/">Install OpSkills and sign in</a>).</li></ul></div>
+        <div class="steps">
+        <section class="step" id="new">
+          <h2>Start a new runbook</h2>
+          <p>Open <b>Runbooks</b> in the sidebar and press <b>New runbook</b>. You can also start from an example on the Overview.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/first-runbook/runbooks-empty.webp" alt="The empty Runbooks page with the New runbook button" width="1600" height="1000" loading="lazy"></div>
+          </figure>
+        </section>
+        <section class="step" id="name">
+          <h2>Name it</h2>
+          <p>Give it a name people will recognize, a sentence on when to use it, and tags to find it by. The <b>Step timeout</b> stops any step that hangs (10 minutes by default).</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/first-runbook/editor.webp" alt="The runbook editor with the name Check disk space, a description and the tag maintenance" width="1600" height="1000" loading="lazy"></div>
+          </figure>
+        </section>
+        <section class="step" id="steps">
+          <h2>Add the steps</h2>
+          <p>Each step is a shell command. Steps run one after another, and a step that exits with a non-zero code fails, which stops the run. This runbook has three steps:</p>
+          <div class="code"><div class="bar"><span>The three commands</span><button class="copy" type="button" data-copy="c1">Copy</button></div>
+<pre id="c1">df -h /
+du -sh /usr/* 2&gt;/dev/null | sort -h | tail -5
+used=$(df / | awk &#x27;NR==2 {print $5}&#x27; | tr -d %)
+echo &quot;The disk is ${used}% full.&quot;
+[ &quot;$used&quot; -lt 80 ] || { echo &#x27;Over 80% full: clean up before deploying.&#x27; &gt;&amp;2; exit 1; }</pre></div>
+          <figure>
+            <div class="shot"><img src="/guides/img/first-runbook/editor-steps.webp" alt="Steps two and three in the editor, with the run-on choice and failure settings on the right" width="1600" height="1000" loading="lazy"></div>
+          </figure>
+          <ul>
+            <li><b>Run on</b> chooses where steps run: the OpSkills server itself, as here, or your hosts once you've added some.</li>
+            <li><b>When a step fails</b> chooses between stopping, or finishing the remaining steps and then failing.</li>
+            <li>Each step's <b>Options</b> set its own timeout, retries, and whether a failure stops the run.</li>
+          </ul>
+          <p>Press <b>Save changes</b>.</p>
+        </section>
+        <section class="step" id="runbook">
+          <h2>Check the runbook</h2>
+          <p>The runbook page lists the steps and where they run. The <b>Runs</b> tab keeps every run, and <b>YAML</b> shows the whole runbook as text, to review or copy.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/first-runbook/runbook-page.webp" alt="The runbook page for Check disk space, with its steps and the Run now button" width="1600" height="1000" loading="lazy"></div>
+          </figure>
+        </section>
+        <section class="step" id="run">
+          <h2>Run it</h2>
+          <p>Press <b>Run now</b>. The run page shows each step as it starts and finishes, and the output streams in live. If a step fails, the run stops there and shows why; <b>Retry</b> runs it again once you've fixed things.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/first-runbook/run.webp" alt="A finished run: three succeeded steps and their output" width="1600" height="1000" loading="lazy"></div>
+          </figure>
+        </section>
+        <section class="step" id="output">
+          <h2>Find things in the output</h2>
+          <p><b>Find in output</b> searches the whole run and highlights each match; press Enter for the next one. <b>Errors</b> shows only what went to stderr and why a step failed, and the download button saves the output as a file.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/first-runbook/find-in-output.webp" alt="The output panel with the word full highlighted" width="1224" height="854" loading="lazy"></div>
+          </figure>
+        </section>
+        <section class="step" id="history">
+          <h2>Find it again later</h2>
+          <p>Every run is kept. The <b>Runs</b> page filters them by period, runbook, status and who or what started them, and shows the success rate, typical duration and runs per day.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/first-runbook/runs.webp" alt="The Runs page with filters, statistics and a runs-per-day chart" width="1600" height="1000" loading="lazy"></div>
+          </figure>
+        </section>
+        </div>
+        <div class="next">
+          <h2>Next</h2>
+          <ul><li><a href="/guides/inputs-and-secrets/">Inputs and secrets: ask for values when a run starts, and keep passwords in the vault</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/runbooks.md">Writing runbooks in depth: step types, options, failure handling, output</a></li></ul>
+        </div>
+      </article>
+      <aside aria-label="On this page">
+        <b>On this page</b>
+        <ol>
+            <li><a href="#new">Start a new runbook</a></li>
+            <li><a href="#name">Name it</a></li>
+            <li><a href="#steps">Add the steps</a></li>
+            <li><a href="#runbook">Check the runbook</a></li>
+            <li><a href="#run">Run it</a></li>
+            <li><a href="#output">Find things in the output</a></li>
+            <li><a href="#history">Find it again later</a></li>
+        </ol>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>&copy; 2026 OpSkills</span>
+      <span><a href="/guides/">Guides</a> &middot; <a href="https://github.com/opskills-app/opskills/tree/main/docs">Docs</a> &middot; <a href="https://github.com/opskills-app/opskills">GitHub</a> &middot; AGPL-3.0</span>
+    </div>
+  </footer>
+  <script src="/guides/guides.js"></script>
+</body>
+</html>

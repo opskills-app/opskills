@@ -1,0 +1,151 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Inputs and secrets: OpSkills guide</title>
+  <meta name="description" content="Ask for values when a run starts, keep passwords and tokens in the encrypted vault, and see them masked in the output.">
+  <meta property="og:title" content="Inputs and secrets: OpSkills guide">
+  <meta property="og:description" content="Ask for values when a run starts, keep passwords and tokens in the encrypted vault, and see them masked in the output.">
+  <meta property="og:image" content="https://opskills.app/og.jpg">
+  <meta property="og:url" content="https://opskills.app/guides/inputs-and-secrets/">
+  <meta name="theme-color" content="#5932ea">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36'%3E%3Crect width='36' height='36' rx='9' fill='%235932ea'/%3E%3Cpath d='M18 6l10.4 6v12L18 30 7.6 24V12z' fill='none' stroke='white' stroke-width='2.4' stroke-linejoin='round'/%3E%3Cpath d='M13.6 18.2l3.2 3.2 5.8-6.4' fill='none' stroke='white' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script>
+    (function () {
+      var t = null;
+      try { t = localStorage.getItem("opskills-theme"); } catch (e) {}
+      var dark = t ? t === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+      document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    })();
+  </script>
+  <link rel="stylesheet" href="/guides/guides.css">
+</head>
+<body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></symbol>
+      <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></symbol>
+      <symbol id="i-github" viewBox="0 0 16 16"><path fill="currentColor" d="M8 0c4.42 0 8 3.58 8 8a8.013 8.013 0 0 1-5.45 7.59c-.4.08-.55-.17-.55-.38 0-.27.01-1.13.01-2.2 0-.75-.25-1.23-.54-1.48 1.78-.2 3.65-.88 3.65-3.95 0-.88-.31-1.59-.82-2.15.08-.2.36-1.02-.08-2.12 0 0-.67-.22-2.2.82-.64-.18-1.32-.27-2-.27-.68 0-1.36.09-2 .27-1.53-1.03-2.2-.82-2.2-.82-.44 1.1-.16 1.92-.08 2.12-.51.56-.82 1.28-.82 2.15 0 3.06 1.86 3.75 3.64 3.95-.23.2-.44.55-.51 1.07-.46.21-1.61.55-2.33-.66-.15-.24-.6-.83-1.23-.82-.67.01-.27.38.01.53.34.19.73.9.82 1.13.16.45.68 1.31 2.69.94 0 .67.01 1.3.01 1.49 0 .21-.15.45-.55.38A7.995 7.995 0 0 1 0 8c0-4.42 3.58-8 8-8Z"/></symbol>
+    </defs>
+  </svg>
+
+  <header class="nav">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="OpSkills home">
+        <svg viewBox="0 0 36 36" aria-hidden="true">
+          <path d="M18 2.5l13.4 7.75v15.5L18 33.5 4.6 25.75V10.25z" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linejoin="round"/>
+          <path d="M12.5 18.2l3.8 3.8 7.4-8" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        OpSkills
+      </a>
+      <nav class="links" aria-label="Sections">
+        <a href="/#features">Features</a>
+        <a href="/guides/" aria-current="page">Guides</a>
+        <a href="/#install">Install</a>
+        <a href="https://github.com/opskills-app/opskills/tree/main/docs">Docs</a>
+        <a href="https://github.com/opskills-app/opskills">GitHub</a>
+      </nav>
+      <div class="spacer"></div>
+      <a class="icon-btn" href="https://github.com/opskills-app/opskills" aria-label="OpSkills on GitHub">
+        <svg aria-hidden="true"><use href="#i-github"/></svg>
+      </a>
+      <button class="icon-btn" id="theme" type="button" aria-label="Toggle dark mode">
+        <svg class="theme-light" aria-hidden="true"><use href="#i-moon"/></svg>
+        <svg class="theme-dark" aria-hidden="true"><use href="#i-sun"/></svg>
+      </button>
+      <a class="btn btn-primary nav-cta" href="/#install">Install</a>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <div class="crumbs"><a href="/guides/">Guides</a> &rsaquo; Getting started</div>
+    <div class="guide">
+      <article>
+        <h1>Inputs and secrets</h1>
+        <p class="lede">Inputs ask people for values when they start a run, like which version to deploy. Secrets keep passwords and tokens in OpSkills' encrypted vault, out of the runbook and out of the output.</p>
+        <div class="facts"><span>About 10 minutes</span><span>Editor role or above</span></div>
+        <div class="need"><b>You'll need</b><ul><li>A runbook to change, or a new one (<a href="/guides/first-runbook/">Write and run your first runbook</a>).</li></ul></div>
+        <div class="steps">
+        <section class="step" id="secret">
+          <h2>Add a secret to the vault</h2>
+          <p>Open <b>Vault</b> and press <b>Add secret</b>. A folder groups secrets, like <code>acme</code> or <code>prod/db</code>; the name is what steps see, as an environment variable. The value is encrypted on the server and can't be read back in the web app, only replaced.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/inputs-and-secrets/vault-add.webp" alt="The Add a secret form: folder acme, name DEPLOY_TOKEN, kind Password and a hidden value" width="1088" height="1336" loading="lazy"></div>
+          </figure>
+          <figure>
+            <div class="shot"><img src="/guides/img/inputs-and-secrets/vault.webp" alt="The vault with the secret acme/DEPLOY_TOKEN" width="1600" height="1000" loading="lazy"></div>
+            <figcaption>Secrets are grouped by folder. The list shows names, kinds and which runbooks use them, never values.</figcaption>
+          </figure>
+        </section>
+        <section class="step" id="inputs">
+          <h2>Add inputs to the runbook</h2>
+          <p>In the runbook editor, press <b>Add input</b> for each value to ask for. This runbook asks for three:</p>
+          <ul>
+            <li><b>environment</b>, a choice between <code>staging</code> and <code>production</code>;</li>
+            <li><b>version</b>, required text that must look like <code>2.4.0</code> (a pattern checks it before the run starts);</li>
+            <li><b>dry_run</b>, a yes or no.</li>
+          </ul>
+          <p>There are also numbers, and secret inputs for values a person types each time and that are never stored.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/inputs-and-secrets/editor-inputs.webp" alt="The Inputs section of the editor, with the environment choice input" width="1600" height="1000" loading="lazy"></div>
+          </figure>
+        </section>
+        <section class="step" id="use">
+          <h2>Use them in a step</h2>
+          <p>Write <code>{{ inputs.version }}</code> in a command where the value goes. OpSkills puts the value in as one safely quoted shell word, so a value can't break out of the command; that's also why you write it without quotes around it.</p>
+          <p>In the <b>Secrets</b> card, pick the secrets the runbook may use. Each step then gets them as environment variables named after their last part: <code>acme/DEPLOY_TOKEN</code> becomes <code>$DEPLOY_TOKEN</code>.</p>
+          <div class="code"><div class="bar"><span>The step's command</span><button class="copy" type="button" data-copy="c1">Copy</button></div>
+<pre id="c1">echo Deploying {{ inputs.version }} to {{ inputs.environment }}, dry run: {{ inputs.dry_run }}
+echo &quot;Calling the deploy API with token $DEPLOY_TOKEN&quot;
+echo Deployed.</pre></div>
+          <figure>
+            <div class="shot"><img src="/guides/img/inputs-and-secrets/editor-step.webp" alt="The step command using the inputs and the secret, and the Secrets card with acme/DEPLOY_TOKEN selected" width="1600" height="1000" loading="lazy"></div>
+          </figure>
+        </section>
+        <section class="step" id="start">
+          <h2>Start a run</h2>
+          <p><b>Run now</b> now opens a form with the inputs, their help text and defaults. Required values and patterns are checked before anything runs.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/inputs-and-secrets/start.webp" alt="The start form: Environment staging, Version 2.4.0, Dry run No" width="1088" height="1088" loading="lazy"></div>
+          </figure>
+        </section>
+        <section class="step" id="masked">
+          <h2>Secrets stay hidden</h2>
+          <p>The values of the runbook's secrets are replaced with <code>&bull;&bull;&bull;&bull;&bull;&bull;</code> wherever they'd appear in the output, before it's shown or stored. The run page also lists the input values each run started with, so you can tell runs apart.</p>
+          <figure>
+            <div class="shot"><img src="/guides/img/inputs-and-secrets/masked-output.webp" alt="The run output with the version and environment filled in and the token shown as dots" width="1224" height="670" loading="lazy"></div>
+          </figure>
+          <div class="note"><b>Tip:</b> to hide other text, like a password a tool prints, add a pattern under <b>Hide in output</b> in the editor, such as <code>password=\S+</code>.</div>
+        </section>
+        </div>
+        <div class="next">
+          <h2>Next</h2>
+          <ul><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/runbooks.md#inputs">Inputs in depth: every type, defaults, patterns and run values</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/vault.md">The vault in depth: folders, shared secrets, copying files from secrets</a></li></ul>
+        </div>
+      </article>
+      <aside aria-label="On this page">
+        <b>On this page</b>
+        <ol>
+            <li><a href="#secret">Add a secret to the vault</a></li>
+            <li><a href="#inputs">Add inputs to the runbook</a></li>
+            <li><a href="#use">Use them in a step</a></li>
+            <li><a href="#start">Start a run</a></li>
+            <li><a href="#masked">Secrets stay hidden</a></li>
+        </ol>
+      </aside>
+    </div>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span>&copy; 2026 OpSkills</span>
+      <span><a href="/guides/">Guides</a> &middot; <a href="https://github.com/opskills-app/opskills/tree/main/docs">Docs</a> &middot; <a href="https://github.com/opskills-app/opskills">GitHub</a> &middot; AGPL-3.0</span>
+    </div>
+  </footer>
+  <script src="/guides/guides.js"></script>
+</body>
+</html>
