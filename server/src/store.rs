@@ -56,13 +56,13 @@ const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts")
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 6;
+pub const SCHEMA_VERSION: u64 = 7;
 
 type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -174,6 +174,13 @@ fn migrate_output(w: &redb::WriteTransaction, data_dir: &Path) -> Result<()> {
         }
     }
     tracing::info!(runs = moved, lines = lines_moved, dir = %dir.display(), "moved output out of the database");
+    Ok(())
+}
+
+/// Version 7: approval steps. Nothing changes in the data: the version changes so an
+/// older server, which would read an approval step as a step with no command and go on
+/// without approval, refuses the database.
+fn migrate_approvals(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -513,9 +520,12 @@ impl Store {
                 continue;
             }
             let now = now_ms();
+            for a in run.approvals.iter_mut().filter(|a| a.outcome.is_none()) {
+                a.outcome = Some(crate::model::ApprovalOutcome::Cancelled);
+            }
             for step in &mut run.steps {
                 if !step.status.is_finished() {
-                    step.status = if step.status == Status::Running { Status::Failed } else { Status::Skipped };
+                    step.status = if matches!(step.status, Status::Running | Status::Waiting) { Status::Failed } else { Status::Skipped };
                     step.finished_at = step.started_at.map(|_| now);
                 }
             }

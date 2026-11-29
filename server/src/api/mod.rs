@@ -357,6 +357,7 @@ async fn guard(State(st): State<Arc<AppState>>, matched: Option<MatchedPath>, mu
     if session_only && from_token {
         let detail = match access {
             Some(Access::Account) => "API tokens can't manage sign-ins. Sign in to the web app to do that.",
+            Some(Access::SessionRole(..)) if route.as_deref().is_some_and(|r| r.ends_with("/approve") || r.ends_with("/reject")) => "API tokens can't approve or reject runs: a person must, signed in to the web app.",
             Some(Access::SessionRole(..)) => "API tokens can't manage workspace members. Sign in to the web app to do that.",
             _ => "API tokens can't manage tokens or users. Sign in to the web app to do that.",
         };

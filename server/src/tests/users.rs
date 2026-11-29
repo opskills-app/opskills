@@ -172,6 +172,8 @@ fn the_role_table_is_the_agreed_one() {
         ("PUT", "/hosts/{id}", R(Role::Admin, Host)),
         ("PUT", "/hosts/{id}/workspaces/{slug}", R(Role::Admin, HostAndSlug)),
         ("PUT", "/workspaces/{slug}/members/{name}", SR(Role::Admin, Slug)),
+        ("POST", "/runs/{id}/approve", SR(Role::Viewer, Run)),
+        ("POST", "/runs/{id}/reject", SR(Role::Viewer, Run)),
         ("GET", "/workspaces/{slug}/audit", R(Role::Admin, Slug)),
         ("POST", "/workspaces", Access::ServerAdmin),
         ("DELETE", "/workspaces/{slug}", Access::ServerAdmin),

@@ -4,6 +4,7 @@ import { api, isActive, type LogLine, type Run, type Runbook, type StepResult } 
 import { clock, duration, runDuration, runNumber, timeAgo } from "../format";
 import { Button, Card, CardHeader, cx, ErrorNote, StatusPill } from "../components/ui";
 import { RunNotices } from "../components/Notifications";
+import { Approvals } from "../components/Approvals";
 import { StartRunDialog } from "../components/StartRun";
 import { go } from "../router";
 import { useRunNow } from "./Runbooks";
@@ -360,6 +361,7 @@ export function RunDetail({ id }: { id: string }) {
         </div>
       </div>
 
+      <Approvals run={run} />
       {(run.error || actionError || runError) && (
         <div className="mb-4">
           <ErrorNote>{actionError ?? runError ?? run.error}</ErrorNote>
@@ -438,7 +440,7 @@ export function RunDetail({ id }: { id: string }) {
                       <StepIcon s={s.status} />
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{s.name}</span>
-                        <span className="block truncate font-mono text-[11px] text-muted">{s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.run.split("\n")[0]}</span>
+                        <span className="block truncate font-mono text-[11px] text-muted">{s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.run.split("\n")[0]}</span>
                       </span>
                       <span className="text-right text-xs text-muted tabular-nums">
                         {took !== null && <span className="block">{duration(took)}</span>}

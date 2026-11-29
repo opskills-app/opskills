@@ -23,6 +23,7 @@ const statuses = [
   { value: "failed", label: "Failed" },
   { value: "cancelled", label: "Cancelled" },
   { value: "running,queued,pending", label: "Running or queued" },
+  { value: "waiting", label: "Waiting for approval" },
 ];
 
 export const triggerLabels: Record<string, string> = {
@@ -93,7 +94,7 @@ export function RunsPage() {
   // Admins delete many runs at once.
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
-  const finished = list.filter((r) => !["running", "queued", "pending"].includes(r.status));
+  const finished = list.filter((r) => !["running", "queued", "pending", "waiting"].includes(r.status));
   const toggle = (id: string) =>
     setSelected((s) => {
       const n = new Set(s);
@@ -240,7 +241,7 @@ export function RunsPage() {
         <ul className="px-6 sm:px-10">
           {list.length === 0 && <li className="py-12 text-center text-sm text-muted">{first.loading ? "Loading..." : "No runs match these filters."}</li>}
           {list.map((r) => {
-            const done = !["running", "queued", "pending"].includes(r.status);
+            const done = !["running", "queued", "pending", "waiting"].includes(r.status);
             return (
               <li key={r.id} className={cx("flex items-center gap-6 border-b border-line last:border-0", selected.has(r.id) && "bg-accent-soft/40")}>
                 {admin && (

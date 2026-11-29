@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 Website: [opskills.app](https://opskills.app)
 
-> **Status:** v0.23.0 preview. Sign in, keep secrets in an encrypted vault, enroll
+> **Status:** v0.24.0 preview. Sign in, keep secrets in an encrypted vault, enroll
 > your Linux hosts with the OpSkills agent (`.deb` and `.rpm`), write runbooks with
 > inputs, retries, file copies and calls to other runbooks, and run them on the
 > server or on your hosts, by hand, on a schedule, from a webhook or with an API
@@ -38,7 +38,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.23.0
+  opskills/opskills:0.24.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -50,13 +50,13 @@ use the included [`compose.yaml`](compose.yaml): `docker compose up -d`.
 ### Debian and Ubuntu
 
 ```bash
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.23.0/opskills_0.23.0_amd64.deb
-sudo apt install ./opskills_0.23.0_amd64.deb
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.24.0/opskills_0.24.0_amd64.deb
+sudo apt install ./opskills_0.24.0_amd64.deb
 sudo systemctl start opskills
 sudo journalctl -u opskills | grep 'Admin password'
 ```
 
-Then open http://localhost:8080 on that machine and sign in as `admin`. Use `opskills_0.23.0_arm64.deb`
+Then open http://localhost:8080 on that machine and sign in as `admin`. Use `opskills_0.24.0_arm64.deb`
 on ARM servers (`dpkg --print-architecture` tells you which). All downloads and
 checksums are on the [releases page](https://github.com/opskills-app/opskills/releases/latest).
 The package installs a sandboxed systemd service that runs as the `opskills`
@@ -104,6 +104,9 @@ How steps run:
   host runs all the steps; hosts go one by one (the default), in parallel up to a
   limit, or in batches, optionally after a canary host and with a pause between
   waves.
+- A step can wait for approval: the run pauses until enough of the right people
+  approve (never the one who started it, unless allowed), and one rejection or no
+  answer in time stops it. See [Wait for approval](docs/runbooks.md#wait-for-approval).
 - A step that exits with a non-zero code, times out or can't start fails. It can be
   retried (with a wait between tries) or set to continue on error. Otherwise the run
   stops and the rest is skipped, or, if the runbook says so, the remaining steps
@@ -156,8 +159,8 @@ The full guide is [docs/hosts.md](docs/hosts.md).
   the exact commands:
 
   ```bash
-  curl -fLO https://opskills.example.com/downloads/opskills-agent_0.23.0_amd64.deb
-  sudo apt install ./opskills-agent_0.23.0_amd64.deb
+  curl -fLO https://opskills.example.com/downloads/opskills-agent_0.24.0_amd64.deb
+  sudo apt install ./opskills-agent_0.24.0_amd64.deb
   sudo opskills-agent enroll --server https://opskills.example.com --token <token> --tags web,prod
   sudo systemctl enable --now opskills-agent
   ```
@@ -333,6 +336,7 @@ release before it's removed.
 | `GET /runs/{id}/events` | Live run updates and output as Server-Sent Events |
 | `POST /runs/{id}/cancel` | Cancel a queued or running run |
 | `POST /runs/{id}/retry` | Run again on the hosts that didn't finish; body `{"inputs": {...}}` for secret inputs |
+| `POST /runs/{id}/approve`, `POST /runs/{id}/reject` | Answer an [approval step](docs/runbooks.md#wait-for-approval), with `{"comment": "..."}`; signed-in people only, not API tokens |
 | `GET /secrets`, `POST /secrets` | List secrets (never values), with the shared ones the workspace can use, and add one |
 | `PUT`, `DELETE /secrets/{name}` | Replace a value, edit or move a secret, and delete one; `{name}` is the full name, like `prod/db/DB_PASSWORD` |
 | `GET`, `POST /shared-secrets`, `PUT`, `DELETE /shared-secrets/{name}` | Shared secrets and who they're shared with (server admins); see [Vault](docs/vault.md#api) |

@@ -15,6 +15,8 @@ pub enum NotifyEvent {
     Failed,
     /// Still running after `slow_after_seconds`; sent once per run.
     Slow,
+    /// Waiting at an approval step; sent each time a run starts waiting.
+    Waiting,
 }
 
 impl NotifyEvent {
@@ -24,6 +26,7 @@ impl NotifyEvent {
             NotifyEvent::Succeeded => "succeeded",
             NotifyEvent::Failed => "failed",
             NotifyEvent::Slow => "slow",
+            NotifyEvent::Waiting => "waiting",
         }
     }
 }

@@ -60,6 +60,8 @@ pub enum Status {
     Failed,
     Cancelled,
     Skipped,
+    /// Waiting for people to approve (a run, or an approval step).
+    Waiting,
 }
 
 impl Status {

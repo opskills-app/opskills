@@ -19,7 +19,7 @@ values never appear in the log, only secret names.
 | Members | Added a member (with the role), changed a member's role (from and to), removed a member |
 | API tokens | Created a token (with when it expires), revoked a token (and whose, when an admin revokes someone else's) |
 | Runbooks | Created, edited (with the old name when renamed), deleted |
-| Runs | Started (by hand, with an API token, by a schedule or by a webhook), retried, cancelled, deleted (one, or many with their numbers), removed by the retention policy (how many runs and outputs) |
+| Runs | Started (by hand, with an API token, by a schedule or by a webhook), retried, cancelled, approved or rejected at an approval step (with the comment), deleted (one, or many with their numbers), removed by the retention policy (how many runs and outputs) |
 | Webhooks | Added, changed (on or off, signed or not), new URL, deleted |
 | Vault | Added a secret, changed a secret (whether the value was replaced), moved a secret (from where), deleted a secret |
 | Shared secrets | Added, changed, moved or deleted a shared secret; shared it with workspaces or stopped sharing it (which ones) |

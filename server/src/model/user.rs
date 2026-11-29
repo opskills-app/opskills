@@ -28,6 +28,16 @@ impl Role {
             Role::Admin => "admin",
         }
     }
+
+    /// As people read it: "Operator".
+    pub fn label(self) -> &'static str {
+        match self {
+            Role::Viewer => "Viewer",
+            Role::Operator => "Operator",
+            Role::Editor => "Editor",
+            Role::Admin => "Admin",
+        }
+    }
 }
 
 /// The user the first start creates, and the one a password reset restores.

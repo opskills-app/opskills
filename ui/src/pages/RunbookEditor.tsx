@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, FileText, KeyRound, Plus, Save, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, FileText, Hand, KeyRound, Plus, Save, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow } from "lucide-react";
 import {
   api,
   defaultRollout,
@@ -9,6 +9,7 @@ import {
   secretEnvName,
   stepKind,
   useData,
+  type ApprovalStep,
   type CallStep,
   type CopyStep,
   type FailurePolicy,
@@ -684,6 +685,7 @@ const kindsOfStep: { id: StepKind; label: string; icon: typeof Terminal }[] = [
   { id: "run", label: "Command", icon: Terminal },
   { id: "copy", label: "Copy a file", icon: FileText },
   { id: "call", label: "Call a runbook", icon: Workflow },
+  { id: "approval", label: "Wait for approval", icon: Hand },
 ];
 
 function StepKindSwitch({ kind, index, onChange }: { kind: StepKind; index: number; onChange: (k: StepKind) => void }) {
@@ -813,6 +815,68 @@ function CopyFields({ copy, index, vaultNames, onChange, onPickSecret }: { copy:
 }
 
 /** Which runbook a call step runs, and the values for its inputs. */
+/** Who approves an approval step, how many, and for how long it waits. */
+function ApprovalFields({ approval, index, onChange }: { approval: ApprovalStep; index: number; onChange: (a: ApprovalStep) => void }) {
+  const set = (patch: Partial<ApprovalStep>) => onChange({ ...approval, ...patch });
+  const usersText = (approval.users ?? []).join(", ");
+  return (
+    <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+      <label className="text-xs font-medium text-muted sm:col-span-2">
+        Message for the approvers
+        <textarea
+          value={approval.message ?? ""}
+          onChange={(e) => set({ message: e.target.value })}
+          rows={2}
+          placeholder="Deploy {{ inputs.version }} to production."
+          aria-label={`Step ${index + 1} approval message`}
+          className={`mt-1.5 w-full rounded-xl bg-surface-2 px-4 py-3 text-sm text-ink outline-none focus:ring-2 focus:ring-accent`}
+        />
+      </label>
+      <label className="text-xs font-medium text-muted">
+        Who may approve
+        <select
+          value={approval.role ?? (approval.users?.length ? "" : "operator")}
+          onChange={(e) => set({ role: (e.target.value || undefined) as ApprovalStep["role"] })}
+          className={`mt-1.5 ${field} text-ink`}
+        >
+          <option value="viewer">Viewers and up</option>
+          <option value="operator">Operators and up</option>
+          <option value="editor">Editors and up</option>
+          <option value="admin">Admins</option>
+          <option value="">Only the people named</option>
+        </select>
+      </label>
+      <label className="text-xs font-medium text-muted">
+        Also these people (user names)
+        <input
+          defaultValue={usersText}
+          onBlur={(e) => set({ users: e.target.value.split(",").map((u) => u.trim()).filter(Boolean) })}
+          placeholder="alice, bob"
+          className={`mt-1.5 ${field} text-ink`}
+        />
+      </label>
+      <label className="text-xs font-medium text-muted">
+        Approvals needed
+        <input type="number" min={1} max={10} value={approval.required ?? 1} onChange={(e) => set({ required: Number(e.target.value) || 1 })} className={`mt-1.5 ${field} text-ink`} />
+      </label>
+      <label className="text-xs font-medium text-muted">
+        Wait at most
+        <input value={approval.timeout_seconds ?? ""} onChange={(e) => set({ timeout_seconds: e.target.value || null })} placeholder="24h" className={`mt-1.5 ${field} text-ink`} />
+      </label>
+      <label className="flex items-start gap-2 text-sm sm:col-span-2">
+        <input type="checkbox" checked={approval.allow_starter ?? false} onChange={(e) => set({ allow_starter: e.target.checked })} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+        <span>
+          Whoever started the run may approve it too
+          <span className="block text-xs text-muted">Off by default, so someone else always looks. API tokens can never approve.</span>
+        </span>
+      </label>
+      <p className="text-xs text-muted sm:col-span-2">
+        The run pauses here until it has enough approvals; one rejection, or no answer in time, stops it. On several hosts, it asks once for all of them.
+      </p>
+    </div>
+  );
+}
+
 function CallFields({ call, index, runbooks, onChange }: { call: CallStep; index: number; runbooks: Runbook[]; onChange: (c: CallStep) => void }) {
   const target = runbooks.find((r) => r.id === call.runbook);
   return (
@@ -868,9 +932,19 @@ function cleanStep(s: Step): Step {
   }
   if (kind === "call") {
     const inputs = Object.fromEntries(Object.entries(s.call!.inputs).filter(([, v]) => v !== ""));
-    return { ...s, run: "", copy: undefined, call: { runbook: s.call!.runbook, inputs } };
+    return { ...s, run: "", copy: undefined, approval: undefined, call: { runbook: s.call!.runbook, inputs } };
   }
-  return { ...s, copy: undefined, call: undefined };
+  if (kind === "approval") {
+    const a = s.approval!;
+    const approval: ApprovalStep = { message: a.message ?? "", required: a.required ?? 1 };
+    if (a.role) approval.role = a.role;
+    if (a.users?.length) approval.users = a.users;
+    if (a.timeout_seconds !== undefined && a.timeout_seconds !== null && a.timeout_seconds !== "") approval.timeout_seconds = a.timeout_seconds;
+    if (a.allow_starter) approval.allow_starter = true;
+    // Approval steps don't retry, continue on error or take a step timeout.
+    return { name: s.name, run: "", approval };
+  }
+  return { ...s, copy: undefined, call: undefined, approval: undefined };
 }
 
 export function RunbookEditor({ id, template }: { id?: string; template?: string }) {
@@ -1046,10 +1120,12 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                   setStep(
                     i,
                     k === "run"
-                      ? { copy: undefined, call: undefined }
+                      ? { copy: undefined, call: undefined, approval: undefined }
                       : k === "copy"
-                        ? { call: undefined, copy: step.copy ?? { to: "", content: "" } }
-                        : { copy: undefined, call: step.call ?? { runbook: "", inputs: {} } },
+                        ? { call: undefined, approval: undefined, copy: step.copy ?? { to: "", content: "" } }
+                        : k === "call"
+                          ? { copy: undefined, approval: undefined, call: step.call ?? { runbook: "", inputs: {} } }
+                          : { copy: undefined, call: undefined, approval: step.approval ?? { message: "", required: 1 } },
                   )
                 }
               />
@@ -1074,7 +1150,8 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                 />
               )}
               {step.call && <CallFields call={step.call} index={i} runbooks={(others.data ?? []).filter((r) => r.id !== id)} onChange={(call) => setStep(i, { call })} />}
-              <StepOptions step={step} index={i} onChange={(patch) => setStep(i, patch)} />
+              {step.approval && <ApprovalFields approval={step.approval} index={i} onChange={(approval) => setStep(i, { approval })} />}
+              {!step.approval && <StepOptions step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
             </Card>
           ))}
           <button
