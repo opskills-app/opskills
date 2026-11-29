@@ -25,7 +25,7 @@ use crate::model::NotifyEvent;
 use crate::notify::Notifier;
 use crate::hub::{AgentMsg, CONTACT_TIMEOUT, End, Hub, Job, JobEnd, PICKUP_TIMEOUT};
 use crate::model::{
-    CallStep, CopyStep, FailurePolicy, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, Run, RunHost, Runbook, Status, now_ms, resolve_inputs,
+    Approval, ApprovalOutcome, ApprovalStep, CallStep, CopyStep, Decision, FailurePolicy, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, Run, RunHost, Runbook, Status, now_ms, resolve_inputs,
 };
 use crate::store::Store;
 use crate::template;
@@ -79,6 +79,25 @@ struct Live {
     cancel: watch::Sender<bool>,
     /// Every line so far, so a new subscriber gets a gap-free backlog.
     lines: Mutex<Vec<LogLine>>,
+    /// Approval steps reached so far, by their index in the runbook.
+    gates: Mutex<HashMap<usize, Arc<Gate>>>,
+}
+
+/// An approval step of a run: asked once, answered through the API, and the outcome
+/// shared by every host that reaches the step.
+struct Gate {
+    /// Answers given and not yet recorded in the run.
+    answers: Mutex<Vec<Decision>>,
+    /// Who answered, so nobody answers twice.
+    answered: Mutex<std::collections::HashSet<String>>,
+    wake: tokio::sync::Notify,
+    outcome: watch::Sender<Option<ApprovalOutcome>>,
+}
+
+impl Gate {
+    fn new() -> Self {
+        Gate { answers: Mutex::default(), answered: Mutex::default(), wake: tokio::sync::Notify::new(), outcome: watch::channel(None).0 }
+    }
 }
 
 /// Secret values a run needs, as environment variables. Held only in memory.
@@ -202,6 +221,22 @@ impl Executor {
         }
     }
 
+    /// Record an answer to the approval waiting at step `step` (its index in the runbook)
+    /// of run `run_id`. Who may answer is checked by the caller.
+    pub fn answer(&self, run_id: &str, step: usize, decision: Decision) -> Result<(), String> {
+        let live = self.live.lock().unwrap().get(run_id).cloned().ok_or("This run isn't going anymore.")?;
+        let gate = live.gates.lock().unwrap().get(&step).cloned().ok_or("Nothing is waiting for approval at that step.")?;
+        if gate.outcome.borrow().is_some() {
+            return Err("This approval was already answered.".into());
+        }
+        if !gate.answered.lock().unwrap().insert(decision.user.clone()) {
+            return Err("You already answered this approval.".into());
+        }
+        gate.answers.lock().unwrap().push(decision);
+        gate.wake.notify_one();
+        Ok(())
+    }
+
     /// Ids of the runs queued or in progress.
     pub fn active_runs(&self) -> Vec<String> {
         self.live.lock().unwrap().keys().cloned().collect()
@@ -212,7 +247,7 @@ impl Executor {
         self.store.put_run(&run)?;
         let (tx, _) = broadcast::channel(4096);
         let (cancel, cancel_rx) = watch::channel(false);
-        let live = Arc::new(Live { tx, cancel, lines: Mutex::new(Vec::new()) });
+        let live = Arc::new(Live { tx, cancel, lines: Mutex::new(Vec::new()), gates: Mutex::default() });
         self.live.lock().unwrap().insert(run.id.clone(), live.clone());
         let me = self.clone();
         let snapshot = run.clone();
@@ -284,6 +319,8 @@ impl Executor {
             values: &values,
             hosts: &hosts,
             per_host,
+            permit: Mutex::new(permit),
+            rules: &rules,
         };
         for (w, wave) in waves.iter().enumerate() {
             let first = wave.hosts.start;
@@ -333,7 +370,6 @@ impl Executor {
             Status::Failed => self.notifier.emit(&rules, &run, NotifyEvent::Failed),
             _ => {}
         }
-        drop(permit);
     }
 
     /// Run every step of host `h`, one after another, unless the run already stopped
@@ -420,7 +456,9 @@ impl Executor {
                     sh.system(i, name, &format!("Attempt {attempt} of {tries}."));
                 }
                 sh.update(self, |r| r.steps[i].attempts = attempt);
-                let result = if let Some(call) = &step.call {
+                let result = if let Some(approval) = &step.approval {
+                    self.approval_step(sh, i, number - 1, &step.name, name, approval, &template_values, &mut cancel_rx).await
+                } else if let Some(call) = &step.call {
                     let parent = sh.run.lock().unwrap().clone();
                     match self.start_call(&parent, i, host, call, &template_values) {
                         Ok(child) => {
@@ -526,7 +564,7 @@ impl Executor {
                     sh.system(i, name, "This step continues on error, so the run goes on.");
                 } else {
                     host_failed = true;
-                    if finish_anyway {
+                    if finish_anyway && step.approval.is_none() {
                         sh.system(i, name, "The remaining steps on this host still run; the run will end as failed.");
                     } else {
                         host_done = true;
@@ -565,6 +603,10 @@ struct Shared<'a> {
     hosts: &'a [RunHost],
     per_host: usize,
     stop_on_host_failure: bool,
+    /// The run's concurrency slot, given back while it waits for approval.
+    permit: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
+    /// The run's notification rules.
+    rules: &'a [crate::model::Notification],
 }
 
 #[derive(Default)]
@@ -681,6 +723,145 @@ impl Executor {
     }
 
     /// Wait for a called run to end, passing on a cancel and enforcing the step's timeout.
+    /// An approval step: the first host to reach it asks, and every host waits for the
+    /// answer. The run gives back its concurrency slot while it waits. A rejection or the
+    /// timeout stops the whole run.
+    #[allow(clippy::too_many_arguments)]
+    async fn approval_step(&self, sh: &Shared<'_>, i: usize, step_index: usize, step_name: &str, host: &str, approval: &ApprovalStep, values: &BTreeMap<String, String>, cancel_rx: &mut watch::Receiver<bool>) -> JobEnd {
+        let cancelled = || JobEnd { end: End::Cancelled, exit_code: None, error: None };
+        let (gate, first) = {
+            let mut gates = sh.live.gates.lock().unwrap();
+            match gates.get(&step_index) {
+                Some(g) => (g.clone(), false),
+                None => {
+                    let g = Arc::new(Gate::new());
+                    gates.insert(step_index, g.clone());
+                    (g, true)
+                }
+            }
+        };
+        sh.update(self, |r| r.steps[i].status = Status::Waiting);
+        if !first {
+            sh.system(i, host, "Waiting for the approval this run already asked for.");
+            let mut rx = gate.outcome.subscribe();
+            loop {
+                if let Some(outcome) = *rx.borrow_and_update() {
+                    return self.approval_end(sh, step_index, outcome);
+                }
+                tokio::select! {
+                    changed = rx.changed() => if changed.is_err() { return cancelled() },
+                    _ = wait_cancel(cancel_rx) => return cancelled(),
+                }
+            }
+        }
+
+        let now = now_ms();
+        let wait = approval.timeout();
+        let request = Approval {
+            step: step_index,
+            name: step_name.to_string(),
+            message: template::expand_plain(&approval.message, values),
+            host: host.to_string(),
+            asked_at: now,
+            deadline: now + wait * 1000,
+            required: approval.required,
+            role: approval.role_or_default(),
+            users: approval.users.clone(),
+            allow_starter: approval.allow_starter,
+            decisions: vec![],
+            outcome: None,
+            decided_at: None,
+        };
+        let who = match (request.role, request.users.is_empty()) {
+            (Some(r), true) => format!("an {} or above", r.label()).replace("an Viewer", "a Viewer"),
+            (Some(r), false) => format!("{} or anyone {} and above", request.users.join(", "), r.label()),
+            (None, _) => request.users.join(", "),
+        };
+        let count = if request.required > 1 { format!("{} approvals", request.required) } else { "approval".into() };
+        let message = if request.message.is_empty() { String::new() } else { format!(" {}", request.message) };
+        sh.system(i, host, &format!("Waiting for {count} from {who}, for up to {}.{message}", human_duration(wait)));
+        sh.update(self, |r| {
+            r.approvals.push(request);
+            r.status = Status::Waiting;
+        });
+        {
+            let run = sh.run.lock().unwrap().clone();
+            self.notifier.emit(sh.rules, &run, NotifyEvent::Waiting);
+        }
+        // Waiting runs don't hold a slot other runs could use.
+        let had_slot = sh.permit.lock().unwrap().take().is_some();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
+        let mut outcome = loop {
+            tokio::select! {
+                _ = gate.wake.notified() => {
+                    let answers: Vec<Decision> = std::mem::take(&mut *gate.answers.lock().unwrap());
+                    for d in &answers {
+                        let comment = if d.comment.is_empty() { String::new() } else { format!(": {}", d.comment) };
+                        sh.system(i, host, &format!("{} by {}{comment}", if d.approved { "Approved" } else { "Rejected" }, d.user));
+                    }
+                    let mut done = None;
+                    sh.update(self, |r| {
+                        if let Some(a) = r.approvals.iter_mut().rev().find(|a| a.step == step_index && a.outcome.is_none()) {
+                            a.decisions.extend(answers);
+                            if a.decisions.iter().any(|d| !d.approved) {
+                                done = Some(ApprovalOutcome::Rejected);
+                            } else if a.approvals() >= a.required {
+                                done = Some(ApprovalOutcome::Approved);
+                            }
+                        }
+                    });
+                    if let Some(o) = done {
+                        break o;
+                    }
+                }
+                _ = tokio::time::sleep_until(deadline) => break ApprovalOutcome::TimedOut,
+                _ = wait_cancel(cancel_rx) => break ApprovalOutcome::Cancelled,
+            }
+        };
+        // Take a slot again before going on.
+        if had_slot && outcome == ApprovalOutcome::Approved {
+            tokio::select! {
+                p = self.limit.clone().acquire_owned() => *sh.permit.lock().unwrap() = p.ok(),
+                _ = wait_cancel(cancel_rx) => outcome = ApprovalOutcome::Cancelled,
+            }
+        }
+        sh.update(self, |r| {
+            if let Some(a) = r.approvals.iter_mut().rev().find(|a| a.step == step_index && a.outcome.is_none()) {
+                a.outcome = Some(outcome);
+                a.decided_at = Some(now_ms());
+            }
+            if r.status == Status::Waiting && !r.approvals.iter().any(|a| a.outcome.is_none()) {
+                r.status = Status::Running;
+            }
+        });
+        if matches!(outcome, ApprovalOutcome::Rejected | ApprovalOutcome::TimedOut) {
+            let mut s = sh.state.lock().unwrap();
+            s.failed = true;
+            s.halt.get_or_insert(Halt::Failed);
+        }
+        gate.outcome.send_replace(Some(outcome));
+        self.approval_end(sh, step_index, outcome)
+    }
+
+    /// How an approval step ends, for its outcome.
+    fn approval_end(&self, sh: &Shared<'_>, step_index: usize, outcome: ApprovalOutcome) -> JobEnd {
+        let r = sh.run.lock().unwrap();
+        let a = r.approvals.iter().rev().find(|a| a.step == step_index);
+        match outcome {
+            ApprovalOutcome::Approved => JobEnd { end: End::Exited, exit_code: Some(0), error: None },
+            ApprovalOutcome::Cancelled => JobEnd { end: End::Cancelled, exit_code: None, error: None },
+            ApprovalOutcome::Rejected => {
+                let why = a.and_then(|a| a.decisions.iter().find(|d| !d.approved)).map(|d| if d.comment.is_empty() { format!("Rejected by {}.", d.user) } else { format!("Rejected by {}: {}", d.user, d.comment) });
+                JobEnd::not_run(why.unwrap_or_else(|| "Rejected.".into()))
+            }
+            ApprovalOutcome::TimedOut => {
+                let got = a.map(|a| (a.approvals(), a.required)).unwrap_or((0, 1));
+                let wait = a.map(|a| a.deadline.saturating_sub(a.asked_at) / 1000).unwrap_or(0);
+                JobEnd::not_run(format!("Not approved within {} ({} of {} approvals).", human_duration(wait), got.0, got.1))
+            }
+        }
+    }
+
     async fn wait_child(&self, child_id: &str, timeout: Duration, cancel_rx: &mut watch::Receiver<bool>) -> JobEnd {
         let deadline = tokio::time::sleep(timeout);
         tokio::pin!(deadline);

@@ -75,6 +75,71 @@ pub struct CallStep {
     pub inputs: BTreeMap<String, String>,
 }
 
+/// A step that waits until people approve the run, or someone rejects it. Asked once per
+/// run: hosts that reach it later wait for the same answer.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalStep {
+    /// What approvers see; `{{ ... }}` references are filled in as plain text.
+    #[serde(default)]
+    pub message: String,
+    /// People with at least this role in the workspace may approve; Operator when
+    /// neither a role nor users are given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<super::Role>,
+    /// These people may approve too (or instead), by user name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<String>,
+    /// How many approvals it takes.
+    #[serde(default = "one")]
+    pub required: u32,
+    /// How long to wait for them; 24 hours by default, at most 30 days.
+    #[serde(default, deserialize_with = "seconds::option::deserialize", skip_serializing_if = "Option::is_none")]
+    pub timeout_seconds: Option<u64>,
+    /// Whoever started the run may approve it too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_starter: bool,
+}
+
+fn one() -> u32 {
+    1
+}
+
+pub const DEFAULT_APPROVAL_TIMEOUT: u64 = 86_400;
+pub const MAX_APPROVAL_TIMEOUT: u64 = 30 * 86_400;
+
+impl ApprovalStep {
+    fn validate(&mut self, inputs: &[String]) -> Result<(), String> {
+        self.message = self.message.trim().to_string();
+        if self.message.chars().count() > 2000 {
+            return Err("the approval message must be at most 2000 characters.".into());
+        }
+        template::check(&self.message, inputs)?;
+        self.users = self.users.iter().map(|u| u.trim().to_lowercase()).filter(|u| !u.is_empty()).collect();
+        self.users.sort();
+        self.users.dedup();
+        if self.users.len() > 20 {
+            return Err("list at most 20 approvers.".into());
+        }
+        if !(1..=10).contains(&self.required) {
+            return Err("an approval needs 1 to 10 approvals.".into());
+        }
+        if self.timeout_seconds.is_some_and(|t| !(60..=MAX_APPROVAL_TIMEOUT).contains(&t)) {
+            return Err("an approval can wait 1 minute to 30 days.".into());
+        }
+        Ok(())
+    }
+
+    /// The role that may approve when no users are listed.
+    pub fn role_or_default(&self) -> Option<super::Role> {
+        self.role.or(if self.users.is_empty() { Some(super::Role::Operator) } else { None })
+    }
+
+    pub fn timeout(&self) -> u64 {
+        self.timeout_seconds.unwrap_or(DEFAULT_APPROVAL_TIMEOUT)
+    }
+}
+
 /// How deep calls may nest: a run, the runbook it calls, and so on.
 pub const MAX_CALL_DEPTH: u32 = 5;
 
@@ -104,6 +169,8 @@ pub struct Step {
     pub copy: Option<CopyStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<CallStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalStep>,
     /// Overrides the runbook's step timeout. Accepts seconds or a duration like "10m".
     #[serde(default, deserialize_with = "seconds::option::deserialize")]
     pub timeout_seconds: Option<u64>,
@@ -758,6 +825,16 @@ impl RunbookInput {
                 return Err(format!("Step {n} name must be at most 100 characters."));
             }
             let has_command = !step.run.trim().is_empty();
+            if let Some(approval) = step.approval.as_mut() {
+                if has_command || step.copy.is_some() || step.call.is_some() {
+                    return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, or wait for approval."));
+                }
+                if step.retries > 0 || step.continue_on_error || step.timeout_seconds.is_some() {
+                    return Err(format!("Step {n} waits for approval, so it can't retry, continue on error or have a step timeout; give the approval a timeout instead."));
+                }
+                approval.validate(&input_names).map_err(|e| format!("Step {n}: {e}"))?;
+                continue;
+            }
             match (has_command, step.copy.as_mut(), step.call.as_mut()) {
                 (true, None, None) => {
                     if step.run.len() > 20_000 {

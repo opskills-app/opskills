@@ -35,6 +35,8 @@ pub struct StepResult {
     pub copy: Option<CopyStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub call: Option<CallStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalStep>,
     /// The run a call step started (its latest attempt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_run_id: Option<String>,
@@ -109,6 +111,93 @@ pub struct Run {
     /// The size of that output, compressed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_bytes: Option<u64>,
+    /// The user who started the run (also through a token, a retry or a call); none
+    /// for schedules and webhooks. Approvers must be someone else.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starter: Option<String>,
+    /// Approvals asked for at approval steps, with every answer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub approvals: Vec<Approval>,
+}
+
+/// An approval a run asked for at an approval step.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Approval {
+    /// The step's index in the runbook.
+    pub step: usize,
+    pub name: String,
+    pub message: String,
+    /// The host that reached the step first.
+    pub host: String,
+    pub asked_at: u64,
+    pub deadline: u64,
+    pub required: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<super::Role>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<String>,
+    #[serde(default)]
+    pub allow_starter: bool,
+    #[serde(default)]
+    pub decisions: Vec<Decision>,
+    /// Set once answered, timed out or cancelled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<ApprovalOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_at: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Decision {
+    pub user: String,
+    pub approved: bool,
+    #[serde(default)]
+    pub comment: String,
+    pub at: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalOutcome {
+    Approved,
+    Rejected,
+    TimedOut,
+    Cancelled,
+}
+
+impl Approval {
+    /// Whether `user` (with `role` in the run's workspace) may answer it, for a run started
+    /// by `starter`.
+    pub fn may_answer(&self, user: &str, role: Option<super::Role>, starter: Option<&str>) -> Result<(), String> {
+        if self.outcome.is_some() {
+            return Err("This approval was already answered.".into());
+        }
+        if self.decisions.iter().any(|d| d.user == user) {
+            return Err("You already answered this approval.".into());
+        }
+        if !self.allow_starter && starter == Some(user) {
+            return Err("You started this run, so someone else must approve it.".into());
+        }
+        if self.users.iter().any(|u| u == user) {
+            return Ok(());
+        }
+        if let (Some(need), Some(have)) = (self.role, role)
+            && have >= need
+        {
+            return Ok(());
+        }
+        let who = match (self.role, self.users.is_empty()) {
+            (Some(r), true) => format!("{}s and up", r.label()),
+            (Some(r), false) => format!("{}s and up, or {}", r.label(), self.users.join(", ")),
+            (None, _) => self.users.join(", "),
+        };
+        Err(format!("Only {who} can answer this approval."))
+    }
+
+    /// How many said yes.
+    pub fn approvals(&self) -> u32 {
+        self.decisions.iter().filter(|d| d.approved).count() as u32
+    }
 }
 
 /// Where an ended run's output is kept.
@@ -204,6 +293,7 @@ impl Run {
                         attempts: 0,
                         copy: s.copy.clone(),
                         call: s.call.clone(),
+                        approval: s.approval.clone(),
                         child_run_id: None,
                     })
                 })
@@ -218,6 +308,8 @@ impl Run {
             output_removed_at: None,
             output_store: None,
             output_bytes: None,
+            starter: None,
+            approvals: vec![],
         }
     }
 
@@ -227,6 +319,7 @@ impl Run {
         run.trigger = "runbook".into();
         run.parent = Some(ParentRef { run_id: parent.id.clone(), runbook_name: parent.runbook_name.clone(), step });
         run.depth = parent.depth + 1;
+        run.starter = parent.starter.clone();
         run
     }
 }

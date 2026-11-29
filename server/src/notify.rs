@@ -399,6 +399,14 @@ impl Notifier {
                 human_duration(slow_after.unwrap_or(0)),
                 run.started_by
             ),
+            NotifyEvent::Waiting => match run.approvals.iter().rev().find(|a| a.outcome.is_none()) {
+                Some(a) => {
+                    let message = if a.message.is_empty() { String::new() } else { format!(" {}", a.message) };
+                    let count = if a.required > 1 { format!(" It needs {} approvals.", a.required) } else { String::new() };
+                    format!("{name} is waiting for approval: run #{n}, step \"{}\", started by {}.{message}{count}", a.name, run.started_by)
+                }
+                None => format!("{name} is waiting for approval: run #{n}, started by {}.", run.started_by),
+            },
         };
         if let Some(u) = &url {
             text.push(' ');
@@ -417,6 +425,7 @@ impl Notifier {
         };
         let status_word = match event {
             NotifyEvent::Slow => "still running",
+            NotifyEvent::Waiting => "waiting for approval",
             e => e.as_str(),
         };
         let subject = format!("[OpSkills] {name} {status_word} (run #{n})");

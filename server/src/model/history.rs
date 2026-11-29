@@ -70,7 +70,7 @@ impl RunFilterQuery {
         let mut statuses = Vec::new();
         for s in list(&self.status) {
             let status: Status = serde_json::from_value(serde_json::Value::String(s.clone()))
-                .map_err(|_| format!("{s:?} isn't a status; use pending, queued, running, succeeded, failed, cancelled or skipped."))?;
+                .map_err(|_| format!("{s:?} isn't a status; use pending, queued, running, waiting, succeeded, failed, cancelled or skipped."))?;
             statuses.push(status);
         }
         let triggers = list(&self.trigger);
@@ -149,7 +149,7 @@ pub const MAX_STAT_DAYS: usize = 366;
 /// `until` (or now) in `tz`.
 pub fn run_stats(runs: &[Run], since: Option<u64>, until: Option<u64>, tz: chrono_tz::Tz) -> RunStats {
     let mut stats = RunStats::default();
-    for s in ["pending", "queued", "running", "succeeded", "failed", "cancelled", "skipped"] {
+    for s in ["pending", "queued", "running", "waiting", "succeeded", "failed", "cancelled", "skipped"] {
         stats.by_status.insert(s.into(), 0);
     }
     let status_name = |s: Status| serde_json::to_value(s).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();

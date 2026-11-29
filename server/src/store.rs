@@ -513,9 +513,12 @@ impl Store {
                 continue;
             }
             let now = now_ms();
+            for a in run.approvals.iter_mut().filter(|a| a.outcome.is_none()) {
+                a.outcome = Some(crate::model::ApprovalOutcome::Cancelled);
+            }
             for step in &mut run.steps {
                 if !step.status.is_finished() {
-                    step.status = if step.status == Status::Running { Status::Failed } else { Status::Skipped };
+                    step.status = if matches!(step.status, Status::Running | Status::Waiting) { Status::Failed } else { Status::Skipped };
                     step.finished_at = step.started_at.map(|_| now);
                 }
             }

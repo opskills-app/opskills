@@ -34,6 +34,8 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/runs/{id}/events", get(run_events))
         .route("/runs/{id}/cancel", post(cancel_run))
         .route("/runs/{id}/retry", post(retry_run))
+        .route("/runs/{id}/approve", post(approve_run))
+        .route("/runs/{id}/reject", post(reject_run))
 }
 
 pub(super) const ACCESS: &[(&str, &str, Access)] = &[
@@ -44,6 +46,9 @@ pub(super) const ACCESS: &[(&str, &str, Access)] = &[
     ("GET", "/runs/{id}/events", Access::Role(Role::Viewer, Scope::Run)),
     ("POST", "/runs/{id}/cancel", Access::Role(Role::Operator, Scope::Run)),
     ("POST", "/runs/{id}/retry", Access::Role(Role::Operator, Scope::Run)),
+    // Who may answer depends on the approval step; a person must, not a token.
+    ("POST", "/runs/{id}/approve", Access::SessionRole(Role::Viewer, Scope::Run)),
+    ("POST", "/runs/{id}/reject", Access::SessionRole(Role::Viewer, Scope::Run)),
 ];
 
 /// Optional body of `POST /runbooks/{id}/runs`.
@@ -76,6 +81,7 @@ pub fn start_runbook(st: &AppState, rb: &Runbook, given: &serde_json::Map<String
     })?;
     let (hosts, skipped) = run_hosts(st, rb)?;
     let mut run = Run::new(rb, &by.label(), hosts, &values.inputs);
+    run.starter = (by.actor != audit::SYSTEM).then(|| by.actor.clone());
     // A run started with an API token counts as an API run.
     let trigger = if trigger == "manual" && by.via.as_deref().is_some_and(|v| v.starts_with("token ")) { "api" } else { trigger };
     run.trigger = trigger.into();
@@ -278,6 +284,7 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
         StartError::Internal(e) => e.into(),
     })?;
     let mut run = Run::new(&rb, &user.label(), kept, &values.inputs);
+    run.starter = Some(user.user.clone());
     run.trigger = "retry".into();
     run.retry_of = Some(earlier.id.clone());
     let run = st.executor.start(run, values)?;
@@ -336,4 +343,50 @@ async fn run_events(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> 
     });
     let all = stream::iter(initial).chain(updates).chain(end);
     Ok(Sse::new(all).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+/// Body of `POST /runs/{id}/approve` and `/reject`.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct AnswerInput {
+    #[serde(default)]
+    comment: String,
+    /// The approval step's index in the runbook, when more than one is waiting.
+    #[serde(default)]
+    step: Option<usize>,
+}
+
+async fn approve_run(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Path(id): Path<String>, body: String) -> ApiResult<Json<serde_json::Value>> {
+    answer_run(&st, &user, &id, &body, true)
+}
+
+async fn reject_run(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Path(id): Path<String>, body: String) -> ApiResult<Json<serde_json::Value>> {
+    answer_run(&st, &user, &id, &body, false)
+}
+
+/// Answer the approval a run is waiting for, as `user`.
+fn answer_run(st: &Arc<AppState>, user: &CurrentUser, id: &str, body: &str, approved: bool) -> ApiResult<Json<serde_json::Value>> {
+    let conflict = |m: String| ApiError::new(StatusCode::CONFLICT, m);
+    let input: AnswerInput = if body.trim().is_empty() { AnswerInput::default() } else { serde_json::from_str(body).map_err(|e| crate::api::bad(format!("Invalid answer: {e}")))? };
+    let comment = input.comment.trim().to_string();
+    if comment.chars().count() > 1000 {
+        return Err(crate::api::bad("A comment is at most 1000 characters.".into()));
+    }
+    let run = st.store.run(id)?.ok_or_else(|| ApiError::not_found("Run"))?;
+    let open: Vec<&crate::model::Approval> = run.approvals.iter().filter(|a| a.outcome.is_none()).collect();
+    let approval = match input.step {
+        Some(step) => open.iter().find(|a| a.step == step).copied().ok_or_else(|| conflict("Nothing is waiting for approval at that step.".into()))?,
+        None => match open.as_slice() {
+            [] => return Err(conflict("This run isn't waiting for approval.".into())),
+            [one] => *one,
+            _ => return Err(crate::api::bad(format!("More than one approval is waiting; say which with \"step\" ({}).", open.iter().map(|a| a.step.to_string()).collect::<Vec<_>>().join(", ")))),
+        },
+    };
+    let role = st.store.user(&user.user)?.and_then(|u| u.user.role_in(&run.workspace));
+    approval.may_answer(&user.user, role, run.starter.as_deref()).map_err(|e| ApiError::new(StatusCode::FORBIDDEN, e))?;
+    let decision = crate::model::Decision { user: user.user.clone(), approved, comment: comment.clone(), at: crate::model::now_ms() };
+    st.executor.answer(&run.id, approval.step, decision).map_err(conflict)?;
+    let detail = if comment.is_empty() { format!("step {:?}", approval.name) } else { format!("step {:?}: {comment}", approval.name) };
+    audit::record(st, &By::user(user), Some(&run.workspace), if approved { "run.approve" } else { "run.reject" }, Some(AuditTarget::new("run", &run.id, &run.runbook_name)), Some(detail));
+    Ok(Json(json!({ "ok": true })))
 }
