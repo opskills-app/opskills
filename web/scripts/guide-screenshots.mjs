@@ -138,6 +138,7 @@ async function save(encoder, png, guide, name) {
 
 /** Screenshot the viewport, or an element with some room around it. */
 async function shoot(encoder, page, guide, name, target) {
+  await page.mouse.move(0, 0); // no hover effects
   await page.waitForTimeout(350);
   let png;
   if (target) {
@@ -147,9 +148,13 @@ async function shoot(encoder, page, guide, name, target) {
     let vp = page.viewportSize();
     const original = vp;
     if (box.height + pad * 2 > vp.height) {
-      // Too tall for the window: make the window taller for this one.
-      await page.setViewportSize({ width: vp.width, height: Math.ceil(box.height + pad * 2 + 40) });
-      await target.scrollIntoViewIfNeeded();
+      // Too tall for the window: make the window taller for this one, with room for
+      // the web app's sticky header above it.
+      const header = 140;
+      await page.setViewportSize({ width: vp.width, height: Math.ceil(box.height + pad * 2 + header + 40) });
+      await target.evaluate((el, top) => {
+        if (getComputedStyle(el).position !== "fixed") window.scrollBy(0, el.getBoundingClientRect().top - top);
+      }, header);
       await page.waitForTimeout(300);
       box = await target.boundingBox();
       vp = page.viewportSize();
@@ -677,6 +682,230 @@ guides["api-tokens"] = async ({ browser, encoder, port }) => {
     await page.waitForTimeout(1000);
     await shoot(encoder, page, "api-tokens", "tokens", cardWith(page, "API tokens"));
   } finally {
+    s.stop();
+  }
+};
+
+/** A signed-in browser context for a user other than admin, who chooses a password first. */
+async function signInAs(browser, base, name, generated, password = "guide-user-password-1") {
+  const ctx = await desktop(browser);
+  await ctx.request.post(`${base}/api/v1/auth/login`, { data: { username: name, password: generated }, headers: H });
+  await ctx.request.post(`${base}/api/v1/auth/password`, { data: { current_password: generated, new_password: password }, headers: H });
+  const r = await ctx.request.post(`${base}/api/v1/auth/login`, { data: { username: name, password }, headers: H });
+  if (!r.ok()) throw new Error(`${name} can't sign in: ${r.status()}`);
+  return ctx;
+}
+
+/** The runbook most team guides show. */
+const RESTART = {
+  name: "Restart the web service",
+  description: "Restarts the web service and checks that it answers.",
+  tags: ["web"],
+  steps: [
+    { name: "Restart", run: "echo Restarting the web service; sleep 1; echo Restarted." },
+    { name: "Check it answers", run: "echo The web service answers on port 80" },
+  ],
+};
+
+guides.users = async ({ browser, encoder, port }) => {
+  const s = await startServer("guide-users", port);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    const rb = await api(ctx, s.base, "POST", "/runbooks", RESTART);
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const users = cardWith(page, "Users");
+    await users.locator('button:has-text("Add user")').click();
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.locator("#user-name").fill("maria");
+    await dialog.locator("#user-email").fill("maria@acme.example");
+    await dialog.locator('label:has(input[name="role"]):has-text("Operator")').click();
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "users", "add-user", dialog);
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.locator("text=Done").waitFor();
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "users", "user-added", dialog);
+    await dialog.locator('button:has-text("Done")').click();
+    await api(ctx, s.base, "POST", "/users", { name: "sam", email: "sam@acme.example", admin: false, workspaces: { default: "editor" } });
+    await api(ctx, s.base, "POST", "/users", { name: "lee", email: "lee@acme.example", admin: false, workspaces: { default: "viewer" } });
+    await page.reload();
+    await shoot(encoder, page, "users", "users", cardWith(page, "Users"));
+    await shoot(encoder, page, "users", "roles", cardWith(page, "Roles"));
+    // Maria's first sign-in, as an Operator.
+    const reset = await api(ctx, s.base, "POST", "/users/maria/reset-password", {});
+    const mctx = await signInAs(browser, s.base, "maria", reset.password);
+    const mpage = await mctx.newPage();
+    await mpage.goto(`${s.base}/#/runbooks/${rb.id}`);
+    await mpage.waitForSelector('button:has-text("Run")');
+    await mpage.waitForTimeout(800);
+    await shoot(encoder, mpage, "users", "operator-view");
+  } finally {
+    s.stop();
+  }
+};
+
+guides.workspaces = async ({ browser, encoder, port }) => {
+  const s = await startNetworkedServer("guide-ws", port, "https://opskills.acme.example");
+  let stopFleet = () => {};
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    stopFleet = await fleet(ctx, s, "guide-ws", [["web-1", "web"], ["db-1", "db"]]);
+    await api(ctx, s.base, "POST", "/runbooks", RESTART);
+    await api(ctx, s.base, "POST", "/users", { name: "maria", email: "maria@acme.example", admin: false, workspaces: {} });
+    await api(ctx, s.base, "POST", "/users", { name: "sam", email: "sam@acme.example", admin: false, workspaces: {} });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const card = cardWith(page, "Workspaces");
+    await card.locator("#ws-name").fill("Payments");
+    await card.locator("#ws-slug").fill("payments");
+    await page.waitForTimeout(300);
+    await shoot(encoder, page, "workspaces", "new-workspace", card);
+    await card.locator('button:has-text("Add workspace")').click();
+    await page.waitForTimeout(1200);
+    // Switch with the workspace list at the top of the sidebar.
+    const switcher = page.locator('select[aria-label="Workspace"]:visible');
+    await switcher.selectOption("payments");
+    await page.goto(`${s.base}/#/`);
+    await page.waitForTimeout(1200);
+    await shoot(encoder, page, "workspaces", "payments");
+    await page.goto(`${s.base}/#/settings`);
+    const members = cardWith(page, "Members");
+    await members.waitFor();
+    for (const [who, role] of [["maria", "admin"], ["sam", "operator"]]) {
+      await members.locator('select[aria-label="User to add"]').selectOption(who);
+      await members.locator('select[aria-label="Role for the new member"]').selectOption(role);
+      await members.locator('button:has-text("Add")').click();
+      await page.waitForTimeout(800);
+    }
+    await shoot(encoder, page, "workspaces", "members", members);
+    // Share db-1 from Default with Payments.
+    await switcher.selectOption("default");
+    await page.goto(`${s.base}/#/hosts`);
+    await page.waitForSelector("text=db-1");
+    await page.locator('button[aria-label="Share db-1"]').click();
+    const dialog = page.locator('[role="dialog"]');
+    await dialog.locator('select[aria-label="Workspace to share with"]').selectOption("payments");
+    await page.waitForTimeout(500);
+    await shoot(encoder, page, "workspaces", "share-host", dialog);
+    await dialog.locator('button[type="submit"]').click();
+    await page.waitForTimeout(1000);
+    await switcher.selectOption("payments");
+    await page.goto(`${s.base}/#/hosts`);
+    await page.waitForSelector("text=db-1");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "workspaces", "payments-hosts");
+  } finally {
+    stopFleet();
+    s.stop();
+  }
+};
+
+guides["audit-log"] = async ({ browser, encoder, port }) => {
+  const s = await startServer("guide-audit", port);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    const created = await api(ctx, s.base, "POST", "/users", { name: "maria", email: "maria@acme.example", admin: false, workspaces: { default: "editor" } });
+    await api(ctx, s.base, "POST", "/secrets", { name: "DEPLOY_TOKEN", value: "acme-deploy-token-123", description: "Token for the Acme deploy API" });
+    const mctx = await signInAs(browser, s.base, "maria", created.password);
+    const rb = await api(mctx, s.base, "POST", "/runbooks", RESTART);
+    await api(mctx, s.base, "PUT", `/runbooks/${rb.id}`, { ...RESTART, description: "Restarts the web service and checks that it answers on port 80." });
+    const run = await api(mctx, s.base, "POST", `/runbooks/${rb.id}/runs`, {});
+    await waitRun(ctx, s.base, run.id);
+    await api(ctx, s.base, "PUT", "/workspaces/default/members/maria", { role: "operator" });
+    await ctx.request.post(`${s.base}/api/v1/auth/login`, { data: { username: "sam", password: "wrong-password-1234" }, headers: H });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/audit`);
+    await page.waitForSelector("text=maria");
+    await page.waitForTimeout(1000);
+    await shoot(encoder, page, "audit-log", "audit");
+    await page.locator("input").first().fill("maria");
+    await page.waitForTimeout(1200);
+    await shoot(encoder, page, "audit-log", "search");
+  } finally {
+    s.stop();
+  }
+};
+
+guides["sign-in"] = async ({ browser, encoder, port }) => {
+  // Dex, a small OpenID Connect provider, runs inside the server's container, so both the
+  // server and the browser reach it at http://127.0.0.1:5556 (the server allows an
+  // http issuer only on its own loopback address).
+  const name = "guide-sso";
+  const s = await startServer(name, port, ["-p", "127.0.0.1:5556:5556", "-e", `OPSKILLS_SERVER__PUBLIC_URL=http://127.0.0.1:${port}`]);
+  const dexConfig = `issuer: http://127.0.0.1:5556/dex
+storage:
+  type: memory
+web:
+  http: 0.0.0.0:5556
+oauth2:
+  skipApprovalScreen: true
+enablePasswordDB: true
+staticPasswords:
+  - email: maria@acme.example
+    hash: "$2a$10$2b2cU8CPhOTaGrs1HRQuAueS7JTT5ZHsHSzYiFPm1leZck7Mc8T4W"
+    username: maria
+    userID: 08a8684b-db88-4b73-90a9-3cd1661f5466
+staticClients:
+  - id: opskills
+    name: OpSkills
+    secret: acme-id-client-secret
+    redirectURIs: ["http://127.0.0.1:${port}/api/v1/auth/oidc/callback"]
+`;
+  try {
+    docker("rm", "-f", "guide-dex");
+  } catch {}
+  docker("run", "-d", "--name", "guide-dex", "--network", `container:${name}`, "-e", `DEX_CONFIG=${dexConfig}`, "--entrypoint", "sh", "ghcr.io/dexidp/dex:v2.41.1", "-c", `printf '%s' "$DEX_CONFIG" > /tmp/dex.yaml && exec dex serve /tmp/dex.yaml`);
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    await api(ctx, s.base, "POST", "/shared-secrets", { name: "oidc/CLIENT_SECRET", value: "acme-id-client-secret", description: "Client secret of the OpSkills app in Acme ID" });
+    await api(ctx, s.base, "POST", "/runbooks", RESTART);
+    await api(ctx, s.base, "POST", "/users", { name: "maria", email: "maria@acme.example", admin: false, workspaces: { default: "operator" } });
+    // What a real setup looks like, for the screenshot.
+    const oidc = { enabled: true, label: "Acme ID", issuer: "https://id.acme.example", client_id: "0oa4acme7opskills", client_secret: "shared/oidc/CLIENT_SECRET", link_by_email: true, create_accounts: true, allowed_domains: ["acme.example"], trust_unverified_email: false };
+    await api(ctx, s.base, "PUT", "/settings/sign-in", { oidc, passwords_for_server_admins_only: false });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const card = cardWith(page, "Sign-in");
+    await card.waitFor();
+    await page.waitForTimeout(800);
+    await asPublic(page, s.base, "https://opskills.acme.example");
+    await shoot(encoder, page, "sign-in", "settings", card);
+    // Now the real provider.
+    const dex = { ...oidc, issuer: "http://127.0.0.1:5556/dex", client_id: "opskills" };
+    await api(ctx, s.base, "PUT", "/settings/sign-in", { oidc: dex, passwords_for_server_admins_only: false });
+    for (let i = 0; i < 40; i++) {
+      try {
+        if ((await fetch("http://127.0.0.1:5556/dex/.well-known/openid-configuration")).ok) break;
+      } catch {}
+      await sleep(250);
+    }
+    console.log("  test:", JSON.stringify(await api(ctx, s.base, "POST", "/settings/sign-in/test", { issuer: dex.issuer })).slice(0, 200));
+    const visitor = await desktop(browser);
+    const v = await visitor.newPage();
+    await v.goto(`${s.base}/`);
+    await v.waitForSelector('text=Sign in with Acme ID');
+    await v.waitForTimeout(600);
+    await shoot(encoder, v, "sign-in", "sign-in-page");
+    await v.click('text=Sign in with Acme ID');
+    await v.waitForSelector('input[name="login"]', { timeout: 20000 });
+    await v.fill('input[name="login"]', "maria@acme.example");
+    await v.fill('input[name="password"]', "password");
+    await v.click('button[type="submit"]');
+    await v.waitForURL(`${s.base}/**`, { timeout: 20000 });
+    await v.waitForSelector("text=maria");
+    await v.waitForTimeout(1200);
+    await shoot(encoder, v, "sign-in", "signed-in");
+    await page.reload();
+    await shoot(encoder, page, "sign-in", "linked", cardWith(page, "Users"));
+  } finally {
+    try {
+      docker("rm", "-f", "guide-dex");
+    } catch {}
     s.stop();
   }
 };
