@@ -238,6 +238,7 @@ impl Executor {
         };
         let limit = run.output_limit;
         let mut sink = Sink::new(&run.id, &live, &self.store, &values.hidden(), limit.lines, limit.action == LimitAction::Fail);
+        sink.patterns = run.mask.iter().filter_map(|p| regex::Regex::new(p).ok()).collect();
         let first_host = run.hosts.first().map(|h| h.name.clone()).unwrap_or_else(|| LOCAL_HOST_NAME.into());
         if (!nested && permit.is_none()) || (nested && *cancel_rx.borrow()) {
             run.status = Status::Cancelled;
@@ -337,10 +338,12 @@ impl Executor {
             sh.update(self, |r| range.clone().for_each(|i| r.steps[i].status = Status::Skipped));
             return;
         }
-        let (run_id, run_timeout, finish_anyway, limit_lines, env, template_values) = {
+        let (run_id, run_timeout, finish_anyway, limit_lines, env, template_values, exact_order) = {
             let r = sh.run.lock().unwrap();
-            (r.id.clone(), r.timeout_seconds, r.on_step_failure == FailurePolicy::FinishThenFail, r.output_limit.lines, sh.values.env(&r, host), sh.values.template_values(&r, host))
+            (r.id.clone(), r.timeout_seconds, r.on_step_failure == FailurePolicy::FinishThenFail, r.output_limit.lines, sh.values.env(&r, host), sh.values.template_values(&r, host), r.exact_order)
         };
+        // One pipe for both streams keeps lines in their exact order.
+        let order = |command: String| if exact_order { format!("exec 2>&1\n{command}") } else { command };
         let name = host.name.as_str();
         let local = host.id == LOCAL_HOST_ID;
         let workdir = self.work_root.join(&run_id);
@@ -391,9 +394,9 @@ impl Executor {
                 Some(copy) => copy_script(copy, &template_values, sh.values).map(|(script, extra)| {
                     let mut e = env.clone();
                     e.push(extra);
-                    (script, e)
+                    (order(script), e)
                 }),
-                None => Ok((template::expand(&step.run, &template_values), env.clone())),
+                None => Ok((order(template::expand(&step.run, &template_values)), env.clone())),
             };
             let timeout = Duration::from_secs(if step.timeout_seconds > 0 { step.timeout_seconds } else { run_timeout }.max(1));
             let tries = step.retries + 1;
@@ -858,6 +861,8 @@ struct Sink<'a> {
     truncated: bool,
     /// Secret values to hide in output, longest first.
     masks: Vec<String>,
+    /// The runbook's masking patterns.
+    patterns: Vec<regex::Regex>,
     /// Lines the run may keep, system lines included.
     limit: u64,
     /// Reaching the limit stops the run instead of dropping output.
@@ -894,6 +899,7 @@ impl<'a> Sink<'a> {
             last_flush: Instant::now(),
             truncated: false,
             masks: mask_list(hidden),
+            patterns: Vec::new(),
             limit,
             fail_on_limit,
             limit_hit: false,
@@ -914,6 +920,11 @@ impl<'a> Sink<'a> {
         for m in &self.masks {
             if out.contains(m.as_str()) {
                 out = out.replace(m.as_str(), MASK);
+            }
+        }
+        for re in &self.patterns {
+            if re.is_match(&out) {
+                out = re.replace_all(&out, MASK).into_owned();
             }
         }
         out

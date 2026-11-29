@@ -30,6 +30,7 @@ mod sign_in;
 mod inventory;
 mod ssh;
 mod plugins;
+mod output;
 
 struct TestServer {
     app: Router,

@@ -73,6 +73,12 @@ pub struct Run {
     pub on_step_failure: FailurePolicy,
     #[serde(default)]
     pub output_limit: OutputLimit,
+    /// The runbook's "keep exact order" setting when the run started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub exact_order: bool,
+    /// The runbook's masking patterns when the run started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mask: Vec<String>,
     #[serde(default)]
     pub rollout: Rollout,
     /// Hosts in the order they run.
@@ -145,6 +151,8 @@ impl Run {
             inputs: inputs.iter().map(|i| (i.name.clone(), if i.secret { MASK.to_string() } else { i.value.clone() })).collect(),
             on_step_failure: runbook.on_step_failure,
             output_limit: runbook.output_limit,
+            exact_order: runbook.exact_order,
+            mask: runbook.mask.clone(),
             rollout: runbook.rollout,
             id: uuid::Uuid::now_v7().to_string(),
             workspace: runbook.workspace.clone(),

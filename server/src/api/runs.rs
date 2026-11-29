@@ -16,7 +16,7 @@ use serde_json::json;
 use tokio_stream::wrappers::BroadcastStream;
 
 use crate::executor::{Event, StartError};
-use crate::model::{
+use crate::model::{LogLine, 
     LOCAL_HOST_ID, LOCAL_HOST_NAME, Run, RunHost, Runbook,
 };
 use crate::model::Role;
@@ -31,6 +31,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/runs", get(list_runs))
         .route("/runs/{id}", get(get_run))
         .route("/runs/{id}/logs", get(run_logs))
+        .route("/runs/{id}/logs.txt", get(run_logs_text))
         .route("/runs/{id}/events", get(run_events))
         .route("/runs/{id}/cancel", post(cancel_run))
         .route("/runs/{id}/retry", post(retry_run))
@@ -41,6 +42,7 @@ pub(super) const ACCESS: &[(&str, &str, Access)] = &[
     ("GET", "/runs", Access::Role(Role::Viewer, Scope::Query)),
     ("GET", "/runs/{id}", Access::Role(Role::Viewer, Scope::Run)),
     ("GET", "/runs/{id}/logs", Access::Role(Role::Viewer, Scope::Run)),
+    ("GET", "/runs/{id}/logs.txt", Access::Role(Role::Viewer, Scope::Run)),
     ("GET", "/runs/{id}/events", Access::Role(Role::Viewer, Scope::Run)),
     ("POST", "/runs/{id}/cancel", Access::Role(Role::Operator, Scope::Run)),
     ("POST", "/runs/{id}/retry", Access::Role(Role::Operator, Scope::Run)),
@@ -132,16 +134,98 @@ async fn get_run(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> Api
     st.store.run(&id)?.map(Json).ok_or_else(|| ApiError::not_found("Run"))
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Default)]
 struct LogsQuery {
+    /// Lines after this sequence number (going forward).
     after: Option<u64>,
+    /// Lines before this sequence number (going back from it).
+    before: Option<u64>,
+    /// The last N matching lines.
+    tail: Option<usize>,
     limit: Option<usize>,
+    /// Only this step (its index in the run's steps).
+    step: Option<usize>,
+    /// Only this host, by name.
+    host: Option<String>,
+    /// Only these streams: stdout, stderr, system (comma separated).
+    stream: Option<String>,
+    /// Only lines containing this text (ignoring case).
+    q: Option<String>,
 }
 
+impl LogsQuery {
+    /// Whether `l` passes the filters.
+    fn filter(&self) -> ApiResult<impl Fn(&LogLine) -> bool + '_> {
+        let streams: Option<Vec<&str>> = self.stream.as_deref().map(|s| s.split(',').map(str::trim).filter(|s| !s.is_empty()).collect());
+        if let Some(list) = &streams
+            && let Some(bad) = list.iter().find(|s| !["stdout", "stderr", "system"].contains(s))
+        {
+            return Err(crate::api::bad(format!("{bad:?} isn't a stream; use stdout, stderr or system.")));
+        }
+        let q = self.q.as_deref().map(str::to_lowercase).filter(|q| !q.is_empty());
+        Ok(move |l: &LogLine| {
+            self.step.is_none_or(|s| l.step == s)
+                && self.host.as_deref().is_none_or(|h| l.host == h)
+                && streams.as_ref().is_none_or(|list| list.contains(&l.stream.as_str()))
+                && q.as_ref().is_none_or(|q| l.line.to_lowercase().contains(q.as_str()))
+        })
+    }
+}
+
+/// A run's output: the lines matching the filters, forward after `after`, or the last
+/// `tail` (or `limit`) before `before`. `more` says whether more lines match that way.
 async fn run_logs(State(st): State<Arc<AppState>>, Path(id): Path<String>, Query(q): Query<LogsQuery>) -> ApiResult<Json<serde_json::Value>> {
-    st.store.run(&id)?.ok_or_else(|| ApiError::not_found("Run"))?;
-    let lines = st.store.logs(&id, q.after.unwrap_or(0), q.limit.unwrap_or(5000).clamp(1, 20_000))?;
-    Ok(Json(json!({ "lines": lines })))
+    let run = st.store.run(&id)?.ok_or_else(|| ApiError::not_found("Run"))?;
+    let backward = q.tail.is_some() || q.before.is_some();
+    let limit = q.tail.or(q.limit).unwrap_or(5000).clamp(1, 20_000);
+    let keep = q.filter()?;
+    let (lines, more) = st.store.logs_matching(&id, q.after.unwrap_or(0), q.before, backward, limit, keep)?;
+    Ok(Json(json!({ "lines": lines, "more": more, "total": run.log_lines })))
+}
+
+/// A run's output as plain text, for saving: `time host step stream line`, tab separated,
+/// or only the lines with `raw=true`. Takes the same filters as the JSON output.
+async fn run_logs_text(State(st): State<Arc<AppState>>, Path(id): Path<String>, Query(q): Query<LogsQuery>, Query(f): Query<TextFormat>) -> ApiResult<Response> {
+    let run = st.store.run(&id)?.ok_or_else(|| ApiError::not_found("Run"))?;
+    let keep = q.filter()?;
+    let (lines, _) = st.store.logs_matching(&id, 0, None, false, 200_000, keep)?;
+    let mut text = String::with_capacity(lines.len() * 64);
+    for l in &lines {
+        if f.raw {
+            text.push_str(&l.line);
+        } else {
+            let step = run.steps.get(l.step).map(|s| s.name.as_str()).unwrap_or("");
+            text.push_str(&format!("{}\t{}\t{}\t{}\t{}", iso_time(l.ts), l.host, step, l.stream, l.line));
+        }
+        text.push('\n');
+    }
+    let file = format!("run-{}-{}.log", crate::executor::run_number(&run.id), slug(&run.runbook_name));
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8".to_string()),
+            (axum::http::header::CONTENT_DISPOSITION, format!("attachment; filename=\"{file}\"")),
+        ],
+        text,
+    )
+        .into_response())
+}
+
+#[derive(Deserialize, Default)]
+struct TextFormat {
+    #[serde(default)]
+    raw: bool,
+}
+
+/// `2026-11-28T18:56:04.123Z` for milliseconds since 1970.
+fn iso_time(ms: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms as i64).map(|d| d.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()).unwrap_or_default()
+}
+
+/// A file-name-safe form of a runbook name.
+fn slug(name: &str) -> String {
+    let s: String = name.to_lowercase().chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
+    let s = s.split('-').filter(|p| !p.is_empty()).collect::<Vec<_>>().join("-");
+    if s.is_empty() { "run".into() } else { s.chars().take(40).collect() }
 }
 
 /// Start a new run of the same runbook on the hosts of run `id` that didn't finish
