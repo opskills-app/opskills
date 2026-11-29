@@ -214,6 +214,11 @@ impl Hub {
         now_ms().saturating_sub(seen) < ONLINE_WINDOW_MS
     }
 
+    /// Agent polls waiting for work now.
+    pub fn polls(&self) -> usize {
+        self.polling.lock().unwrap().values().sum()
+    }
+
     pub fn last_seen(&self, host_id: &str) -> Option<u64> {
         self.seen.lock().unwrap().get(host_id).copied()
     }

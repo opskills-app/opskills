@@ -149,11 +149,12 @@ pub struct Executor {
     live: Mutex<HashMap<String, Arc<Live>>>,
     notifier: Arc<Notifier>,
     ssh: crate::config::Ssh,
+    metrics: Arc<crate::metrics::Metrics>,
 }
 
 impl Executor {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(store: Arc<Store>, hub: Arc<Hub>, vault: Arc<Vault>, notifier: Arc<Notifier>, work_root: PathBuf, max_concurrent: usize, ssh: crate::config::Ssh) -> Arc<Self> {
+    pub fn new(store: Arc<Store>, hub: Arc<Hub>, vault: Arc<Vault>, notifier: Arc<Notifier>, work_root: PathBuf, max_concurrent: usize, ssh: crate::config::Ssh, metrics: Arc<crate::metrics::Metrics>) -> Arc<Self> {
         Arc::new(Executor {
             store,
             hub,
@@ -163,6 +164,7 @@ impl Executor {
             limit: Arc::new(Semaphore::new(max_concurrent.max(1))),
             live: Mutex::new(HashMap::new()),
             notifier,
+            metrics,
         })
     }
 
@@ -200,6 +202,11 @@ impl Executor {
         }
     }
 
+    /// Ids of the runs queued or in progress.
+    pub fn active_runs(&self) -> Vec<String> {
+        self.live.lock().unwrap().keys().cloned().collect()
+    }
+
     /// Persist the queued run and start it in the background.
     pub fn start(self: &Arc<Self>, run: Run, values: RunValues) -> anyhow::Result<Run> {
         self.store.put_run(&run)?;
@@ -213,6 +220,9 @@ impl Executor {
             let id = run.id.clone();
             me.clone().execute(run, values, live, cancel_rx).await;
             me.live.lock().unwrap().remove(&id);
+            if let Ok(Some(done)) = me.store.run(&id) {
+                me.metrics.run_finished(&done);
+            }
         });
         Ok(snapshot)
     }
@@ -444,6 +454,7 @@ impl Executor {
                             .await;
                             if contact == crate::ssh::Contact::KeyChanged {
                                 key_changed = true;
+                                self.metrics.ssh_key_changed();
                             }
                             self.ssh_contact(sh, host, &contact, keys);
                             if key_changed {

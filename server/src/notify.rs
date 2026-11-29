@@ -49,6 +49,7 @@ pub struct Notifier {
     public_url: Option<String>,
     store: Arc<Store>,
     vault: Arc<Vault>,
+    metrics: Arc<crate::metrics::Metrics>,
 }
 
 /// Where the SMTP settings come from.
@@ -81,9 +82,9 @@ impl Drop for SlowTimers {
 }
 
 impl Notifier {
-    pub fn new(cfg: &Config, store: Arc<Store>, vault: Arc<Vault>) -> Arc<Self> {
+    pub fn new(cfg: &Config, store: Arc<Store>, vault: Arc<Vault>, metrics: Arc<crate::metrics::Metrics>) -> Arc<Self> {
         let public_url = cfg.server.public_url.as_deref().map(|u| u.trim_end_matches('/').to_string());
-        Arc::new(Notifier { email: cfg.email.clone(), public_url, store, vault })
+        Arc::new(Notifier { email: cfg.email.clone(), public_url, store, vault, metrics })
     }
 
     pub fn email_source(&self) -> EmailSource {
@@ -230,6 +231,7 @@ impl Notifier {
             Ok(()) => tracing::info!(run_id, event = event.as_str(), %target, "notification sent"),
             Err(e) => tracing::warn!(run_id, event = event.as_str(), %target, error = %e, "notification failed"),
         }
+        self.metrics.notification(if n.webhook.is_some() { "webhook" } else { "email" }, result.is_ok());
         let notice = Notice { at: now_ms(), event, target, ok: result.is_ok(), error: result.err() };
         if let Err(e) = self.store.add_notice(run_id, &notice) {
             tracing::error!(run_id, error = %e, "saving notification result failed");

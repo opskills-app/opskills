@@ -185,6 +185,7 @@ async fn inbound_hook(State(st): State<Arc<AppState>>, Path(token): Path<String>
         return Err(unknown());
     }
     let result = deliver(&st, &stored, &headers, &body);
+    st.metrics.webhook_called(result.is_ok());
     let delivery = match &result {
         Ok(run) => crate::model::Delivery { at: now_ms(), status: 202, run_id: Some(run.id.clone()), error: None },
         Err(e) => crate::model::Delivery { at: now_ms(), status: e.status().as_u16(), run_id: None, error: Some(e.detail()) },

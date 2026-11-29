@@ -1,10 +1,10 @@
 # Install and run OpSkills
 
-This guide walks through running OpSkills **v0.21.0** with Docker or with the
+This guide walks through running OpSkills **v0.22.0** with Docker or with the
 Debian package, running your first runbook, and everyday tasks: logs,
 configuration, upgrades, backups and removal.
 
-> **About the v0.21.0 preview.** You sign in, keep secrets in an encrypted vault ([Vault](vault.md)),
+> **About the v0.22.0 preview.** You sign in, keep secrets in an encrypted vault ([Vault](vault.md)),
 > write runbooks (with inputs, retries, file copies and calls to other runbooks)
 > and run them, with output streaming live. Each step is a shell
 > command that runs on the OpSkills server itself, or on Linux hosts you enroll
@@ -42,7 +42,7 @@ fails, start Docker Desktop (or `sudo systemctl start docker` on Linux).
 ### Step 2. Download the image
 
 ```bash
-docker pull opskills/opskills:0.21.0
+docker pull opskills/opskills:0.22.0
 ```
 
 ### Step 3. Start OpSkills
@@ -52,7 +52,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.21.0
+  opskills/opskills:0.22.0
 ```
 
 What each part does:
@@ -171,8 +171,8 @@ This prints `amd64` (Intel/AMD) or `arm64` (ARM). The commands below use
 ### Step 2. Download the package and its checksums
 
 ```bash
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.21.0/opskills_0.21.0_amd64.deb
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.21.0/SHA256SUMS
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.22.0/opskills_0.22.0_amd64.deb
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.22.0/SHA256SUMS
 ```
 
 ### Step 3. Verify the download
@@ -181,13 +181,13 @@ curl -LO https://github.com/opskills-app/opskills/releases/download/v0.21.0/SHA2
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-You should see `opskills_0.21.0_amd64.deb: OK`. If it says `FAILED`, delete the
+You should see `opskills_0.22.0_amd64.deb: OK`. If it says `FAILED`, delete the
 file and download it again.
 
 ### Step 4. Install
 
 ```bash
-sudo apt install ./opskills_0.21.0_amd64.deb
+sudo apt install ./opskills_0.22.0_amd64.deb
 ```
 
 The `./` matters: it tells apt to install this file rather than search online.
@@ -339,6 +339,8 @@ Any setting can be overridden with an environment variable named
 | `plugins.catalog_url` | `OPSKILLS_PLUGINS__CATALOG_URL` | the official [plugin](plugins.md) catalog |
 | `plugins.catalog_key` | `OPSKILLS_PLUGINS__CATALOG_KEY` | the official catalog's public key |
 | `plugins.dir` | `OPSKILLS_PLUGINS__DIR` | not set (a folder of hand-managed plugins) |
+| `metrics.enabled`, `metrics.token` | `OPSKILLS_METRICS__ENABLED`, `OPSKILLS_METRICS__TOKEN` | off; when on, a scrape token is required (see [Metrics](metrics.md)) |
+| `metrics.listen` | `OPSKILLS_METRICS__LISTEN` | not set (`/metrics` on `server.listen`); an address of its own, like `127.0.0.1:9101` |
 
 The data directory holds these files, each readable only by the server:
 `server-id`, `master.key` (the vault's encryption key), `admin.hash` (the admin

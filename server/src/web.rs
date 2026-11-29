@@ -36,6 +36,7 @@ pub struct AppState {
     pub hub: Arc<Hub>,
     pub vault: Arc<Vault>,
     pub notifier: Arc<crate::notify::Notifier>,
+    pub metrics: Arc<crate::metrics::Metrics>,
     /// OIDC sign-ins in progress and the provider's settings.
     pub oidc: crate::oidc::OidcState,
 }
@@ -63,8 +64,9 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
     std::fs::create_dir_all(&work_root).context("creating the work directory")?;
     let vault = Arc::new(Vault::from_key_hex(&fs.master_key).context("loading the vault key")?);
     let hub = Hub::new();
-    let notifier = crate::notify::Notifier::new(&cfg, store.clone(), vault.clone());
-    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone());
+    let metrics = Arc::new(crate::metrics::Metrics::new(cfg.metrics.runbook_labels));
+    let notifier = crate::notify::Notifier::new(&cfg, store.clone(), vault.clone(), metrics.clone());
+    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone());
     Ok(Arc::new(AppState {
         cfg,
         server_id: fs.server_id.clone(),
@@ -75,6 +77,7 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
         hub,
         vault,
         notifier,
+        metrics,
         oidc: Default::default(),
     }))
 }
@@ -86,6 +89,17 @@ pub async fn serve(cfg: Config, fs: firststart::State) -> Result<()> {
     crate::inventory::spawn(state.clone());
     crate::audit::spawn_purge(state.clone());
     crate::history::spawn_purge(state.clone());
+    let metrics_listen = state.cfg.metrics.enabled.then(|| state.cfg.metrics.listen.clone()).flatten();
+    if let Some(addr) = metrics_listen {
+        let app = Router::new().route("/metrics", get(metrics)).with_state(state.clone()).layer(TraceLayer::new_for_http());
+        let listener = tokio::net::TcpListener::bind(&addr).await.with_context(|| format!("listening on {addr} for metrics"))?;
+        tracing::info!(listen = %addr, "metrics are served on their own address");
+        tokio::spawn(async move {
+            if let Err(e) = axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await {
+                tracing::error!(error = %e, "the metrics listener stopped");
+            }
+        });
+    }
     let app = router(state);
     let listener = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listening on {listen}"))?;
     tracing::info!(listen = %listen, version = crate::VERSION, "opskills is ready");
@@ -95,7 +109,11 @@ pub async fn serve(cfg: Config, fs: firststart::State) -> Result<()> {
 }
 
 pub fn router(state: Arc<AppState>) -> Router {
-    Router::new()
+    // /metrics on the main address only when on and not given an address of its own.
+    let metrics_here = state.cfg.metrics.enabled && state.cfg.metrics.listen.is_none();
+    // Otherwise a plain 404, not the web app's page, so a scraper sees nothing is there.
+    let base = if metrics_here { Router::new().route("/metrics", get(metrics)) } else { Router::new().route("/metrics", get(|| async { (StatusCode::NOT_FOUND, "Not found.\n") })) };
+    base
         .route("/healthz", get(|| async { "ok" }))
         .route("/readyz", get(readyz))
         .route("/downloads/{file}", get(download))
@@ -129,6 +147,20 @@ async fn readyz(State(st): State<Arc<AppState>>) -> Response {
     match tokio::fs::metadata(&st.cfg.data.dir).await {
         Ok(m) if m.is_dir() => (StatusCode::OK, "ready").into_response(),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "data directory unavailable").into_response(),
+    }
+}
+
+/// Prometheus metrics, for a scraper that sends the token.
+async fn metrics(State(st): State<Arc<AppState>>, headers: axum::http::HeaderMap) -> Response {
+    let sent = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("Bearer ")).unwrap_or("");
+    let token = st.cfg.metrics.token.as_deref().unwrap_or("");
+    if token.is_empty() || !crate::auth::constant_time_eq(sent.trim().as_bytes(), token.as_bytes()) {
+        return (StatusCode::UNAUTHORIZED, [(header::WWW_AUTHENTICATE, "Bearer")], "Send the metrics token as a bearer token.\n").into_response();
+    }
+    let st2 = st.clone();
+    match tokio::task::spawn_blocking(move || crate::metrics::gauges(&st2)).await {
+        Ok(g) => ([(header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], st.metrics.render(&g)).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
 
