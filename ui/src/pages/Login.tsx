@@ -21,7 +21,16 @@ export function SourceLink({ href, className = "" }: { href: string; className?:
       <a className="font-medium hover:text-ink" href={href} target="_blank" rel="noreferrer">
         Source code
       </a>{" "}
-      · AGPL-3.0
+      · AGPL-3.0 ·{" "}
+      <a
+        className="hover:text-ink"
+        href="https://www.gnu.org/licenses/agpl-3.0.html#section15"
+        target="_blank"
+        rel="noreferrer"
+        title="OpSkills is free software and comes with no warranty, to the extent the law allows. See sections 15 and 16 of the license."
+      >
+        No warranty
+      </a>
     </p>
   );
 }

@@ -122,7 +122,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/readyz", get(readyz))
         .route("/downloads/{file}", get(download))
         .route("/install-agent.sh", get(install_script))
-        .nest("/api/v1", api::router(state.clone()))
+        .nest("/api/v1", api::router(state.clone()).layer(axum::middleware::map_response(api_headers)))
         .fallback(static_file)
         .with_state(state)
         .layer(CompressionLayer::new().compress_when(NotEventStream))
@@ -232,6 +232,43 @@ fn asset_response(file: rust_embed::EmbeddedFile, immutable: bool) -> Response {
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, content_security_policy().clone());
+    res
+}
+
+/// The web app's Content-Security-Policy: everything comes from this server. The page
+/// has one inline script (it sets the theme before first paint), allowed by its hash,
+/// which is worked out from the page itself so the two can't drift apart.
+fn content_security_policy() -> &'static HeaderValue {
+    static POLICY: std::sync::OnceLock<HeaderValue> = std::sync::OnceLock::new();
+    POLICY.get_or_init(|| {
+        let page = WebApp::get("index.html").map(|f| String::from_utf8_lossy(&f.data).into_owned()).unwrap_or_default();
+        let policy = csp_for(&page);
+        HeaderValue::from_str(&policy).unwrap_or_else(|_| HeaderValue::from_static("default-src 'self'; frame-ancestors 'none'"))
+    })
+}
+
+pub(crate) fn csp_for(page: &str) -> String {
+    use base64::Engine;
+    use sha2::Digest;
+    // Inline scripts are `<script>` tags with no attributes; the app's own script has a src.
+    let hashes: String = page
+        .split("<script>")
+        .skip(1)
+        .filter_map(|rest| rest.split("</script>").next())
+        .map(|body| format!(" 'sha256-{}'", base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(body.as_bytes()))))
+        .collect();
+    format!(
+        "default-src 'self'; script-src 'self'{hashes}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    )
+}
+
+/// API answers hold people's data: browsers and proxies must not keep them, or guess
+/// their type.
+async fn api_headers(mut res: Response) -> Response {
+    let h = res.headers_mut();
+    h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
+    h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     res
 }
 

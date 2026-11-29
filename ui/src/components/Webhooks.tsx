@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Plus, RefreshCw, Trash2, Webhook as WebhookIcon } from "lucide-react";
-import { api, useData, type Runbook, type Webhook, type WebhookInput } from "../api";
+import { api, useData, useServerUrl, type Runbook, type Webhook, type WebhookInput } from "../api";
 import { runNumber, timeAgo } from "../format";
 import { CopyButton } from "./CopyButton";
 import { Button, Card, CardHeader, cx, ErrorNote, Modal } from "./ui";
@@ -8,7 +8,7 @@ import { useCan } from "../session";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
 
-const hookUrl = (token: string) => `${window.location.origin}/api/v1/hooks/${token}`;
+const hookUrlAt = (base: string, token: string) => `${base}/api/v1/hooks/${token}`;
 
 /** A JSON body with an example value at each mapped path, so the example call works. */
 function exampleBody(inputs: Record<string, string>): unknown {
@@ -31,6 +31,9 @@ function exampleBody(inputs: Record<string, string>): unknown {
 
 /** Shows a new URL (and signing secret) once, with an example call. */
 function Secrets({ token, secret, inputs }: { token?: string; secret?: string | null; inputs: Record<string, string> }) {
+  // The address callers use: the server's public URL, not wherever this page is open.
+  const base = useServerUrl();
+  const hookUrl = (t: string) => hookUrlAt(base, t);
   const sample = JSON.stringify(exampleBody(inputs));
   const example = token
     ? secret

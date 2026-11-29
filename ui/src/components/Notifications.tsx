@@ -360,7 +360,7 @@ export function RunNotices({ runId, active }: { runId: string; active: boolean }
           <li key={i} className="flex items-start gap-2">
             {n.ok ? <Check className="mt-0.5 size-3.5 shrink-0 text-emerald-600" /> : <X className="mt-0.5 size-3.5 shrink-0 text-rose-600" />}
             <div className="min-w-0">
-              <div className="truncate">
+              <div className="break-words">
                 <span className="font-medium">{eventLabel(n.event)}</span> <span className="text-muted">to {n.target}</span>
               </div>
               <div className={cx("text-xs", n.ok ? "text-muted" : "text-rose-600 dark:text-rose-400")}>{n.ok ? `Sent ${timeAgo(n.at)}` : n.error}</div>

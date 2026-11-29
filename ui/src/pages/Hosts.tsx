@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Check, CircleCheck, Copy, Download, HardDrive, KeyRound, ListTree, LogOut, Pencil, Plus, Server, ServerCog, ServerOff, Share2, TerminalSquare, Trash2, TriangleAlert } from "lucide-react";
-import { api, useData, type AgentPackage, type Host } from "../api";
+import { api, useData, useServerUrl, type AgentPackage, type Host } from "../api";
 import { timeAgo } from "../format";
 import { Badge, Button, Card, cx, ErrorNote, IconBubble, Modal, PageHeader, SearchField, Tag, TableHeading } from "../components/ui";
 import { useCan, useMe, useWorkspace } from "../session";
@@ -19,12 +19,6 @@ const archLabel: Record<Family, Record<Arch, string>> = {
 };
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
-
-/** The address hosts use to reach this server. */
-function useServerUrl() {
-  const system = useData(() => api.system(), []);
-  return (system.data?.public_url || window.location.origin).replace(/\/+$/, "");
-}
 
 function isLocalAddress(url: string) {
   try {

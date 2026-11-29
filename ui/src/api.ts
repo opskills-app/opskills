@@ -241,6 +241,10 @@ export interface Runbook {
   secrets: string[];
   targets: Targets;
   timeout_seconds: number;
+  /** Off: nothing starts it. */
+  enabled?: boolean;
+  /** A start while a run of it is still going is refused. */
+  one_at_a_time?: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -262,6 +266,8 @@ export interface RunbookInput {
   targets: Targets;
   /** Seconds, or a duration string like "10m". */
   timeout_seconds?: number | string;
+  enabled?: boolean;
+  one_at_a_time?: boolean;
 }
 
 export interface Host {
@@ -948,4 +954,10 @@ export function useData<T>(load: () => Promise<T>, deps: unknown[], pollMs?: num
 
 export function isActive(status: RunStatus) {
   return status === "queued" || status === "running" || status === "waiting";
+}
+
+/** The address other machines use to reach this server: its public URL when set, else this page's. */
+export function useServerUrl() {
+  const system = useData(() => api.system(), []);
+  return (system.data?.public_url || window.location.origin).replace(/\/+$/, "");
 }

@@ -119,7 +119,7 @@ Groups at the provider don't become OpSkills roles.
 A server admin can **Unlink** a user from their provider account; their next sign-in
 links again by email. Removing a user ends their sessions at once. Disabling someone
 only at the provider ends their access when their OpSkills session expires
-(`auth.session_hours`, 12 hours by default), so remove them in OpSkills too.
+(`auth.session_hours`, 8 hours by default), so remove them in OpSkills too.
 
 ## Passwords only for server admins
 

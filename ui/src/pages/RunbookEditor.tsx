@@ -25,7 +25,7 @@ import {
 } from "../api";
 import { Button, Card, cx, ErrorNote, PageHeader, StatusDot } from "../components/ui";
 import { stepOptions } from "./RunbookDetail";
-import { when } from "../format";
+import { when, durationText } from "../format";
 import { templates } from "../templates";
 import { go } from "../router";
 import { cleanNotification, NotificationsEditor } from "../components/Notifications";
@@ -292,7 +292,7 @@ function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollout; step
           <label className={smallLabel} htmlFor="ro-pause">
             Pause between
           </label>
-          <input id="ro-pause" value={typeof rollout.pause_seconds === "number" ? (rollout.pause_seconds ? `${rollout.pause_seconds}s` : "") : rollout.pause_seconds} placeholder="No pause" onChange={(e) => set({ pause_seconds: durationValue(e.target.value) ?? 0 })} className={`mt-1.5 ${field}`} />
+          <input id="ro-pause" value={typeof rollout.pause_seconds === "number" ? durationText(rollout.pause_seconds) : rollout.pause_seconds} placeholder="No pause" onChange={(e) => set({ pause_seconds: durationValue(e.target.value) ?? 0 })} className={`mt-1.5 ${field}`} />
         </div>
       </div>
       <p className="-mt-2 text-xs text-muted">Canary hosts run first, on their own. The pause comes after the canary and between batches, like 30s or 5m.</p>
@@ -861,7 +861,7 @@ function ApprovalFields({ approval, index, onChange }: { approval: ApprovalStep;
       </label>
       <label className="text-xs font-medium text-muted">
         Wait at most
-        <input value={approval.timeout_seconds ?? ""} onChange={(e) => set({ timeout_seconds: e.target.value || null })} placeholder="24h" className={`mt-1.5 ${field} text-ink`} />
+        <input value={typeof approval.timeout_seconds === "number" ? durationText(approval.timeout_seconds) : (approval.timeout_seconds ?? "")} onChange={(e) => set({ timeout_seconds: e.target.value || null })} placeholder="24h" className={`mt-1.5 ${field} text-ink`} />
       </label>
       <label className="flex items-start gap-2 text-sm sm:col-span-2">
         <input type="checkbox" checked={approval.allow_starter ?? false} onChange={(e) => set({ allow_starter: e.target.checked })} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
@@ -949,9 +949,11 @@ function cleanStep(s: Step): Step {
 
 export function RunbookEditor({ id, template }: { id?: string; template?: string }) {
   const editing = !!id;
+  // "copy-<id>" in place of a template starts a new runbook from an existing one.
+  const copyOf = !id && template?.startsWith("copy-") ? template.slice(5) : undefined;
   const [input, setInput] = useState<RunbookInput>(() => structuredClone(templates.find((t) => t.key === template)?.input ?? blank));
   const [tagsText, setTagsText] = useState(input.tags.join(", "));
-  const [loaded, setLoaded] = useState(!editing);
+  const [loaded, setLoaded] = useState(!editing && !copyOf);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const vault = useData(() => api.secrets(), []);
@@ -961,12 +963,13 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
   const [onHosts, setOnHosts] = useState(false);
 
   useEffect(() => {
-    if (!id) return;
-    api.runbook(id).then(
+    const from = id ?? copyOf;
+    if (!from) return;
+    api.runbook(from).then(
       (rb) => {
         setWorkspaceOf(rb.workspace);
         setInput({
-          name: rb.name,
+          name: copyOf ? `Copy of ${rb.name}`.slice(0, 120) : rb.name,
           description: rb.description,
           tags: rb.tags,
           inputs: rb.inputs ?? [],
@@ -976,11 +979,14 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
           exact_order: rb.exact_order ?? false,
           mask: rb.mask ?? [],
           rollout: rb.rollout ?? defaultRollout,
-          schedules: rb.schedules ?? [],
-          notifications: rb.notifications ?? [],
+          // A copy's schedules start switched off, so it doesn't run by itself unasked.
+          schedules: copyOf ? (rb.schedules ?? []).map((s) => ({ ...s, id: "", enabled: false })) : (rb.schedules ?? []),
+          notifications: copyOf ? (rb.notifications ?? []).map((n) => ({ ...n, id: "" })) : (rb.notifications ?? []),
           secrets: rb.secrets ?? [],
           targets: rb.targets ?? { hosts: [], tags: [] },
           timeout_seconds: rb.timeout_seconds,
+          enabled: copyOf ? true : (rb.enabled ?? true),
+          one_at_a_time: rb.one_at_a_time ?? false,
         });
         setTagsText(rb.tags.join(", "));
         setOnHosts(!runsOnServer(rb.targets));
@@ -988,7 +994,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
       },
       (e) => setError(e.message),
     );
-  }, [id]);
+  }, [id, copyOf]);
 
   function applyTemplate(key: string) {
     const t = templates.find((x) => x.key === key);
@@ -1285,6 +1291,23 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
               />
               <p className="mt-1.5 text-xs text-muted">Regular expressions, one per line; matches show as •••••• like vault secrets, which are always hidden.</p>
             </div>
+          </Card>
+          <Card className="p-6">
+            <p className="text-sm font-medium">Runs</p>
+            <label className="mt-3 flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={input.enabled ?? true} onChange={(e) => setInput((s) => ({ ...s, enabled: e.target.checked }))} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+              <span>
+                On
+                <span className="block text-xs text-muted">Off: nothing starts it, by hand, through the API, on a schedule, from a webhook or from another runbook.</span>
+              </span>
+            </label>
+            <label className="mt-3 flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={input.one_at_a_time ?? false} onChange={(e) => setInput((s) => ({ ...s, one_at_a_time: e.target.checked }))} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+              <span>
+                One run at a time
+                <span className="block text-xs text-muted">A start while a run of it is still going is refused, and a schedule skips that time. For work that mustn't overlap, like backups and deploys.</span>
+              </span>
+            </label>
           </Card>
           <RunOn targets={input.targets} onChange={(targets) => setInput((s) => ({ ...s, targets }))} onHosts={onHosts} setOnHosts={setOnHosts} />
           {onHosts && <RolloutCard rollout={input.rollout ?? defaultRollout} stepPolicy={input.on_step_failure ?? "stop"} onChange={(rollout) => setInput((s) => ({ ...s, rollout }))} />}

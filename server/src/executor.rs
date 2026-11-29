@@ -74,7 +74,17 @@ pub enum Event {
 }
 
 /// State of a run that is queued or in progress.
+/// What starting a run came to.
+pub enum Started {
+    Run(Box<Run>),
+    /// Nothing started: this run of the same runbook is still going.
+    Busy(String),
+}
+
 struct Live {
+    /// The runbook it is a run of, and whether another runbook's call step started it.
+    runbook_id: String,
+    called: bool,
     tx: broadcast::Sender<Event>,
     cancel: watch::Sender<bool>,
     /// Every line so far, so a new subscriber gets a gap-free backlog.
@@ -243,12 +253,25 @@ impl Executor {
     }
 
     /// Persist the queued run and start it in the background.
-    pub fn start(self: &Arc<Self>, run: Run, values: RunValues) -> anyhow::Result<Run> {
-        self.store.put_run(&run)?;
+    /// Start `run`. With `alone`, only when no run of its runbook that was started
+    /// directly is still going (queued, running or waiting for approval): otherwise
+    /// nothing starts and the id of that run comes back.
+    ///
+    /// The check and the start happen under one lock, so two starts at the same moment
+    /// can't both pass. It looks at this process's runs: several servers sharing a
+    /// database would have to make this check there.
+    pub fn start(self: &Arc<Self>, run: Run, values: RunValues, alone: bool) -> anyhow::Result<Started> {
         let (tx, _) = broadcast::channel(4096);
         let (cancel, cancel_rx) = watch::channel(false);
-        let live = Arc::new(Live { tx, cancel, lines: Mutex::new(Vec::new()), gates: Mutex::default() });
-        self.live.lock().unwrap().insert(run.id.clone(), live.clone());
+        let live = Arc::new(Live { runbook_id: run.runbook_id.clone(), called: run.parent.is_some(), tx, cancel, lines: Mutex::new(Vec::new()), gates: Mutex::default() });
+        {
+            let mut all = self.live.lock().unwrap();
+            if alone && let Some((busy, _)) = all.iter().find(|(_, l)| l.runbook_id == run.runbook_id && !l.called) {
+                return Ok(Started::Busy(busy.clone()));
+            }
+            self.store.put_run(&run)?;
+            all.insert(run.id.clone(), live.clone());
+        }
         let me = self.clone();
         let snapshot = run.clone();
         tokio::spawn(async move {
@@ -259,7 +282,7 @@ impl Executor {
                 me.metrics.run_finished(&done);
             }
         });
-        Ok(snapshot)
+        Ok(Started::Run(Box::new(snapshot)))
     }
 
     fn publish(&self, live: &Live, run: &Run) {
@@ -717,9 +740,16 @@ impl Executor {
             .ok_or("The called runbook no longer exists. Edit this runbook to call another one.")?;
         let given: serde_json::Map<String, serde_json::Value> =
             call.inputs.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(template::expand_plain(v, values)))).collect();
+        if !rb.enabled {
+            return Err(format!("Could not start \"{}\": it is turned off.", rb.name));
+        }
         let run_values = self.prepare(&rb, &given).map_err(|e| format!("Could not start \"{}\": {e}", rb.name))?;
         let child = Run::called(&rb, parent, step, host.clone(), &run_values.inputs);
-        self.start(child, run_values).map_err(|e| e.to_string())
+        // A called run is part of its caller: "one run at a time" doesn't apply to it.
+        match self.start(child, run_values, false).map_err(|e| e.to_string())? {
+            Started::Run(run) => Ok(*run),
+            Started::Busy(_) => Err(format!("Could not start \"{}\".", rb.name)),
+        }
     }
 
     /// Wait for a called run to end, passing on a cancel and enforcing the step's timeout.

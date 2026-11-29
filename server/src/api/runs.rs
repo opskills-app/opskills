@@ -74,6 +74,7 @@ async fn start_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
 /// in memory for the run), pick the hosts and hand it to the executor. Used by the
 /// API, schedules and webhooks.
 pub fn start_runbook(st: &AppState, rb: &Runbook, given: &serde_json::Map<String, serde_json::Value>, by: &By, trigger: &str) -> ApiResult<Run> {
+    check_on(rb)?;
     let values = st.executor.prepare(rb, given).map_err(|e| match e {
         StartError::BadInput(m) => ApiError::new(StatusCode::BAD_REQUEST, m),
         StartError::Conflict(m) => ApiError::new(StatusCode::CONFLICT, m),
@@ -86,9 +87,30 @@ pub fn start_runbook(st: &AppState, rb: &Runbook, given: &serde_json::Map<String
     let trigger = if trigger == "manual" && by.via.as_deref().is_some_and(|v| v.starts_with("token ")) { "api" } else { trigger };
     run.trigger = trigger.into();
     run.skipped_hosts = skipped;
-    let run = st.executor.start(run, values)?;
+    let run = started(st.executor.start(run, values, rb.one_at_a_time)?)?;
     audit::record(st, by, Some(&rb.workspace), "run.start", Some(AuditTarget::new("run", &run.id, &rb.name)), Some(format!("{trigger} run")));
     Ok(run)
+}
+
+/// A runbook that's turned off starts nothing.
+fn check_on(rb: &Runbook) -> ApiResult<()> {
+    if rb.enabled {
+        Ok(())
+    } else {
+        Err(ApiError::new(StatusCode::CONFLICT, "This runbook is turned off. Turn it on in its editor to run it."))
+    }
+}
+
+/// The run that started, or why none did: the runbook runs one at a time and a run is
+/// still going.
+fn started(s: crate::executor::Started) -> ApiResult<Run> {
+    match s {
+        crate::executor::Started::Run(run) => Ok(*run),
+        crate::executor::Started::Busy(id) => Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!("Run #{} of this runbook is still going, and it runs one at a time. Wait for it to end, or cancel it.", crate::executor::run_number(&id)),
+        )),
+    }
 }
 
 /// The hosts a run of `rb` goes to, in order: the server first if targeted, then the
@@ -249,6 +271,7 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
         return Err(conflict("This run is still going. Retry it after it ends."));
     }
     let rb = st.store.runbook(&earlier.runbook_id)?.ok_or_else(|| conflict("The runbook of this run was deleted, so it can't be retried."))?;
+    check_on(&rb)?;
     let mut hosts = earlier.unfinished_hosts();
     if hosts.is_empty() {
         return Err(conflict("Every host of this run succeeded; there is nothing to retry."));
@@ -287,7 +310,7 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
     run.starter = Some(user.user.clone());
     run.trigger = "retry".into();
     run.retry_of = Some(earlier.id.clone());
-    let run = st.executor.start(run, values)?;
+    let run = started(st.executor.start(run, values, rb.one_at_a_time)?)?;
     tracing::info!(run_id = %run.id, retry_of = %earlier.id, hosts = run.hosts.len(), "retrying unfinished hosts");
     audit::record(&st, &By::user(&user), Some(&rb.workspace), "run.retry", Some(AuditTarget::new("run", &run.id, &rb.name)), Some(format!("{} host(s) of run {}", run.hosts.len(), earlier.id)));
     Ok((StatusCode::CREATED, Json(run)).into_response())

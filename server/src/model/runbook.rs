@@ -630,8 +630,20 @@ pub struct Runbook {
     pub targets: Targets,
     /// Maximum time for each step, in seconds.
     pub timeout_seconds: u64,
+    /// Off: nothing starts it, by hand, through the API, on a schedule, from a webhook
+    /// or from another runbook's call.
+    #[serde(default = "yes")]
+    pub enabled: bool,
+    /// Only one run at a time: a start while a run of it is still going is refused
+    /// (calls from other runbooks don't count, either way).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub one_at_a_time: bool,
     pub created_at: u64,
     pub updated_at: u64,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What clients send to create or replace a runbook.
@@ -666,6 +678,12 @@ pub struct RunbookInput {
     pub targets: Targets,
     #[serde(default, deserialize_with = "seconds::option::deserialize")]
     pub timeout_seconds: Option<u64>,
+    /// Left out, a new runbook is on and may overlap, and an existing one keeps what it
+    /// had: a script written before these settings can't switch a runbook back on.
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub one_at_a_time: Option<bool>,
 }
 
 /// Hosts a runbook runs on: specific hosts by id, every host with one of the tags,
