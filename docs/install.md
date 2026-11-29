@@ -1,10 +1,10 @@
 # Install and run OpSkills
 
-This guide walks through running OpSkills **v0.24.0** with Docker or with the
+This guide walks through running OpSkills **v0.25.0** with Docker or with the
 Debian package, running your first runbook, and everyday tasks: logs,
 configuration, upgrades, backups and removal.
 
-> **About the v0.24.0 preview.** You sign in, keep secrets in an encrypted vault ([Vault](vault.md)),
+> **About the v0.25.0 preview.** You sign in, keep secrets in an encrypted vault ([Vault](vault.md)),
 > write runbooks (with inputs, retries, file copies and calls to other runbooks)
 > and run them, with output streaming live. Each step is a shell
 > command that runs on the OpSkills server itself, or on Linux hosts you enroll
@@ -21,6 +21,24 @@ configuration, upgrades, backups and removal.
 
 - [Option A: Docker](#option-a-docker) for Mac, Windows or Linux, in about two minutes.
 - [Option B: Debian or Ubuntu package](#option-b-debian-or-ubuntu-package) to run it as a system service on a Linux server.
+
+## What you need
+
+| | |
+|---|---|
+| **Server** | One Linux machine or container host, `amd64` or `arm64`. OpSkills is a single program with its database built in: no Java, no database server, nothing else to install. For the package: Debian 12 or newer, or Ubuntu 22.04 or newer |
+| **Size** | Small: 1 CPU and 512 MB of memory run a team's runbooks. Steps that run on the server itself need whatever they use. Disk grows with run output; [retention](history.md#how-long-runs-are-kept) and [a bucket](output-storage.md) keep it in check |
+| **Ports** | One, `8080` by default, for the web app, the API and agents. Hosts with the agent connect out to it, so they need no open ports. [Metrics](metrics.md) can have a port of their own |
+| **Hosts** | Linux, `amd64` or `arm64`, with systemd, for the agent ([Hosts](hosts.md)). Or any machine with an SSH server ([Hosts over SSH](ssh.md)) |
+| **Browser** | A current Chrome, Edge, Firefox or Safari |
+| **Access** | The server doesn't need root; the package runs it as its own `opskills` user. The agent runs as root on its host, so steps can do what operations need |
+
+To use OpSkills from other machines, give it HTTPS: see
+[HTTPS behind a reverse proxy](#https-behind-a-reverse-proxy).
+
+OpSkills is free software under the AGPL-3.0 and comes with **no warranty**: it is
+provided "as is", and you run it at your own risk
+([license terms](../README.md#license)).
 
 ---
 
@@ -42,7 +60,7 @@ fails, start Docker Desktop (or `sudo systemctl start docker` on Linux).
 ### Step 2. Download the image
 
 ```bash
-docker pull opskills/opskills:0.24.0
+docker pull opskills/opskills:0.25.0
 ```
 
 ### Step 3. Start OpSkills
@@ -52,7 +70,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.24.0
+  opskills/opskills:0.25.0
 ```
 
 What each part does:
@@ -171,8 +189,8 @@ This prints `amd64` (Intel/AMD) or `arm64` (ARM). The commands below use
 ### Step 2. Download the package and its checksums
 
 ```bash
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.24.0/opskills_0.24.0_amd64.deb
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.24.0/SHA256SUMS
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.25.0/opskills_0.25.0_amd64.deb
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.25.0/SHA256SUMS
 ```
 
 ### Step 3. Verify the download
@@ -181,13 +199,13 @@ curl -LO https://github.com/opskills-app/opskills/releases/download/v0.24.0/SHA2
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-You should see `opskills_0.24.0_amd64.deb: OK`. If it says `FAILED`, delete the
+You should see `opskills_0.25.0_amd64.deb: OK`. If it says `FAILED`, delete the
 file and download it again.
 
 ### Step 4. Install
 
 ```bash
-sudo apt install ./opskills_0.24.0_amd64.deb
+sudo apt install ./opskills_0.25.0_amd64.deb
 ```
 
 The `./` matters: it tells apt to install this file rather than search online.
@@ -387,6 +405,57 @@ the password. The package's config file can be read only by root and the `opskil
 user; runbook steps on the server run as that user, so anyone who can edit runbooks
 could read the password, as they could the vault key. Either way, give OpSkills its
 own mailbox or app password. After changing the config file, restart OpSkills.
+
+## HTTPS behind a reverse proxy
+
+OpSkills speaks plain HTTP and is meant to sit behind a proxy that adds HTTPS when
+other machines use it. Three things matter:
+
+1. Set `server.public_url` to the address people and hosts use, like
+   `https://opskills.example.com`. The session cookie is then marked `Secure`, and the
+   commands and links OpSkills shows (agent install, webhooks, notifications, sign-in
+   with your identity provider) use that address.
+2. Keep OpSkills itself on `127.0.0.1` (the package's default) or on a private network,
+   so the proxy is the only way in.
+3. Don't let the proxy buffer or cut long requests: a run's live output is a stream,
+   and agents hold a request open for up to 25 seconds while they wait for work.
+
+**Caddy** gets and renews the certificate by itself:
+
+```
+opskills.example.com {
+	reverse_proxy 127.0.0.1:8080
+}
+```
+
+**nginx**, with your own certificate:
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name opskills.example.com;
+    ssl_certificate     /etc/ssl/opskills/fullchain.pem;
+    ssl_certificate_key /etc/ssl/opskills/privkey.pem;
+
+    client_max_body_size 100m;          # plugin uploads
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_set_header Host $host;
+        proxy_http_version 1.1;
+        proxy_buffering off;            # live output is a stream
+        proxy_read_timeout 300s;        # agents wait up to 25 seconds for work
+    }
+}
+```
+
+Both were tested with sign-in, a run's live output arriving line by line, and an
+agent's waiting request. Agents and the identity provider check the certificate, so
+it must be one they trust: a public one, or your own authority installed on the hosts.
+
+OpSkills already sends the headers that stop other sites from framing its pages or
+loading anything into them, and marks API answers as not to be stored. Add
+`Strict-Transport-Security` at the proxy once HTTPS works.
 
 ## Troubleshooting
 

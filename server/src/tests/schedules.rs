@@ -60,14 +60,16 @@ async fn the_scheduler_fires_due_runs_once() {
     }))
     .await;
     let st = s.state.clone();
+    assert!(crate::schedule::tick(&st, now - 600_000, now).is_empty(), "the minute before the schedule was saved doesn't fire");
     // Ten minutes behind: one run for the latest minute, not ten.
-    let fired = crate::schedule::tick(&st, now - 600_000, now);
+    let now = now + 600_000;
+    let fired = crate::schedule::tick(&st, now - 1_200_000, now);
     assert_eq!(fired.len(), 1);
     let run = wait_finished(&s, &c, &fired[0]).await;
     assert_eq!((run["trigger"].as_str(), run["started_by"].as_str(), run["status"].as_str()), (Some("schedule"), Some("schedule minutely"), Some("succeeded")));
     assert!(log_lines(&s, &c, &fired[0]).await.iter().any(|l| l == "hello the scheduler"));
-    assert!(crate::schedule::tick(&st, now - 600_000, now).is_empty(), "the same minute never fires twice");
-    assert_eq!(crate::schedule::tick(&st, now - 600_000, now + 60_000).len(), 1, "the next minute fires");
+    assert!(crate::schedule::tick(&st, now - 1_200_000, now).is_empty(), "the same minute never fires twice");
+    assert_eq!(crate::schedule::tick(&st, now - 1_200_000, now + 60_000).len(), 1, "the next minute fires");
     let status = call(&s.app, "GET", &format!("/api/v1/runbooks/{rb}/schedules"), None, Some(&c), false).await.json();
     assert!(status[0]["last_run_id"].as_str().is_some() && status[0]["last_error"].is_null(), "{status}");
 }
@@ -87,7 +89,42 @@ async fn one_time_schedules_fire_once_and_failures_are_recorded() {
     assert!(crate::schedule::tick(&st, at + 10, at + 20).is_empty());
 
     let nowhere = create(&s, &c, json!({"name": "No hosts", "targets": {"tags": ["mars"]}, "schedules": [{"cron": "* * * * *"}], "steps": [{"name": "a", "run": "true"}]})).await;
-    assert!(crate::schedule::tick(&st, now - 120_000, now).is_empty());
+    assert!(crate::schedule::tick(&st, now - 120_000, crate::model::now_ms() + 60_000).is_empty());
     let status = call(&s.app, "GET", &format!("/api/v1/runbooks/{nowhere}/schedules"), None, Some(&c), false).await.json();
     assert!(status[0]["last_error"].as_str().unwrap().contains("No hosts match"), "{status}");
+}
+
+/// A schedule that is new, changed or switched back on fires for times after that
+/// only: saving a nightly schedule in the morning must not run it at once.
+#[tokio::test]
+async fn a_schedule_never_fires_for_a_time_that_passed_before_it_was_saved() {
+    let s = server();
+    let c = sign_in(&s).await;
+    let st = s.state.clone();
+    let long_ago = crate::model::now_ms() - 86_400_000; // the server has been up for a day
+    let body = |schedules: Value| json!({"name": "Minutely", "schedules": schedules, "steps": [{"name": "a", "run": "true"}]});
+    let rb = create(&s, &c, body(json!([{"name": "m", "cron": "* * * * *"}]))).await;
+    let saved = crate::model::now_ms();
+    assert!(crate::schedule::tick(&st, long_ago, saved).is_empty(), "new: the minute that began before it was saved");
+    assert_eq!(crate::schedule::tick(&st, long_ago, saved + 60_000).len(), 1, "new: the next minute");
+
+    // Switched off for an hour, then on again: nothing for the hour, nothing at once.
+    let get = call(&s.app, "GET", &format!("/api/v1/runbooks/{rb}"), None, Some(&c), false).await.json();
+    let id = get["schedules"][0]["id"].clone();
+    let path = format!("/api/v1/runbooks/{rb}");
+    let put = |schedules: Value| call(&s.app, "PUT", &path, Some(body(schedules)), Some(&c), true);
+    assert_eq!(put(json!([{"id": id, "name": "m", "cron": "* * * * *", "enabled": false}])).await.status, StatusCode::OK);
+    assert!(crate::schedule::tick(&st, long_ago, saved + 3_600_000).is_empty(), "off");
+    assert_eq!(put(json!([{"id": id, "name": "m", "cron": "* * * * *", "enabled": true}])).await.status, StatusCode::OK);
+    let on_again = crate::model::now_ms();
+    assert!(crate::schedule::tick(&st, long_ago, on_again).is_empty(), "back on: not for a minute that already began");
+    // (The minute after `saved` already ran above, so look one further.)
+    assert_eq!(crate::schedule::tick(&st, long_ago, on_again + 120_000).len(), 1, "back on: a later minute");
+
+    // A changed time counts as new; saving without changing the schedule doesn't.
+    assert_eq!(put(json!([{"id": id, "name": "m", "cron": "*/1 * * * *", "enabled": true}])).await.status, StatusCode::OK);
+    let changed = crate::model::now_ms();
+    assert!(crate::schedule::tick(&st, long_ago, changed).is_empty(), "changed: not at once");
+    assert_eq!(put(json!([{"id": id, "name": "renamed only", "cron": "*/1 * * * *", "enabled": true}])).await.status, StatusCode::OK);
+    assert_eq!(crate::schedule::tick(&st, long_ago, changed + 180_000).len(), 1, "an unchanged schedule keeps its place");
 }

@@ -17,6 +17,8 @@ fn input(name: &str, steps: Vec<(&str, &str)>) -> RunbookInput {
         secrets: vec![],
         targets: Targets::default(),
         timeout_seconds: None,
+        enabled: None,
+        one_at_a_time: None,
     }
 }
 

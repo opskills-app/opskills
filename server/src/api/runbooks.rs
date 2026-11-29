@@ -137,10 +137,13 @@ async fn create_runbook(State(st): State<Arc<AppState>>, Extension(user): Extens
         secrets: input.secrets,
         targets: input.targets,
         timeout_seconds: input.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT),
+        enabled: input.enabled.unwrap_or(true),
+        one_at_a_time: input.one_at_a_time.unwrap_or(false),
         created_at: now,
         updated_at: now,
     };
     st.store.put_runbook(&rb)?;
+    crate::schedule::arm(&st.store, None, &rb, now);
     tracing::info!(runbook_id = %rb.id, name = %rb.name, "runbook created");
     audit::record(&st, &By::user(&user), Some(&rb.workspace), "runbook.create", Some(AuditTarget::new("runbook", &rb.id, &rb.name)), None);
     Ok((StatusCode::CREATED, Json(rb)).into_response())
@@ -150,7 +153,12 @@ async fn update_runbook(State(st): State<Arc<AppState>>, Extension(user): Extens
     let existing = st.store.runbook(&id)?.ok_or_else(|| ApiError::not_found("Runbook"))?;
     let input = parse_input(&st, &existing.workspace, &body)?;
     check_calls(&st, &existing.workspace, Some(&id), &input)?;
-    let renamed = (existing.name != input.name).then(|| format!("renamed from {:?}", existing.name));
+    let mut notes: Vec<String> = (existing.name != input.name).then(|| format!("renamed from {:?}", existing.name)).into_iter().collect();
+    let enabled = input.enabled.unwrap_or(existing.enabled);
+    if existing.enabled != enabled {
+        notes.push(if enabled { "turned on".into() } else { "turned off".into() });
+    }
+    let before = existing.clone();
     let rb = Runbook {
         name: input.name,
         description: input.description,
@@ -167,11 +175,15 @@ async fn update_runbook(State(st): State<Arc<AppState>>, Extension(user): Extens
         secrets: input.secrets,
         targets: input.targets,
         timeout_seconds: input.timeout_seconds.unwrap_or(existing.timeout_seconds),
+        enabled,
+        one_at_a_time: input.one_at_a_time.unwrap_or(existing.one_at_a_time),
         updated_at: now_ms(),
         ..existing
     };
     st.store.put_runbook(&rb)?;
-    audit::record(&st, &By::user(&user), Some(&rb.workspace), "runbook.update", Some(AuditTarget::new("runbook", &rb.id, &rb.name)), renamed);
+    crate::schedule::arm(&st.store, Some(&before), &rb, rb.updated_at);
+    let detail = (!notes.is_empty()).then(|| notes.join("; "));
+    audit::record(&st, &By::user(&user), Some(&rb.workspace), "runbook.update", Some(AuditTarget::new("runbook", &rb.id, &rb.name)), detail);
     Ok(Json(rb))
 }
 

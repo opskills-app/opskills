@@ -34,6 +34,8 @@ function toYaml(rb: Runbook) {
     if (rb.targets.filter?.trim()) lines.push(`  filter: ${JSON.stringify(rb.targets.filter)}`);
   }
   lines.push(`timeout_seconds: ${rb.timeout_seconds}`);
+  if (rb.enabled === false) lines.push("enabled: false");
+  if (rb.one_at_a_time) lines.push("one_at_a_time: true");
   if (rb.on_step_failure === "finish_then_fail") lines.push("on_step_failure: finish_then_fail");
   const ro = rb.rollout;
   if (ro && (ro.mode !== "sequential" || ro.canary || ro.on_host_failure)) {
@@ -226,7 +228,7 @@ function SchedulesCard({ rb }: { rb: Runbook }) {
                 <code className="font-mono text-[11px] text-muted">{s.cron ? `${s.cron} ${s.timezone}` : s.at ? when(s.at) : ""}</code>
               </div>
               <p className="mt-0.5 text-xs text-muted">
-                {!s.enabled ? "Off" : next ? `Next: ${when(next)} (${fromNow(next)})` : s.cron ? "No upcoming time" : "Done"}
+                {!s.enabled ? "Off" : rb.enabled === false ? "Paused: the runbook is off" : next ? `Next: ${when(next)} (${fromNow(next)})` : s.cron ? "No upcoming time" : "Done"}
                 {st?.last_run_id && (
                   <>
                     {" · last "}
@@ -372,13 +374,16 @@ export function RunbookDetail({ id }: { id: string }) {
                 <Button onClick={remove} aria-label="Delete runbook">
                   <Trash2 className="size-4" />
                 </Button>
+                <Button onClick={() => go(`runbooks/new/copy-${r.id}`)} title="Start a new runbook from this one">
+                  <Copy className="size-3.5" /> Duplicate
+                </Button>
                 <Button onClick={() => go(`runbooks/${r.id}/edit`)}>
                   <Pencil className="size-3.5" /> Edit
                 </Button>
               </>
             )}
             {canRun && (
-              <Button variant="primary" disabled={busy === r.id} onClick={() => runNow(r.id)}>
+              <Button variant="primary" disabled={busy === r.id || r.enabled === false} title={r.enabled === false ? "This runbook is off" : undefined} onClick={() => runNow(r.id)}>
                 <Play className="size-3.5" fill="currentColor" /> {busy === r.id ? "Starting..." : "Run now"}
               </Button>
             )}
@@ -389,6 +394,11 @@ export function RunbookDetail({ id }: { id: string }) {
         <div className="mb-6">
           <ErrorNote>{error ?? deleteError}</ErrorNote>
         </div>
+      )}
+      {r.enabled === false && (
+        <p role="status" className="mb-6 rounded-2xl border border-amber-300/60 bg-amber-50 px-5 py-3 text-sm text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">
+          <b>This runbook is off.</b> Nothing starts it: not Run now, the API, its schedules, its webhooks or other runbooks. {canEdit ? "Turn it on in its editor." : "An Editor can turn it on."}
+        </p>
       )}
 
       <div className="mb-5 flex gap-1 border-b border-line">
@@ -496,6 +506,12 @@ export function RunbookDetail({ id }: { id: string }) {
                 <dt className="text-muted">Step timeout</dt>
                 <dd>{duration(r.timeout_seconds * 1000)}</dd>
               </div>
+              {r.one_at_a_time && (
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted">Runs</dt>
+                  <dd>One at a time</dd>
+                </div>
+              )}
               {!runsOnServer(r.targets) && (
                 <>
                   <div className="flex justify-between gap-4">

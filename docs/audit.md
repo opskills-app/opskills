@@ -18,7 +18,7 @@ values never appear in the log, only secret names.
 | Workspaces | Added, renamed, deleted (with how many runs of history went with it), changed how long runs are kept |
 | Members | Added a member (with the role), changed a member's role (from and to), removed a member |
 | API tokens | Created a token (with when it expires), revoked a token (and whose, when an admin revokes someone else's) |
-| Runbooks | Created, edited (with the old name when renamed), deleted |
+| Runbooks | Created, edited (with the old name when renamed, and "turned off" or "turned on" when that changed), deleted |
 | Runs | Started (by hand, with an API token, by a schedule or by a webhook), retried, cancelled, approved or rejected at an approval step (with the comment), deleted (one, or many with their numbers), removed by the retention policy (how many runs and outputs) |
 | Webhooks | Added, changed (on or off, signed or not), new URL, deleted |
 | Vault | Added a secret, changed a secret (whether the value was replaced), moved a secret (from where), deleted a secret |

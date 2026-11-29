@@ -437,7 +437,7 @@ export function InventorySources({ onChange }: { onChange: () => void }) {
     <Card className="overflow-hidden">
       <CardHeader
         title="Inventory sources"
-        hint="Hosts and attributes from a list, a URL or a program. Hosts that match an enrolled host by hostname add to it; others are listed until the agent is installed."
+        hint="Hosts and attributes from a list, a URL, a plugin or a program. Hosts that match an enrolled host by hostname add to it; others are listed until the agent is installed, or reached over SSH."
         action={
           <Button onClick={() => setEditing("new")}>
             <Plus className="size-4" /> Add source

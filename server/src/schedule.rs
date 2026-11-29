@@ -96,10 +96,37 @@ pub struct ScheduleState {
     pub last_fired_at: Option<u64>,
     pub last_run_id: Option<String>,
     pub last_error: Option<String>,
+    /// When the schedule was added, changed or switched back on (epoch ms). It never
+    /// fires for a time at or before this, so a schedule saved at 09:00 doesn't run at
+    /// once for today's 02:30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armed_at: Option<u64>,
 }
 
 pub fn state_key(runbook_id: &str, schedule_id: &str) -> String {
     format!("{runbook_id}/{schedule_id}")
+}
+
+/// Arm the schedules of a saved runbook that are new, changed, or switched back on (the
+/// schedule itself or its runbook): they fire for times after `now` only. `before` is
+/// the runbook as it was, if it existed.
+pub fn arm(store: &crate::store::Store, before: Option<&Runbook>, after: &Runbook, now: u64) {
+    if !after.enabled {
+        return;
+    }
+    for s in after.schedules.iter().filter(|s| s.enabled) {
+        let unchanged = before.is_some_and(|b| b.enabled && b.schedules.iter().any(|o| o.id == s.id && o.enabled && o.cron == s.cron && o.at == s.at && o.timezone == s.timezone));
+        if unchanged {
+            continue;
+        }
+        let key = state_key(&after.id, &s.id);
+        let mut state = store.schedule_state(&key).ok().flatten().unwrap_or_default();
+        state.armed_at = Some(now);
+        state.last_error = None;
+        if let Err(e) = store.put_schedule_state(&key, &state) {
+            tracing::error!(error = %e, "saving schedule state failed");
+        }
+    }
 }
 
 /// Start every run that came due after `floor` and up to `now`. `floor` is when the
@@ -114,11 +141,12 @@ pub fn tick(st: &Arc<AppState>, floor: u64, now: u64) -> Vec<String> {
             return started;
         }
     };
-    for rb in runbooks {
+    // A runbook that's off starts nothing; switching it on arms its schedules again.
+    for rb in runbooks.into_iter().filter(|rb| rb.enabled) {
         for s in rb.schedules.iter().filter(|s| s.enabled) {
             let key = state_key(&rb.id, &s.id);
             let mut state = st.store.schedule_state(&key).ok().flatten().unwrap_or_default();
-            let after = floor.max(state.last_slot.unwrap_or(0));
+            let after = floor.max(state.last_slot.unwrap_or(0)).max(state.armed_at.unwrap_or(0));
             let Some(slot) = due_slot(s, after, now) else { continue };
             state.last_slot = Some(slot);
             state.last_fired_at = Some(now);

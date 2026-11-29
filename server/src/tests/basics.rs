@@ -162,6 +162,8 @@ async fn interrupted_runs_are_marked_failed() {
             secrets: vec![],
             targets: crate::model::Targets::default(),
             timeout_seconds: 60,
+            enabled: true,
+            one_at_a_time: false,
             created_at: 0,
             updated_at: 0,
         };
@@ -175,4 +177,42 @@ async fn interrupted_runs_are_marked_failed() {
         assert!(after.error.unwrap().contains("server stopped"));
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The web app's page forbids framing and anything not from this server; API answers
+/// must not be kept or have their type guessed.
+#[tokio::test]
+async fn pages_and_api_answers_carry_their_security_headers() {
+    let s = server();
+    let get = |path: &'static str| {
+        let app = s.app.clone();
+        async move { app.oneshot(Request::builder().uri(path).body(Body::empty()).unwrap()).await.unwrap() }
+    };
+    let page = get("/").await;
+    let h = |name: header::HeaderName| page.headers().get(name).map(|v| v.to_str().unwrap().to_string()).unwrap_or_default();
+    let csp = h(header::CONTENT_SECURITY_POLICY);
+    for part in ["default-src 'self'", "frame-ancestors 'none'", "object-src 'none'", "base-uri 'self'"] {
+        assert!(csp.contains(part), "{part} in {csp}");
+    }
+    assert!(!csp.contains("script-src 'self' 'unsafe-inline'") && !csp.contains("unsafe-eval"), "{csp}");
+    assert_eq!((h(header::X_FRAME_OPTIONS).as_str(), h(header::X_CONTENT_TYPE_OPTIONS).as_str()), ("DENY", "nosniff"));
+
+    let api = get("/api/v1/system").await;
+    assert_eq!(api.headers().get(header::CACHE_CONTROL).unwrap(), "no-store");
+    assert_eq!(api.headers().get(header::X_CONTENT_TYPE_OPTIONS).unwrap(), "nosniff");
+    let refused = get("/api/v1/runbooks").await;
+    assert_eq!((refused.status(), refused.headers().get(header::CACHE_CONTROL).unwrap().to_str().unwrap()), (StatusCode::UNAUTHORIZED, "no-store"));
+}
+
+/// Every inline script of a page gets its hash in the policy, and nothing else may run.
+#[test]
+fn the_content_policy_allows_exactly_the_pages_inline_scripts() {
+    let policy = crate::web::csp_for("<html><script>one()</script><script type=\"module\" src=\"/assets/a.js\"></script><script>two()</script></html>");
+    assert_eq!(policy.matches("'sha256-").count(), 2, "{policy}");
+    // sha256("one()") in base64.
+    use base64::Engine;
+    use sha2::Digest;
+    let one = base64::engine::general_purpose::STANDARD.encode(sha2::Sha256::digest(b"one()"));
+    assert!(policy.contains(&format!("'sha256-{one}'")), "{policy}");
+    assert_eq!(crate::web::csp_for("<html></html>").matches("'sha256-").count(), 0);
 }

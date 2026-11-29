@@ -232,6 +232,29 @@ from 0.4.0 keep it after a failed step when a retry or a later step will still r
 there. Older agents remove it after any failed step; upgrade them to keep files
 between those steps.
 
+## On and off, and one run at a time
+
+Two settings under **Runs** in the editor decide whether a runbook may start:
+
+```json
+{"name": "Back up the database", "enabled": true, "one_at_a_time": true, "steps": [...]}
+```
+
+| Setting | Meaning |
+|---|---|
+| `enabled` | `true` by default. **Off** (`false`), nothing starts it: not **Run now**, the API, its schedules, its webhooks, a retry, or a call from another runbook. Starts answer `409` with "This runbook is turned off"; a calling step fails saying so. The runbook page shows a banner, and its schedules show as paused. Turn it off while you change what it works on, or to retire it without losing its history |
+| `one_at_a_time` | `false` by default: runs of a runbook can overlap. **On**, a start while a run of it is still going (queued, running, or waiting for approval) is refused with `409` and the number of that run; a schedule skips that time. Use it for work that mustn't run twice at once, like backups and deploys |
+
+Through the API, leaving either setting out of a `PUT` keeps what the runbook had.
+
+Runs that another runbook calls are part of their caller: they don't count as the one
+run, and a call isn't refused because a run is going. Being off does stop calls.
+
+**Copying a runbook.** **Duplicate** on a runbook's page opens the editor with a copy,
+named "Copy of ...". Its schedules come along switched off, so the copy doesn't run by
+itself until you turn them on; webhooks aren't copied, because each has its own secret
+URL.
+
 ## Schedules
 
 A runbook can run by itself: repeating on a cron expression, or once at a set time.
@@ -265,6 +288,13 @@ How the scheduler behaves:
 - A one-time schedule runs once, then shows as done.
 - If a run can't start (for example, no host matches the targets), the runbook page
   shows the reason under **Schedules**.
+
+- A schedule fires for times after it was saved. Adding a nightly 02:30 schedule at
+  09:00, changing its time, or switching it (or its runbook) back on never starts a
+  run at once for the 02:30 that already passed.
+- A runbook that [runs one at a time](#on-and-off-and-one-run-at-a-time) skips a
+  scheduled time while a run of it is still going, and the runbook page says so. A
+  runbook that's off skips its schedules silently.
 
 The editor shows the next times as you type. Through the API,
 `GET /api/v1/runbooks/{id}/schedules` lists each schedule's next times, last run
@@ -313,7 +343,7 @@ content type `application/json`, and the signing secret.
 | `400` | The body isn't JSON, or an input is missing or not valid |
 | `401` | Signing is on and the signature is missing or wrong |
 | `404` | No webhook has this URL (also for a URL that was replaced) |
-| `409` | The webhook is turned off, or no host matches the runbook's targets |
+| `409` | The webhook is turned off, the runbook is [off, or runs one at a time](#on-and-off-and-one-run-at-a-time) and a run is still going, or no host matches the runbook's targets |
 | `413` | The body is over 256 KB |
 
 The runbook page shows each webhook's last call: the run it started, or why it

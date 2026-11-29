@@ -18,6 +18,7 @@ mod hosts;
 mod inputs;
 mod steps;
 mod rollouts;
+mod runbook_switch;
 mod tokens;
 mod schedules;
 mod webhooks;

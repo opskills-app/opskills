@@ -56,13 +56,22 @@ const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts")
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 7;
+pub const SCHEMA_VERSION: u64 = 8;
+
+/// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
+/// server with a large history would grow into; this is plenty for what OpSkills reads
+/// often (runbooks, hosts, recent runs), since ended runs' output lives in files.
+const DATABASE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+
+fn open_database(path: &Path) -> std::result::Result<Database, redb::DatabaseError> {
+    Database::builder().set_cache_size(DATABASE_CACHE_BYTES).create(path)
+}
 
 type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -184,6 +193,13 @@ fn migrate_approvals(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()
     Ok(())
 }
 
+/// Version 8: runbooks can be turned off, and can run one at a time. Nothing stored
+/// changes, but older versions must refuse the database: they would ignore the switch
+/// and start a runbook that was turned off, on its schedule.
+fn migrate_runbook_switch(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
 /// The ids of runs that have output rows, in order.
 fn run_ids_with_rows(logs: &impl ReadableTable<&'static str, &'static str>) -> Result<Vec<String>> {
     let mut ids = Vec::new();
@@ -238,7 +254,7 @@ impl Store {
     /// migration may read, like `admin.hash`.
     pub fn open(path: &Path, data_dir: &Path) -> Result<Self> {
         let existed = path.exists();
-        let mut db = Database::create(path).with_context(|| format!("opening {}", path.display()))?;
+        let mut db = open_database(path).with_context(|| format!("opening {}", path.display()))?;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
         let version = schema_version(&db)?;
         anyhow::ensure!(
@@ -252,7 +268,7 @@ impl Store {
             std::fs::copy(path, &backup).with_context(|| format!("backing up the database to {}", backup.display()))?;
             let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(0o600));
             tracing::info!(from = version, to = SCHEMA_VERSION, backup = %backup.display(), "migrating the database; the backup is the state before");
-            db = Database::create(path).with_context(|| format!("opening {}", path.display()))?;
+            db = open_database(path).with_context(|| format!("opening {}", path.display()))?;
         }
         let w = db.begin_write()?;
         {

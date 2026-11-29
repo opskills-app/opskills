@@ -200,7 +200,7 @@ export function RunbooksPage() {
                         <Tile seed={rb.id} icon={runbookIcon(rb.id)} className="size-9 rounded-xl [&_svg]:size-4" />
                         <span className="min-w-0">
                           <span className="block truncate font-medium group-hover:text-accent">{rb.name}</span>
-                          <span className="block truncate text-xs text-muted">{rb.tags.join(" · ") || "No tags"}</span>
+                          <span className="block truncate text-xs text-muted">{rb.enabled === false ? "Off · " : ""}{rb.tags.join(" · ") || "No tags"}</span>
                         </span>
                       </a>
                       <span className="hidden text-muted lg:block">{rb.steps.length}</span>
@@ -226,7 +226,10 @@ export function RunbooksPage() {
                       <Tile seed={rb.id} icon={runbookIcon(rb.id)} className="h-16 w-16" />
                       <a href={`#/runbooks/${rb.id}`} className="min-w-0 flex-1">
                         <h3 className="truncate text-[17px] font-semibold group-hover:text-accent">{rb.name}</h3>
-                        <p className="mt-1 line-clamp-2 text-[13px] text-muted">{rb.description || `${rb.steps.length} step${rb.steps.length === 1 ? "" : "s"}`}</p>
+                        <p className="mt-1 line-clamp-2 text-[13px] text-muted">
+                          {rb.enabled === false && <span className="mr-1.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-400/15 dark:text-amber-200">Off</span>}
+                          {rb.description || `${rb.steps.length} step${rb.steps.length === 1 ? "" : "s"}`}
+                        </p>
                       </a>
                     </div>
                     <div className="mt-4 flex min-h-6 flex-wrap gap-1.5">

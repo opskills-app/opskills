@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 Website: [opskills.app](https://opskills.app)
 
-> **Status:** v0.24.0 preview. Sign in, keep secrets in an encrypted vault, enroll
+> **Status:** v0.25.0 preview. Sign in, keep secrets in an encrypted vault, enroll
 > your Linux hosts with the OpSkills agent (`.deb` and `.rpm`), write runbooks with
 > inputs, retries, file copies and calls to other runbooks, and run them on the
 > server or on your hosts, by hand, on a schedule, from a webhook or with an API
@@ -38,7 +38,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.24.0
+  opskills/opskills:0.25.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -50,13 +50,13 @@ use the included [`compose.yaml`](compose.yaml): `docker compose up -d`.
 ### Debian and Ubuntu
 
 ```bash
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.24.0/opskills_0.24.0_amd64.deb
-sudo apt install ./opskills_0.24.0_amd64.deb
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.25.0/opskills_0.25.0_amd64.deb
+sudo apt install ./opskills_0.25.0_amd64.deb
 sudo systemctl start opskills
 sudo journalctl -u opskills | grep 'Admin password'
 ```
 
-Then open http://localhost:8080 on that machine and sign in as `admin`. Use `opskills_0.24.0_arm64.deb`
+Then open http://localhost:8080 on that machine and sign in as `admin`. Use `opskills_0.25.0_arm64.deb`
 on ARM servers (`dpkg --print-architecture` tells you which). All downloads and
 checksums are on the [releases page](https://github.com/opskills-app/opskills/releases/latest).
 The package installs a sandboxed systemd service that runs as the `opskills`
@@ -93,7 +93,9 @@ These files, and the database `opskills.redb`, are readable only by the server.
    Then pick hosts, host tags or a filter like `tags:web !name:db-*` under
    **Run on** in a runbook, and choose a rollout.
 6. **Automate it**: add a schedule, a webhook for CI or GitHub, or an API token,
-   and a notification so people hear when a run fails or runs long.
+   and a notification so people hear when a run fails or runs long. For work that
+   mustn't overlap, like backups, let the runbook run **one at a time**; turn a
+   runbook **off** to stop everything from starting it.
 
 How steps run:
 
@@ -159,8 +161,8 @@ The full guide is [docs/hosts.md](docs/hosts.md).
   the exact commands:
 
   ```bash
-  curl -fLO https://opskills.example.com/downloads/opskills-agent_0.24.0_amd64.deb
-  sudo apt install ./opskills-agent_0.24.0_amd64.deb
+  curl -fLO https://opskills.example.com/downloads/opskills-agent_0.25.0_amd64.deb
+  sudo apt install ./opskills-agent_0.25.0_amd64.deb
   sudo opskills-agent enroll --server https://opskills.example.com --token <token> --tags web,prod
   sudo systemctl enable --now opskills-agent
   ```
@@ -247,7 +249,11 @@ The full guide is [docs/hosts.md](docs/hosts.md).
 - The package listens on `127.0.0.1` by default. To reach OpSkills from other
   machines, put it behind a reverse proxy with HTTPS and set
   `server.public_url = "https://..."` so the session cookie is marked `Secure`, or
-  use an SSH tunnel.
+  use an SSH tunnel. [HTTPS behind a reverse proxy](docs/install.md#https-behind-a-reverse-proxy)
+  has tested examples.
+- The web app's pages can't be framed by other sites and load nothing from elsewhere
+  (`X-Frame-Options`, a `Content-Security-Policy`), and API answers are marked
+  `no-store`, so browsers and proxies don't keep them.
 
 ### Reporting a vulnerability
 
@@ -314,7 +320,7 @@ release before it's removed.
 | `GET`, `POST /workspaces`, `GET`, `PUT`, `DELETE /workspaces/{slug}` | Workspaces; members under `/workspaces/{slug}/members`. See [Workspaces](docs/workspaces.md#api) |
 | `GET /audit?q=&action=&actor=&workspace=&before=&limit=` | The audit log, newest first (server admins); `next` continues it. `GET /workspaces/{slug}/audit` for a workspace's Admins. See [Audit log](docs/audit.md) |
 | `GET /runbooks`, `POST /runbooks` | List and create runbooks |
-| `GET`, `PUT`, `DELETE /runbooks/{id}` | Read, replace and delete a runbook |
+| `GET`, `PUT`, `DELETE /runbooks/{id}` | Read, replace and delete a runbook. `enabled: false` turns it off; `one_at_a_time: true` refuses a start while a run of it is still going ([both](docs/runbooks.md#on-and-off-and-one-run-at-a-time)) |
 | `GET /runbooks/{id}/schedules` | Each schedule's next times, last run and last error |
 | `POST /schedules/preview` | The next times a cron expression fires in a time zone: `{"cron": "0 3 * * *", "timezone": "UTC"}` |
 | `GET`, `POST /runbooks/{id}/webhooks` | List a runbook's webhooks with recent deliveries, and create one (the URL, and signing secret if any, are returned once) |
@@ -325,7 +331,7 @@ release before it's removed.
 | `GET /notifications/settings` | Whether email is set up, where (`config`, `settings` or `off`), and the sender |
 | `POST /notifications/test` | Send a test message: `{"webhook": "https://...", "headers": [...], "auth": {...}, "body": "..."}` or `{"email": ["a@example.com"]}` |
 | `GET /runs/{id}/notifications` | The notifications sent about a run and whether each got through |
-| `POST /runbooks/{id}/runs` | Start a run; body `{"inputs": {...}}` when the runbook has inputs |
+| `POST /runbooks/{id}/runs` | Start a run; body `{"inputs": {...}}` when the runbook has inputs. `409` when the runbook is off, or runs one at a time and a run is still going |
 | `GET /runs`, `GET /runs/{id}` | List runs, newest first, filtered by `runbook_id`, `status`, `trigger`, `user`, `host`, `since`, `until`, `q` and paged with `before`; read one. See [Run history](docs/history.md#api) |
 | `GET /runs/stats` | Counts, success rate, durations and runs per day for the same filters |
 | `DELETE /runs/{id}`, `POST /runs/delete` | Delete a finished run (Editors), or many (Admins) |
@@ -466,6 +472,12 @@ npm run deploy     # deploy to Cloudflare (requires `npx wrangler login`)
 
 OpSkills is open source under the [GNU Affero General Public License v3.0 only](LICENSE)
 (`AGPL-3.0-only`). See [NOTICE](NOTICE).
+
+**No warranty.** OpSkills is free software, distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY
+or FITNESS FOR A PARTICULAR PURPOSE. It is provided "as is", and you run it at your own
+risk: test runbooks before you point them at machines that matter. Sections 15 and 16
+of the [license](LICENSE) have the full terms.
 
 - Running OpSkills for your own team, changed or not, needs nothing more than the license
   already gives you. Your runbooks, scripts and API integrations are yours and aren't

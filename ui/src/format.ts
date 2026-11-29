@@ -66,3 +66,12 @@ export function size(bytes: number): string {
   }
   return `${n >= 10 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
 }
+
+/** Seconds as the shortest duration that says the same: 28800 is "8h", 90 is "90s". */
+export function durationText(seconds: number): string {
+  if (seconds <= 0) return "";
+  for (const [unit, size] of [["d", 86400], ["h", 3600], ["m", 60]] as const) {
+    if (seconds % size === 0) return `${seconds / size}${unit}`;
+  }
+  return `${seconds}s`;
+}
