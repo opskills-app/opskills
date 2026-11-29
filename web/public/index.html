@@ -178,15 +178,35 @@
     .stat b { display: block; font-size: 22px; letter-spacing: -0.02em; }
     .stat span { font-size: 13px; color: var(--muted); }
 
-    .features { display: grid; gap: 20px; margin-top: 40px; }
-    @media (min-width: 700px) { .features { grid-template-columns: repeat(2, 1fr); } }
-    @media (min-width: 1040px) { .features { grid-template-columns: repeat(3, 1fr); } }
-    .feature { padding: 30px; }
-    .feature h3 { margin: 22px 0 8px; font-size: 18px; letter-spacing: -0.01em; }
-    .feature p { margin: 0; font-size: 14px; color: var(--muted); }
+    /* Features, by area: a row of tabs, and for each a list next to a screenshot. */
+    .ftabs { display: flex; gap: 4px; margin-top: 36px; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: none; }
+    .ftabs::-webkit-scrollbar { display: none; }
+    .ftab {
+      flex: none; border: 0; border-bottom: 3px solid transparent; margin-bottom: -1px; cursor: pointer; padding: 12px 18px;
+      font: 600 16px "Poppins", sans-serif; color: var(--muted); background: transparent; border-radius: 10px 10px 0 0;
+    }
+    .ftab:hover { color: var(--ink); }
+    .ftab[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--accent); }
+    .ftab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+    .fpanel { display: grid; grid-template-columns: minmax(0, 1fr); gap: 28px; margin-top: 24px; padding: 28px 22px; align-items: start; }
+    .fpanel[hidden] { display: none; }
+    @media (min-width: 640px) { .fpanel { padding: 36px; } }
+    @media (min-width: 980px) { .fpanel { grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 44px; padding: 44px; } }
+    .fpanel-title { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+    .fpanel-blurb { margin: 6px 0 0; font-size: 15px; color: var(--muted); }
+    .flist { list-style: none; margin: 26px 0 0; padding: 0; display: grid; gap: 22px; }
+    .flist li { display: flex; gap: 16px; }
+    .flist .bubble { width: 44px; height: 44px; }
+    .flist .bubble svg { width: 20px; height: 20px; }
+    .flist h3 { margin: 0 0 4px; font-size: 16px; letter-spacing: -0.01em; }
+    .flist p { margin: 0; font-size: 14px; color: var(--muted); }
+    .fshot { margin: 0; min-width: 0; }
+    .fshot .frame { border-radius: 16px; box-shadow: 0 24px 60px -30px rgb(40 20 120 / 0.35); }
+    .fshot .frame .bar { padding: 9px 12px; }
+    .fshot .frame .bar i { width: 8px; height: 8px; }
+    .fshot img { display: block; width: 100%; height: auto; }
+    .fshot figcaption { margin-top: 4px; font-size: 14px; }
     .avail { display: inline-block; margin: -2px 0 10px; padding: 2px 9px; border-radius: 999px; font-size: 11px; font-weight: 600; }
-    .avail.now { background: var(--mint); color: var(--mint-ink); }
-    .avail.soon { background: var(--surface-2); color: var(--muted); }
     .avail.free { background: var(--accent); color: var(--accent-ink); }
     .spotlight { display: grid; gap: 24px; margin-top: 40px; padding: 34px; align-items: center; }
     @media (min-width: 900px) { .spotlight { grid-template-columns: 1.6fr 1fr; gap: 40px; padding: 40px 44px; } }
@@ -373,14 +393,115 @@
         <div class="section-head">
           <div class="eyebrow">Features</div>
           <h2>Everything a runbook needs, nothing it doesn't</h2>
-          <p>Write a procedure once, then let anyone on the team run it safely, with the guardrails built in. Everything below is in the free, open source edition.</p>
+          <p>Write a procedure once, then let anyone on the team run it safely, with the guardrails built in. Pick an area to see what's in it. All of it is in the free, open source edition.</p>
+        </div>
+        <div class="ftabs" role="tablist" aria-label="Features by area">
+          <button class="ftab" role="tab" id="ftab-runbooks" aria-controls="features-runbooks" aria-selected="true">Runbooks</button>
+          <button class="ftab" role="tab" id="ftab-hosts" aria-controls="features-hosts" aria-selected="false" tabindex="-1">Hosts</button>
+          <button class="ftab" role="tab" id="ftab-automation" aria-controls="features-automation" aria-selected="false" tabindex="-1">Automation</button>
+          <button class="ftab" role="tab" id="ftab-teams" aria-controls="features-teams" aria-selected="false" tabindex="-1">Teams</button>
+          <button class="ftab" role="tab" id="ftab-operations" aria-controls="features-operations" aria-selected="false" tabindex="-1">Operations</button>
+        </div>
+        <div class="card fpanel" role="tabpanel" id="features-runbooks" aria-labelledby="ftab-runbooks">
+          <div>
+            <h3 class="fpanel-title">Runbooks</h3>
+            <p class="fpanel-blurb">Write the procedure once, with the guardrails built in.</p>
+            <ul class="flist">
+              <li><span class="bubble mint"><svg aria-hidden="true"><use href="#i-code"/></svg></span><div><h3>Runbooks with inputs</h3><p>Typed inputs and choice lists, steps that run commands, copy files or call other runbooks, retries and timeouts per step, and your choice of what a failed step does.</p></div></li>
+              <li><span class="bubble pink"><svg aria-hidden="true"><use href="#i-hand"/></svg></span><div><h3>Approval gates</h3><p>Pause a run until the right people sign off, never the person who started it, then continue exactly where it stopped. Every answer is recorded.</p></div></li>
+              <li><span class="bubble violet"><svg aria-hidden="true"><use href="#i-key"/></svg></span><div><h3>Built-in vault</h3><p>SSH keys, passwords and tokens in folders, encrypted at rest, never shown again, masked in every log. Share a secret with the teams you choose, or pick one by environment.</p></div></li>
+            </ul>
+          </div>
+          <figure class="fshot">
+            <div class="frame">
+              <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+              <img src="/guides/img/first-runbook/run.webp" width="1600" height="1000" alt="A run of a runbook with three steps, its output streaming live" loading="lazy">
+            </div>
+            <figcaption><a class="spot-link" href="/guides/first-runbook/">Guide: Write and run your first runbook <svg aria-hidden="true"><use href="#i-arrow"/></svg></a></figcaption>
+          </figure>
+        </div>
+        <div class="card fpanel" role="tabpanel" id="features-hosts" aria-labelledby="ftab-hosts">
+          <div>
+            <h3 class="fpanel-title">Hosts</h3>
+            <p class="fpanel-blurb">Run on your machines, one or a thousand, with or without an agent.</p>
+            <ul class="flist">
+              <li><span class="bubble violet"><svg aria-hidden="true"><use href="#i-box"/></svg></span><div><h3>An agent, no open ports</h3><p>Install a small agent from a .deb or .rpm and enroll it with a one-time token. It connects out over HTTPS: no open ports, no keys to hand out.</p></div></li>
+              <li><span class="bubble amber"><svg aria-hidden="true"><use href="#i-layers"/></svg></span><div><h3>Safe rollouts</h3><p>Run hosts one by one, in parallel or in batches, canary first. Pick hosts by tag, name or filter, stop when one fails, and retry only the hosts that didn't finish.</p></div></li>
+              <li><span class="bubble mint"><svg aria-hidden="true"><use href="#i-terminal"/></svg></span><div><h3>Hosts over SSH</h3><p>Run on machines without the agent over SSH, with keys from the vault and host keys pinned on first contact, so a swapped or spoofed server is refused.</p></div></li>
+              <li><span class="bubble sky"><svg aria-hidden="true"><use href="#i-tag"/></svg></span><div><h3>Inventory and attributes</h3><p>Pull hosts and attributes like env and region from a list, your CMDB's URL or a program, and tag hosts by rules. A source that fails says so and keeps its last hosts.</p></div></li>
+              <li><span class="bubble amber"><svg aria-hidden="true"><use href="#i-cloud"/></svg></span><div><h3>Cloud inventory</h3><p>Install the open-source EC2 plugin from Settings and list your instances as hosts, with their AWS tags as attributes, across regions and accounts.</p></div></li>
+            </ul>
+          </div>
+          <figure class="fshot">
+            <div class="frame">
+              <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+              <img src="/guides/img/many-hosts/rolling.webp" width="1600" height="1000" alt="A rollout in progress: the canary host is done, and the run waits before the next hosts" loading="lazy">
+            </div>
+            <figcaption><a class="spot-link" href="/guides/many-hosts/">Guide: Run a runbook on many hosts <svg aria-hidden="true"><use href="#i-arrow"/></svg></a></figcaption>
+          </figure>
+        </div>
+        <div class="card fpanel" role="tabpanel" id="features-automation" aria-labelledby="ftab-automation">
+          <div>
+            <h3 class="fpanel-title">Automation</h3>
+            <p class="fpanel-blurb">Let runbooks start by themselves, and hear how they went.</p>
+            <ul class="flist">
+              <li><span class="bubble violet"><svg aria-hidden="true"><use href="#i-clock"/></svg></span><div><h3>Schedules and webhooks</h3><p>Run on a cron schedule in any time zone, once at a set time, or when your CI or GitHub calls a signed webhook.</p></div></li>
+              <li><span class="bubble sky"><svg aria-hidden="true"><use href="#i-bell"/></svg></span><div><h3>Notifications</h3><p>Hear when a run starts, succeeds, fails or runs slow: by email, in Slack, Mattermost, Google Chat or Discord, or as your own JSON to any webhook.</p></div></li>
+              <li><span class="bubble mint"><svg aria-hidden="true"><use href="#i-plug"/></svg></span><div><h3>API tokens</h3><p>Start runs and manage runbooks from scripts and CI. Tokens are shown once, stored as a hash, revoked instantly, and act with their owner's role.</p></div></li>
+              <li><span class="bubble pink"><svg aria-hidden="true"><use href="#i-shield"/></svg></span><div><h3>One run at a time</h3><p>Let a runbook refuse to start while a run of it is still going, so backups and deploys never overlap. Or turn a runbook off, and nothing starts it.</p></div></li>
+            </ul>
+          </div>
+          <figure class="fshot">
+            <div class="frame">
+              <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+              <img src="/guides/img/schedules/scheduled-run.webp" width="1600" height="1000" alt="A run that a schedule started, with the input values the schedule set" loading="lazy">
+            </div>
+            <figcaption><a class="spot-link" href="/guides/schedules/">Guide: Run a runbook on a schedule <svg aria-hidden="true"><use href="#i-arrow"/></svg></a></figcaption>
+          </figure>
+        </div>
+        <div class="card fpanel" role="tabpanel" id="features-teams" aria-labelledby="ftab-teams">
+          <div>
+            <h3 class="fpanel-title">Teams</h3>
+            <p class="fpanel-blurb">Everyone signs in as themselves and sees what their role allows.</p>
+            <ul class="flist">
+              <li><span class="bubble violet"><svg aria-hidden="true"><use href="#i-login"/></svg></span><div><h3>Single sign-on</h3><p>Okta, Microsoft Entra ID, Google Workspace, Keycloak or any OpenID Connect provider. Free, with no proxy in front.</p></div></li>
+              <li><span class="bubble amber"><svg aria-hidden="true"><use href="#i-grid"/></svg></span><div><h3>Workspaces</h3><p>A space per team, with its own runbooks, runs, vault and hosts. People see only the workspaces they belong to, and a host can serve several.</p></div></li>
+              <li><span class="bubble pink"><svg aria-hidden="true"><use href="#i-users"/></svg></span><div><h3>Users and roles</h3><p>Viewer, Operator, Editor or Admin in each workspace, checked on every request and every API token. Operators run runbooks without seeing their secrets.</p></div></li>
+              <li><span class="bubble sky"><svg aria-hidden="true"><use href="#i-list"/></svg></span><div><h3>Audit log</h3><p>Who changed what, and when: sign-ins, runbooks, runs, hosts, the vault and settings, per workspace. Secret values never appear in it.</p></div></li>
+            </ul>
+          </div>
+          <figure class="fshot">
+            <div class="frame">
+              <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+              <img src="/guides/img/audit-log/audit.webp" width="1600" height="1000" alt="The audit log: who signed in, changed a runbook, started a run or changed a role" loading="lazy">
+            </div>
+            <figcaption><a class="spot-link" href="/guides/users/">Guide: Add people and give them roles <svg aria-hidden="true"><use href="#i-arrow"/></svg></a></figcaption>
+          </figure>
+        </div>
+        <div class="card fpanel" role="tabpanel" id="features-operations" aria-labelledby="ftab-operations">
+          <div>
+            <h3 class="fpanel-title">Operations</h3>
+            <p class="fpanel-blurb">Look back at every run, and keep OpSkills itself in good shape.</p>
+            <ul class="flist">
+              <li><span class="bubble sky"><svg aria-hidden="true"><use href="#i-activity"/></svg></span><div><h3>Live runs and history</h3><p>Stream output from every host as it happens, search it and show only errors. Filter every run since day one, and see success rates and durations.</p></div></li>
+              <li><span class="bubble mint"><svg aria-hidden="true"><use href="#i-box"/></svg></span><div><h3>Retention and storage</h3><p>Choose how long runs and their output are kept, per workspace, and keep output in an S3-compatible bucket instead of on the server.</p></div></li>
+              <li><span class="bubble amber"><svg aria-hidden="true"><use href="#i-shield"/></svg></span><div><h3>Prometheus metrics</h3><p>Runs, durations, hosts online and more, behind a token and on a port of their own, ready for your alerts.</p></div></li>
+            </ul>
+          </div>
+          <figure class="fshot">
+            <div class="frame">
+              <div class="bar" aria-hidden="true"><i></i><i></i><i></i></div>
+              <img src="/guides/img/history/runs.webp" width="1600" height="1000" alt="The Runs page: filters, success rate, typical duration and runs per day" loading="lazy">
+            </div>
+            <figcaption><a class="spot-link" href="/guides/history/">Guide: Find runs and keep the history tidy <svg aria-hidden="true"><use href="#i-arrow"/></svg></a></figcaption>
+          </figure>
         </div>
         <article class="card spotlight">
           <div>
             <span class="avail free">Free in the open source edition</span>
             <h3>Single sign-on with your identity provider</h3>
             <p>Let your team sign in with Okta, Microsoft Entra ID, Google Workspace, Keycloak or any OpenID Connect provider, set up in minutes under Settings &gt; Sign-in. No enterprise license and no proxy in front: OpSkills checks every sign-in itself and never trusts identity headers. Accounts link by the provider's own id, people from your email domains can get an account on their first sign-in, and you can keep passwords for admins only.</p>
-            <a class="spot-link" href="https://github.com/opskills-app/opskills/blob/main/docs/sign-in.md#okta-step-by-step">Set up Okta step by step <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
+            <a class="spot-link" href="/guides/sign-in/">Set up single sign-on step by step <svg aria-hidden="true"><use href="#i-arrow"/></svg></a>
           </div>
           <ul class="providers">
             <li><svg aria-hidden="true"><use href="#i-login"/></svg>Okta</li>
@@ -389,23 +510,6 @@
             <li><svg aria-hidden="true"><use href="#i-login"/></svg>Keycloak, Authentik and other OpenID Connect providers</li>
           </ul>
         </article>
-        <div class="features">
-          <article class="card feature"><span class="bubble violet"><svg aria-hidden="true"><use href="#i-box"/></svg></span><h3>An agent, no open ports</h3><span class="avail now">Available now</span><p>Install a small agent from a .deb or .rpm and enroll it with a one-time token. It connects out over HTTPS: no open ports, no keys to hand out.</p></article>
-          <article class="card feature"><span class="bubble sky"><svg aria-hidden="true"><use href="#i-activity"/></svg></span><h3>Live runs and history</h3><span class="avail now">Available now</span><p>Stream output from every host as it happens, search it and show only errors. Filter every run since day one, see success rates and durations, choose how long runs are kept, and scrape it all with Prometheus.</p></article>
-          <article class="card feature"><span class="bubble mint"><svg aria-hidden="true"><use href="#i-code"/></svg></span><h3>Runbooks with inputs</h3><span class="avail now">Available now</span><p>Typed inputs and choice lists, steps that run commands, copy files or call other runbooks, retries and timeouts per step, and your choice of what a failed step does.</p></article>
-          <article class="card feature"><span class="bubble amber"><svg aria-hidden="true"><use href="#i-layers"/></svg></span><h3>Safe rollouts</h3><span class="avail now">Available now</span><p>Run hosts one by one, in parallel or in batches, canary first. Pick hosts by tag, name or filter, stop when one fails, and retry only the hosts that didn't finish.</p></article>
-          <article class="card feature"><span class="bubble pink"><svg aria-hidden="true"><use href="#i-key"/></svg></span><h3>Built-in vault</h3><span class="avail now">Available now</span><p>SSH keys, passwords and tokens in folders, encrypted at rest, never shown again, masked in every log. Share a secret with the teams you choose, or pick one by environment.</p></article>
-          <article class="card feature"><span class="bubble violet"><svg aria-hidden="true"><use href="#i-clock"/></svg></span><h3>Schedules and webhooks</h3><span class="avail now">Available now</span><p>Run on a cron schedule in any time zone, once at a set time, or when your CI or GitHub calls a signed webhook.</p></article>
-          <article class="card feature"><span class="bubble sky"><svg aria-hidden="true"><use href="#i-bell"/></svg></span><h3>Notifications</h3><span class="avail now">Available now</span><p>Hear when a run starts, succeeds, fails or runs slow: by email, in Slack, Mattermost, Google Chat or Discord, or as your own JSON to any webhook.</p></article>
-          <article class="card feature"><span class="bubble mint"><svg aria-hidden="true"><use href="#i-plug"/></svg></span><h3>API tokens</h3><span class="avail now">Available now</span><p>Start runs and manage runbooks from scripts and CI. Tokens are shown once, stored as a hash, revoked instantly, and act with their owner's role.</p></article>
-          <article class="card feature"><span class="bubble amber"><svg aria-hidden="true"><use href="#i-grid"/></svg></span><h3>Workspaces</h3><span class="avail now">Available now</span><p>A space per team, with its own runbooks, runs, vault and hosts. People see only the workspaces they belong to, and a host can serve several.</p></article>
-          <article class="card feature"><span class="bubble pink"><svg aria-hidden="true"><use href="#i-users"/></svg></span><h3>Users and roles</h3><span class="avail now">Available now</span><p>Viewer, Operator, Editor or Admin in each workspace, checked on every request and every API token. Operators run runbooks without seeing their secrets.</p></article>
-          <article class="card feature"><span class="bubble violet"><svg aria-hidden="true"><use href="#i-list"/></svg></span><h3>Audit log</h3><span class="avail now">Available now</span><p>Who changed what, and when: sign-ins, runbooks, runs, hosts, the vault and settings, per workspace. Secret values never appear in it.</p></article>
-          <article class="card feature"><span class="bubble sky"><svg aria-hidden="true"><use href="#i-tag"/></svg></span><h3>Inventory and attributes</h3><span class="avail now">Available now</span><p>Pull hosts and attributes like env and region from a list, your CMDB's URL or a program, and tag hosts by rules. A source that fails says so and keeps its last hosts.</p></article>
-          <article class="card feature"><span class="bubble mint"><svg aria-hidden="true"><use href="#i-terminal"/></svg></span><h3>Hosts over SSH</h3><span class="avail now">Available now</span><p>Run on machines without the agent over SSH, with keys from the vault and host keys pinned on first contact, so a swapped or spoofed server is refused.</p></article>
-          <article class="card feature"><span class="bubble amber"><svg aria-hidden="true"><use href="#i-cloud"/></svg></span><h3>Cloud inventory</h3><span class="avail now">Available now</span><p>Install the open-source EC2 plugin from Settings and list your instances as hosts, with their AWS tags as attributes, across regions and accounts.</p></article>
-          <article class="card feature"><span class="bubble pink"><svg aria-hidden="true"><use href="#i-hand"/></svg></span><h3>Approval gates</h3><span class="avail now">Available now</span><p>Pause a run until the right people sign off, never the person who started it, then continue exactly where it stopped. Every answer is recorded.</p></article>
-        </div>
       </div>
     </section>
 
@@ -591,23 +695,31 @@ sudo systemctl start opskills</pre></div>
   </footer>
 
   <script>
-    var tabs = Array.prototype.slice.call(document.querySelectorAll('[role="tab"]'));
-    function selectTab(tab) {
-      tabs.forEach(function (t) {
-        var on = t === tab;
-        t.setAttribute("aria-selected", on ? "true" : "false");
-        t.tabIndex = on ? 0 : -1;
-        document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+    // Tabs: each list on its own. Arrow keys, Home and End move between a list's tabs.
+    document.querySelectorAll('[role="tablist"]').forEach(function (list) {
+      var tabs = Array.prototype.slice.call(list.querySelectorAll('[role="tab"]'));
+      function select(tab) {
+        tabs.forEach(function (t) {
+          var on = t === tab;
+          t.setAttribute("aria-selected", on ? "true" : "false");
+          t.tabIndex = on ? 0 : -1;
+          document.getElementById(t.getAttribute("aria-controls")).hidden = !on;
+        });
+      }
+      tabs.forEach(function (tab, i) {
+        tab.addEventListener("click", function () { select(tab); });
+        tab.addEventListener("keydown", function (e) {
+          var to = { ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i + tabs.length - 1) % tabs.length, Home: 0, End: tabs.length - 1 }[e.key];
+          if (to === undefined) return;
+          e.preventDefault();
+          select(tabs[to]);
+          tabs[to].focus();
+        });
       });
-    }
-    tabs.forEach(function (tab, i) {
-      tab.addEventListener("click", function () { selectTab(tab); });
-      tab.addEventListener("keydown", function (e) {
-        if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
-        var next = tabs[(i + (e.key === "ArrowRight" ? 1 : tabs.length - 1)) % tabs.length];
-        selectTab(next);
-        next.focus();
-      });
+      // Without scripts every panel shows; with them, the chosen one, or the one a link names.
+      function named() { return tabs.filter(function (t) { return "#" + t.getAttribute("aria-controls") === location.hash; })[0]; }
+      select(named() || tabs.filter(function (t) { return t.getAttribute("aria-selected") === "true"; })[0] || tabs[0]);
+      window.addEventListener("hashchange", function () { var t = named(); if (t) select(t); });
     });
     document.querySelectorAll("[data-copy]").forEach(function (btn) {
       btn.addEventListener("click", function () {
