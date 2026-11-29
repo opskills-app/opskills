@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 Website: [opskills.app](https://opskills.app)
 
-> **Status:** v0.20.0 preview. Sign in, keep secrets in an encrypted vault, enroll
+> **Status:** v0.21.0 preview. Sign in, keep secrets in an encrypted vault, enroll
 > your Linux hosts with the OpSkills agent (`.deb` and `.rpm`), write runbooks with
 > inputs, retries, file copies and calls to other runbooks, and run them on the
 > server or on your hosts, by hand, on a schedule, from a webhook or with an API
@@ -38,7 +38,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.20.0
+  opskills/opskills:0.21.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -50,13 +50,13 @@ use the included [`compose.yaml`](compose.yaml): `docker compose up -d`.
 ### Debian and Ubuntu
 
 ```bash
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.20.0/opskills_0.20.0_amd64.deb
-sudo apt install ./opskills_0.20.0_amd64.deb
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.21.0/opskills_0.21.0_amd64.deb
+sudo apt install ./opskills_0.21.0_amd64.deb
 sudo systemctl start opskills
 sudo journalctl -u opskills | grep 'Admin password'
 ```
 
-Then open http://localhost:8080 on that machine and sign in as `admin`. Use `opskills_0.20.0_arm64.deb`
+Then open http://localhost:8080 on that machine and sign in as `admin`. Use `opskills_0.21.0_arm64.deb`
 on ARM servers (`dpkg --print-architecture` tells you which). All downloads and
 checksums are on the [releases page](https://github.com/opskills-app/opskills/releases/latest).
 The package installs a sandboxed systemd service that runs as the `opskills`
@@ -121,6 +121,11 @@ How steps run:
   and why a step failed), one step or one host, and downloads what's shown as text.
   A runbook can keep stdout and stderr in their exact order, and hide more text (like
   `password=\S+`) with regular expressions.
+- The Runs page filters the whole history by period, runbook, status, trigger and text,
+  and shows the success rate, typical and slowest durations and runs per day. Editors
+  delete runs, Admins many at once. Runs are kept until deleted, unless an Admin sets
+  how long to keep them (and their output, which can go sooner). See
+  [Run history](docs/history.md).
 
 The full guide to step types, inputs, run values, step options and failure handling is
 [docs/runbooks.md](docs/runbooks.md).
@@ -144,8 +149,8 @@ The full guide is [docs/hosts.md](docs/hosts.md).
   the exact commands:
 
   ```bash
-  curl -fLO https://opskills.example.com/downloads/opskills-agent_0.20.0_amd64.deb
-  sudo apt install ./opskills-agent_0.20.0_amd64.deb
+  curl -fLO https://opskills.example.com/downloads/opskills-agent_0.21.0_amd64.deb
+  sudo apt install ./opskills-agent_0.21.0_amd64.deb
   sudo opskills-agent enroll --server https://opskills.example.com --token <token> --tags web,prod
   sudo systemctl enable --now opskills-agent
   ```
@@ -310,7 +315,10 @@ release before it's removed.
 | `POST /notifications/test` | Send a test message: `{"webhook": "https://...", "headers": [...], "auth": {...}, "body": "..."}` or `{"email": ["a@example.com"]}` |
 | `GET /runs/{id}/notifications` | The notifications sent about a run and whether each got through |
 | `POST /runbooks/{id}/runs` | Start a run; body `{"inputs": {...}}` when the runbook has inputs |
-| `GET /runs?runbook_id=&limit=`, `GET /runs/{id}` | List runs, newest first, and read one |
+| `GET /runs`, `GET /runs/{id}` | List runs, newest first, filtered by `runbook_id`, `status`, `trigger`, `user`, `host`, `since`, `until`, `q` and paged with `before`; read one. See [Run history](docs/history.md#api) |
+| `GET /runs/stats` | Counts, success rate, durations and runs per day for the same filters |
+| `DELETE /runs/{id}`, `POST /runs/delete` | Delete a finished run (Editors), or many (Admins) |
+| `GET /workspaces/{slug}/history`, `PUT /workspaces/{slug}/retention`, `GET`, `PUT /settings/retention` | Space used and how long runs are kept, per workspace (Admins) and the server default (server admins) |
 | `GET /runs/{id}/logs` | Output lines, filtered by `step`, `host`, `stream`, `errors`, `q`, and paged with `after`, `before` or `tail`; see [Output](docs/runbooks.md#reading-output-through-the-api) |
 | `GET /runs/{id}/logs.txt` | The same lines as a text file (`raw=true` for the text alone) |
 | `GET /runs/{id}/events` | Live run updates and output as Server-Sent Events |
