@@ -62,15 +62,78 @@
     </div>
   </header>
 
-  <main class="wrap">
-    <div class="crumbs"><a href="/guides/">Guides</a> &rsaquo; Teams</div>
-    <div class="guide">
-      <article>
-        <h1>Sign in with your identity provider</h1>
-        <p class="lede">People can sign in with the identity provider your company already uses, like Okta, Entra ID or Google, through OpenID Connect. Here Acme's provider is set up, and Maria signs in with it for the first time.</p>
-        <div class="facts"><span>About 15 minutes</span><span>Server admin</span></div>
-        <div class="need"><b>You'll need</b><ul><li>An identity provider that speaks OpenID Connect, and the right to add an app there.</li><li>OpSkills reachable at its public address, set as <code>server.public_url</code> (see <a href="https://github.com/opskills-app/opskills/blob/main/docs/install.md">the install guide</a>).</li></ul></div>
-        <div class="steps">
+  <main class="wrap docs">
+    <button class="side-toggle" type="button" aria-expanded="false" aria-controls="side">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      Browse guides
+    </button>
+    <noscript><style>.side { display: block; }</style></noscript>
+    <nav class="side" id="side" aria-label="All guides">
+      <a class="side-home" href="/guides/">Guides home</a>
+      <label class="side-filter"><span class="sr-only">Filter guides</span><input id="guide-filter" type="search" placeholder="Filter guides" autocomplete="off" spellcheck="false"></label>
+      <details class="side-group">
+        <summary>Getting started</summary>
+        <ul>
+          <li><a href="/guides/install/">Install OpSkills and sign in</a></li>
+          <li><a href="/guides/first-runbook/">Write and run your first runbook</a></li>
+          <li><a href="/guides/inputs-and-secrets/">Inputs and secrets</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Hosts</summary>
+        <ul>
+          <li><a href="/guides/add-hosts/">Add hosts with the agent</a></li>
+          <li><a href="/guides/many-hosts/">Run a runbook on many hosts</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Inventory</summary>
+        <ul>
+          <li><a href="/guides/inventory/">Describe your hosts with an inventory</a></li>
+          <li><a href="/guides/ssh-hosts/">Reach hosts over SSH, without the agent</a></li>
+          <li><a href="/guides/ec2/">List your EC2 instances as hosts</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Automation</summary>
+        <ul>
+          <li><a href="/guides/schedules/">Run a runbook on a schedule</a></li>
+          <li><a href="/guides/run-control/">Keep runs from overlapping, or turn a runbook off</a></li>
+          <li><a href="/guides/webhooks/">Start runs from CI with a webhook</a></li>
+          <li><a href="/guides/notifications/">Get notified in chat and by email</a></li>
+          <li><a href="/guides/api-tokens/">Automate with API tokens</a></li>
+        </ul>
+      </details>
+      <details class="side-group" open>
+        <summary>Teams</summary>
+        <ul>
+          <li><a href="/guides/users/">Add people and give them roles</a></li>
+          <li><a href="/guides/workspaces/">Give each team its own workspace</a></li>
+          <li><a href="/guides/audit-log/">See who did what in the audit log</a></li>
+          <li><a href="/guides/sign-in/" aria-current="page">Sign in with your identity provider</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Operations</summary>
+        <ul>
+          <li><a href="/guides/approvals/">Ask for approval before a risky step</a></li>
+          <li><a href="/guides/history/">Find runs and keep the history tidy</a></li>
+          <li><a href="/guides/metrics/">Watch OpSkills with Prometheus</a></li>
+          <li><a href="/guides/output-storage/">Keep run output in a bucket</a></li>
+        </ul>
+      </details>
+      <p class="side-empty" hidden>No guide matches.</p>
+      <a class="side-ref" href="https://github.com/opskills-app/opskills/tree/main/docs">Reference docs on GitHub</a>
+    </nav>
+    <div class="doc">
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="/guides/">Guides</a><span aria-hidden="true">&rsaquo;</span><a href="/guides/#teams">Teams</a><span aria-hidden="true">&rsaquo;</span><span aria-current="page">Sign in with your identity provider</span></nav>
+      <div class="guide">
+        <article>
+          <h1>Sign in with your identity provider</h1>
+          <p class="lede">People can sign in with the identity provider your company already uses, like Okta, Entra ID or Google, through OpenID Connect. Here Acme's provider is set up, and Maria signs in with it for the first time.</p>
+          <div class="facts"><span>About 15 minutes</span><span>Server admin</span></div>
+          <div class="need"><b>You'll need</b><ul><li>An identity provider that speaks OpenID Connect, and the right to add an app there.</li><li>OpSkills reachable at its public address, set as <code>server.public_url</code> (see <a href="https://github.com/opskills-app/opskills/blob/main/docs/install.md">the install guide</a>).</li></ul></div>
+          <div class="steps">
         <section class="step" id="provider">
           <h2>Add OpSkills to your provider</h2>
           <p>Under <b>Settings &gt; Sign-in</b>, copy the redirect URL. At your provider, create a web app for OpenID Connect with the authorization code flow and that redirect URL. You get a client ID and a client secret.</p>
@@ -107,21 +170,26 @@
           </figure>
           <div class="note">Roles stay in OpSkills: groups at the provider don't become roles. When someone leaves, remove them in OpSkills too; disabling them only at the provider ends their access when their session expires.</div>
         </section>
-        </div>
-        <div class="next">
-          <h2>Next</h2>
-          <ul><li><a href="/guides/">All guides</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/sign-in.md#okta-step-by-step">Okta, step by step, and troubleshooting sign-in</a></li></ul>
-        </div>
-      </article>
-      <aside aria-label="On this page">
-        <b>On this page</b>
-        <ol>
+          </div>
+          <div class="next">
+            <h2>Related</h2>
+            <ul><li><a href="/guides/">All guides</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/sign-in.md#okta-step-by-step">Okta, step by step, and troubleshooting sign-in</a></li></ul>
+          </div>
+        <nav class="pager" aria-label="Previous and next guide">
+          <a class="prev" href="/guides/audit-log/"><span>Previous</span><b>See who did what in the audit log</b></a>
+          <a class="following" href="/guides/approvals/"><span>Next</span><b>Ask for approval before a risky step</b></a>
+        </nav>
+        </article>
+        <aside aria-label="On this page">
+          <b>On this page</b>
+          <ol>
             <li><a href="#provider">Add OpSkills to your provider</a></li>
             <li><a href="#settings">Fill in the settings</a></li>
             <li><a href="#button">Sign in with it</a></li>
             <li><a href="#linked">Linked accounts</a></li>
-        </ol>
-      </aside>
+          </ol>
+        </aside>
+      </div>
     </div>
   </main>
 

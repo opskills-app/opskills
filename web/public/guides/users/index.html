@@ -62,15 +62,78 @@
     </div>
   </header>
 
-  <main class="wrap">
-    <div class="crumbs"><a href="/guides/">Guides</a> &rsaquo; Teams</div>
-    <div class="guide">
-      <article>
-        <h1>Add people and give them roles</h1>
-        <p class="lede">Everyone who uses OpSkills signs in as themselves, and their role decides what they can do. Here an admin adds an on-call engineer who may run runbooks but not change them.</p>
-        <div class="facts"><span>About 5 minutes</span><span>Server admin</span></div>
-        <div class="need"><b>You'll need</b><ul><li>OpSkills installed and signed in as <code>admin</code> (<a href="/guides/install/">Install OpSkills and sign in</a>).</li></ul></div>
-        <div class="steps">
+  <main class="wrap docs">
+    <button class="side-toggle" type="button" aria-expanded="false" aria-controls="side">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      Browse guides
+    </button>
+    <noscript><style>.side { display: block; }</style></noscript>
+    <nav class="side" id="side" aria-label="All guides">
+      <a class="side-home" href="/guides/">Guides home</a>
+      <label class="side-filter"><span class="sr-only">Filter guides</span><input id="guide-filter" type="search" placeholder="Filter guides" autocomplete="off" spellcheck="false"></label>
+      <details class="side-group">
+        <summary>Getting started</summary>
+        <ul>
+          <li><a href="/guides/install/">Install OpSkills and sign in</a></li>
+          <li><a href="/guides/first-runbook/">Write and run your first runbook</a></li>
+          <li><a href="/guides/inputs-and-secrets/">Inputs and secrets</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Hosts</summary>
+        <ul>
+          <li><a href="/guides/add-hosts/">Add hosts with the agent</a></li>
+          <li><a href="/guides/many-hosts/">Run a runbook on many hosts</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Inventory</summary>
+        <ul>
+          <li><a href="/guides/inventory/">Describe your hosts with an inventory</a></li>
+          <li><a href="/guides/ssh-hosts/">Reach hosts over SSH, without the agent</a></li>
+          <li><a href="/guides/ec2/">List your EC2 instances as hosts</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Automation</summary>
+        <ul>
+          <li><a href="/guides/schedules/">Run a runbook on a schedule</a></li>
+          <li><a href="/guides/run-control/">Keep runs from overlapping, or turn a runbook off</a></li>
+          <li><a href="/guides/webhooks/">Start runs from CI with a webhook</a></li>
+          <li><a href="/guides/notifications/">Get notified in chat and by email</a></li>
+          <li><a href="/guides/api-tokens/">Automate with API tokens</a></li>
+        </ul>
+      </details>
+      <details class="side-group" open>
+        <summary>Teams</summary>
+        <ul>
+          <li><a href="/guides/users/" aria-current="page">Add people and give them roles</a></li>
+          <li><a href="/guides/workspaces/">Give each team its own workspace</a></li>
+          <li><a href="/guides/audit-log/">See who did what in the audit log</a></li>
+          <li><a href="/guides/sign-in/">Sign in with your identity provider</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Operations</summary>
+        <ul>
+          <li><a href="/guides/approvals/">Ask for approval before a risky step</a></li>
+          <li><a href="/guides/history/">Find runs and keep the history tidy</a></li>
+          <li><a href="/guides/metrics/">Watch OpSkills with Prometheus</a></li>
+          <li><a href="/guides/output-storage/">Keep run output in a bucket</a></li>
+        </ul>
+      </details>
+      <p class="side-empty" hidden>No guide matches.</p>
+      <a class="side-ref" href="https://github.com/opskills-app/opskills/tree/main/docs">Reference docs on GitHub</a>
+    </nav>
+    <div class="doc">
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="/guides/">Guides</a><span aria-hidden="true">&rsaquo;</span><a href="/guides/#teams">Teams</a><span aria-hidden="true">&rsaquo;</span><span aria-current="page">Add people and give them roles</span></nav>
+      <div class="guide">
+        <article>
+          <h1>Add people and give them roles</h1>
+          <p class="lede">Everyone who uses OpSkills signs in as themselves, and their role decides what they can do. Here an admin adds an on-call engineer who may run runbooks but not change them.</p>
+          <div class="facts"><span>About 5 minutes</span><span>Server admin</span></div>
+          <div class="need"><b>You'll need</b><ul><li>OpSkills installed and signed in as <code>admin</code> (<a href="/guides/install/">Install OpSkills and sign in</a>).</li></ul></div>
+          <div class="steps">
         <section class="step" id="add">
           <h2>Add a user</h2>
           <p>Open <b>Settings</b> and, under <b>Users</b>, press <b>Add user</b>. Pick a user name, and optionally an email: with single sign-on set up, their first sign-in there links to this account. Add them to the workspace you're in with a role:</p>
@@ -110,21 +173,26 @@
             <div class="shot"><img src="/guides/img/users/operator-view.webp" alt="The runbook page as maria, an Operator: Run now, but no Edit button, and a shorter menu" width="1600" height="1000" loading="lazy"></div>
           </figure>
         </section>
-        </div>
-        <div class="next">
-          <h2>Next</h2>
-          <ul><li><a href="/guides/workspaces/">Give each team its own workspace</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/users.md">Users and roles in depth: passwords, server admins, the API</a></li></ul>
-        </div>
-      </article>
-      <aside aria-label="On this page">
-        <b>On this page</b>
-        <ol>
+          </div>
+          <div class="next">
+            <h2>Related</h2>
+            <ul><li><a href="/guides/workspaces/">Give each team its own workspace</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/users.md">Users and roles in depth: passwords, server admins, the API</a></li></ul>
+          </div>
+        <nav class="pager" aria-label="Previous and next guide">
+          <a class="prev" href="/guides/api-tokens/"><span>Previous</span><b>Automate with API tokens</b></a>
+          <a class="following" href="/guides/workspaces/"><span>Next</span><b>Give each team its own workspace</b></a>
+        </nav>
+        </article>
+        <aside aria-label="On this page">
+          <b>On this page</b>
+          <ol>
             <li><a href="#add">Add a user</a></li>
             <li><a href="#password">Give them their password</a></li>
             <li><a href="#list">Your users</a></li>
             <li><a href="#operator">What an Operator sees</a></li>
-        </ol>
-      </aside>
+          </ol>
+        </aside>
+      </div>
     </div>
   </main>
 

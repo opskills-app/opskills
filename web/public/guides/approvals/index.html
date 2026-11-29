@@ -62,15 +62,78 @@
     </div>
   </header>
 
-  <main class="wrap">
-    <div class="crumbs"><a href="/guides/">Guides</a> &rsaquo; Operations</div>
-    <div class="guide">
-      <article>
-        <h1>Ask for approval before a risky step</h1>
-        <p class="lede">Some steps shouldn't run until a second person has looked. An approval step pauses the run until enough people approve it, or someone rejects it. Here a production deploy waits for someone on call.</p>
-        <div class="facts"><span>About 10 minutes</span><span>Editor role or above to add the step; approvers need their role</span></div>
-        <div class="need"><b>You'll need</b><ul><li>A runbook (<a href="/guides/first-runbook/">Write and run your first runbook</a>) and at least two people (<a href="/guides/users/">Add people and give them roles</a>).</li></ul></div>
-        <div class="steps">
+  <main class="wrap docs">
+    <button class="side-toggle" type="button" aria-expanded="false" aria-controls="side">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      Browse guides
+    </button>
+    <noscript><style>.side { display: block; }</style></noscript>
+    <nav class="side" id="side" aria-label="All guides">
+      <a class="side-home" href="/guides/">Guides home</a>
+      <label class="side-filter"><span class="sr-only">Filter guides</span><input id="guide-filter" type="search" placeholder="Filter guides" autocomplete="off" spellcheck="false"></label>
+      <details class="side-group">
+        <summary>Getting started</summary>
+        <ul>
+          <li><a href="/guides/install/">Install OpSkills and sign in</a></li>
+          <li><a href="/guides/first-runbook/">Write and run your first runbook</a></li>
+          <li><a href="/guides/inputs-and-secrets/">Inputs and secrets</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Hosts</summary>
+        <ul>
+          <li><a href="/guides/add-hosts/">Add hosts with the agent</a></li>
+          <li><a href="/guides/many-hosts/">Run a runbook on many hosts</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Inventory</summary>
+        <ul>
+          <li><a href="/guides/inventory/">Describe your hosts with an inventory</a></li>
+          <li><a href="/guides/ssh-hosts/">Reach hosts over SSH, without the agent</a></li>
+          <li><a href="/guides/ec2/">List your EC2 instances as hosts</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Automation</summary>
+        <ul>
+          <li><a href="/guides/schedules/">Run a runbook on a schedule</a></li>
+          <li><a href="/guides/run-control/">Keep runs from overlapping, or turn a runbook off</a></li>
+          <li><a href="/guides/webhooks/">Start runs from CI with a webhook</a></li>
+          <li><a href="/guides/notifications/">Get notified in chat and by email</a></li>
+          <li><a href="/guides/api-tokens/">Automate with API tokens</a></li>
+        </ul>
+      </details>
+      <details class="side-group">
+        <summary>Teams</summary>
+        <ul>
+          <li><a href="/guides/users/">Add people and give them roles</a></li>
+          <li><a href="/guides/workspaces/">Give each team its own workspace</a></li>
+          <li><a href="/guides/audit-log/">See who did what in the audit log</a></li>
+          <li><a href="/guides/sign-in/">Sign in with your identity provider</a></li>
+        </ul>
+      </details>
+      <details class="side-group" open>
+        <summary>Operations</summary>
+        <ul>
+          <li><a href="/guides/approvals/" aria-current="page">Ask for approval before a risky step</a></li>
+          <li><a href="/guides/history/">Find runs and keep the history tidy</a></li>
+          <li><a href="/guides/metrics/">Watch OpSkills with Prometheus</a></li>
+          <li><a href="/guides/output-storage/">Keep run output in a bucket</a></li>
+        </ul>
+      </details>
+      <p class="side-empty" hidden>No guide matches.</p>
+      <a class="side-ref" href="https://github.com/opskills-app/opskills/tree/main/docs">Reference docs on GitHub</a>
+    </nav>
+    <div class="doc">
+      <nav class="crumbs" aria-label="Breadcrumb"><a href="/guides/">Guides</a><span aria-hidden="true">&rsaquo;</span><a href="/guides/#operations">Operations</a><span aria-hidden="true">&rsaquo;</span><span aria-current="page">Ask for approval before a risky step</span></nav>
+      <div class="guide">
+        <article>
+          <h1>Ask for approval before a risky step</h1>
+          <p class="lede">Some steps shouldn't run until a second person has looked. An approval step pauses the run until enough people approve it, or someone rejects it. Here a production deploy waits for someone on call.</p>
+          <div class="facts"><span>About 10 minutes</span><span>Editor role or above to add the step; approvers need their role</span></div>
+          <div class="need"><b>You'll need</b><ul><li>A runbook (<a href="/guides/first-runbook/">Write and run your first runbook</a>) and at least two people (<a href="/guides/users/">Add people and give them roles</a>).</li></ul></div>
+          <div class="steps">
         <section class="step" id="step">
           <h2>Add an approval step</h2>
           <p>In the runbook editor, add a step and pick <b>Wait for approval</b>. Write a message for the approvers; run values like <code>{{ inputs.version }}</code> are filled in. Then choose:</p>
@@ -106,21 +169,26 @@
             <div class="shot"><img src="/guides/img/approvals/approved.webp" alt="The finished run: Approvals, approved by olga with her comment, and all three steps succeeded" width="1600" height="1000" loading="lazy"></div>
           </figure>
         </section>
-        </div>
-        <div class="next">
-          <h2>Next</h2>
-          <ul><li><a href="/guides/history/">Find runs and keep the history tidy</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/runbooks.md#wait-for-approval">Approval steps in depth: rules, the API</a></li></ul>
-        </div>
-      </article>
-      <aside aria-label="On this page">
-        <b>On this page</b>
-        <ol>
+          </div>
+          <div class="next">
+            <h2>Related</h2>
+            <ul><li><a href="/guides/history/">Find runs and keep the history tidy</a></li><li><a href="https://github.com/opskills-app/opskills/blob/main/docs/runbooks.md#wait-for-approval">Approval steps in depth: rules, the API</a></li></ul>
+          </div>
+        <nav class="pager" aria-label="Previous and next guide">
+          <a class="prev" href="/guides/sign-in/"><span>Previous</span><b>Sign in with your identity provider</b></a>
+          <a class="following" href="/guides/history/"><span>Next</span><b>Find runs and keep the history tidy</b></a>
+        </nav>
+        </article>
+        <aside aria-label="On this page">
+          <b>On this page</b>
+          <ol>
             <li><a href="#step">Add an approval step</a></li>
             <li><a href="#waiting">The run waits</a></li>
             <li><a href="#answer">Approve or reject</a></li>
             <li><a href="#record">The record</a></li>
-        </ol>
-      </aside>
+          </ol>
+        </aside>
+      </div>
     </div>
   </main>
 
