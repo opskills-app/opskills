@@ -6,13 +6,13 @@
 //! after copying the file to a backup next to it; a newer one is refused.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, PurgeReport, Retention, RetentionDefault, Role, Run, RunHead, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
+use crate::model::{ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, OutputStore, PurgeReport, Retention, RetentionDefault, Role, Run, RunHead, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
 
 const RUNBOOKS: TableDefinition<&str, &str> = TableDefinition::new("runbooks");
 const RUNS: TableDefinition<&str, &str> = TableDefinition::new("runs");
@@ -56,13 +56,13 @@ const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts")
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 5;
+pub const SCHEMA_VERSION: u64 = 6;
 
 type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -139,6 +139,59 @@ fn migrate_ssh(w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Version 6: output in files. Each ended run's output moves from database rows to a
+/// gzip file in the data folder. Runs still going (interrupted by the stop) keep theirs;
+/// they're marked failed after opening and moved then. The version changes so an older
+/// server, which would show no output for moved runs, refuses the database.
+fn migrate_output(w: &redb::WriteTransaction, data_dir: &Path) -> Result<()> {
+    let dir = data_dir.join(crate::output::DIR);
+    let mut logs = w.open_table(LOGS)?;
+    let mut runs = w.open_table(RUNS)?;
+    let ids = run_ids_with_rows(&logs)?;
+    let (mut moved, mut lines_moved) = (0usize, 0usize);
+    for id in &ids {
+        let Some(json) = runs.get(id.as_str())?.map(|v| v.value().to_string()) else { continue };
+        let mut run: Run = serde_json::from_str(&json)?;
+        if !run.status.is_finished() {
+            continue;
+        }
+        let (start, end) = (format!("{id}/"), format!("{id}/~"));
+        let mut lines = Vec::new();
+        for item in logs.range(start.as_str()..end.as_str())? {
+            if let Ok(l) = serde_json::from_str::<LogLine>(item?.1.value()) {
+                lines.push(l);
+            }
+        }
+        let bytes = crate::output::write_lines(&crate::output::path_for(&dir, id), &lines)?;
+        logs.retain_in(start.as_str()..end.as_str(), |_, _| false)?;
+        run.output_store = Some(OutputStore::File);
+        run.output_bytes = Some(bytes);
+        runs.insert(id.as_str(), serde_json::to_string(&run)?.as_str())?;
+        moved += 1;
+        lines_moved += lines.len();
+        if moved % 1000 == 0 {
+            tracing::info!(runs = moved, of = ids.len(), "moving output to files");
+        }
+    }
+    tracing::info!(runs = moved, lines = lines_moved, dir = %dir.display(), "moved output out of the database");
+    Ok(())
+}
+
+/// The ids of runs that have output rows, in order.
+fn run_ids_with_rows(logs: &impl ReadableTable<&'static str, &'static str>) -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    let mut from = String::new();
+    loop {
+        let next = logs.range(from.as_str()..)?.next().transpose()?.map(|(k, _)| k.value().to_string());
+        let Some(key) = next else { break };
+        let id = key.split('/').next().unwrap_or("").to_string();
+        // Jump past this run's rows: '~' sorts after every digit.
+        from = format!("{id}/~");
+        ids.push(id);
+    }
+    Ok(ids)
+}
+
 fn secret_key(workspace: &str, name: &str) -> String {
     format!("{workspace}/{name}")
 }
@@ -165,6 +218,8 @@ pub struct Session {
 
 pub struct Store {
     db: Database,
+    /// Where ended runs' output files go.
+    output_dir: PathBuf,
 }
 
 fn log_key(run_id: &str, seq: u64) -> String {
@@ -222,7 +277,16 @@ impl Store {
         }
         w.open_table(META)?.insert("schema_version", SCHEMA_VERSION.to_string().as_str())?;
         w.commit()?;
-        Ok(Store { db })
+        if existed && version < 6 {
+            // Output left the database: give the space back.
+            let before = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            if let Err(e) = db.compact(redb::CompactionMode::Balanced) {
+                tracing::warn!(error = %e, "compacting the database failed; it will keep its size");
+            }
+            let after = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+            tracing::info!(before, after, "compacted the database");
+        }
+        Ok(Store { db, output_dir: data_dir.join(crate::output::DIR) })
     }
 
     pub fn schema_version(&self) -> Result<u64> {
@@ -323,18 +387,35 @@ impl Store {
 
     /// The short form of every run in `workspace`, for the retention pass and space use.
     pub fn run_heads(&self, workspace: &str) -> Result<Vec<RunHead>> {
+        self.heads_where(|h| h.workspace == workspace)
+    }
+
+    /// The short form of every run.
+    pub fn all_run_heads(&self) -> Result<Vec<RunHead>> {
+        self.heads_where(|_| true)
+    }
+
+    fn heads_where(&self, keep: impl Fn(&RunHead) -> bool) -> Result<Vec<RunHead>> {
         let r = self.db.begin_read()?;
         let t = r.open_table(RUNS)?;
         let mut out = Vec::new();
         for item in t.iter()? {
             let (_, v) = item?;
             if let Ok(head) = serde_json::from_str::<RunHead>(v.value())
-                && head.workspace == workspace
+                && keep(&head)
             {
                 out.push(RunHead { bytes: v.value().len() as u64, ..head });
             }
         }
         Ok(out)
+    }
+
+    pub fn output_storage(&self) -> Result<crate::model::OutputStorage> {
+        Ok(self.get(SETTINGS, "output_storage")?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default())
+    }
+
+    pub fn put_output_storage(&self, s: &crate::model::OutputStorage) -> Result<()> {
+        self.put(SETTINGS, "output_storage", &serde_json::to_string(s)?)
     }
 
     /// Remove runs with their output and notification results, in one transaction.
@@ -356,6 +437,9 @@ impl Store {
             }
         }
         w.commit()?;
+        for id in ids {
+            let _ = std::fs::remove_file(self.output_path(id));
+        }
         Ok(removed)
     }
 
@@ -373,6 +457,8 @@ impl Store {
                     continue;
                 }
                 run.output_removed_at = Some(at);
+                run.output_store = None;
+                run.output_bytes = None;
                 runs.insert(id.as_str(), serde_json::to_string(&run)?.as_str())?;
                 let (start, end) = (format!("{id}/"), format!("{id}/~"));
                 logs.retain_in(start.as_str()..end.as_str(), |_, _| false)?;
@@ -380,6 +466,9 @@ impl Store {
             }
         }
         w.commit()?;
+        for id in ids {
+            let _ = std::fs::remove_file(self.output_path(id));
+        }
         Ok(removed)
     }
 
@@ -456,66 +545,120 @@ impl Store {
         Ok(())
     }
 
-    /// Lines with a sequence number greater than `after`, up to `limit`.
-    pub fn logs(&self, run_id: &str, after: u64, limit: usize) -> Result<Vec<LogLine>> {
+    /// All of a run's output in order: its rows while it's going, otherwise its file.
+    /// Empty when the output is elsewhere (in the bucket) or was removed.
+    pub fn run_lines(&self, run_id: &str) -> Result<Vec<LogLine>> {
         let r = self.db.begin_read()?;
         let t = r.open_table(LOGS)?;
-        let start = log_key(run_id, after.saturating_add(1));
-        let end = format!("{run_id}/~");
+        let (start, end) = (format!("{run_id}/"), format!("{run_id}/~"));
         let mut out = Vec::new();
         for item in t.range(start.as_str()..end.as_str())? {
-            let (_, v) = item?;
-            if let Ok(line) = serde_json::from_str::<LogLine>(v.value()) {
+            if let Ok(line) = serde_json::from_str::<LogLine>(item?.1.value()) {
                 out.push(line);
-                if out.len() >= limit {
-                    break;
-                }
+            }
+        }
+        if out.is_empty() {
+            let path = crate::output::path_for(&self.output_dir, run_id);
+            if path.exists() {
+                return crate::output::read_lines(&path);
             }
         }
         Ok(out)
+    }
+
+    /// Where a run's output file is (or goes).
+    pub fn output_path(&self, run_id: &str) -> PathBuf {
+        crate::output::path_for(&self.output_dir, run_id)
+    }
+
+    /// Lines with a sequence number greater than `after`, up to `limit`.
+    pub fn logs(&self, run_id: &str, after: u64, limit: usize) -> Result<Vec<LogLine>> {
+        Ok(self.run_lines(run_id)?.into_iter().filter(|l| l.seq > after).take(limit).collect())
     }
 
     /// Lines of a run that `keep` accepts, up to `limit`: after `after` going forward, or,
     /// with `backward`, before `before` (or the end) going back, returned in order. Also
     /// whether more matching lines are left in that direction.
     pub fn logs_matching(&self, run_id: &str, after: u64, before: Option<u64>, backward: bool, limit: usize, keep: impl Fn(&LogLine) -> bool) -> Result<(Vec<LogLine>, bool)> {
-        let r = self.db.begin_read()?;
-        let t = r.open_table(LOGS)?;
-        let start = log_key(run_id, after.saturating_add(1));
-        let end = match before {
-            Some(b) => log_key(run_id, b),
-            None => format!("{run_id}/~"),
-        };
-        let mut out = Vec::new();
-        let mut more = false;
-        let mut take = |v: &str, out: &mut Vec<LogLine>| -> bool {
-            if let Ok(line) = serde_json::from_str::<LogLine>(v)
-                && keep(&line)
-            {
-                if out.len() >= limit {
-                    more = true;
-                    return false;
-                }
-                out.push(line);
-            }
-            true
-        };
-        let range = t.range(start.as_str()..end.as_str())?;
+        let all = self.run_lines(run_id)?;
+        let matching = all.into_iter().filter(|l| l.seq > after && before.is_none_or(|b| l.seq < b) && keep(l));
+        let mut out: Vec<LogLine>;
+        let more;
         if backward {
-            for item in range.rev() {
-                if !take(item?.1.value(), &mut out) {
-                    break;
-                }
-            }
-            out.reverse();
+            let v: Vec<LogLine> = matching.collect();
+            more = v.len() > limit;
+            out = v[v.len().saturating_sub(limit)..].to_vec();
         } else {
-            for item in range {
-                if !take(item?.1.value(), &mut out) {
-                    break;
-                }
-            }
+            out = matching.take(limit + 1).collect();
+            more = out.len() > limit;
+            out.truncate(limit);
         }
         Ok((out, more))
+    }
+
+    /// Move an ended run's output from rows to its file. Returns the file's size, or
+    /// `None` when there was nothing to move (no rows, or the run is still going).
+    pub fn archive_output(&self, run_id: &str) -> Result<Option<u64>> {
+        let Some(run) = self.run(run_id)? else { return Ok(None) };
+        if !run.status.is_finished() {
+            return Ok(None);
+        }
+        let lines = {
+            let r = self.db.begin_read()?;
+            let t = r.open_table(LOGS)?;
+            let (start, end) = (format!("{run_id}/"), format!("{run_id}/~"));
+            let mut lines = Vec::new();
+            for item in t.range(start.as_str()..end.as_str())? {
+                if let Ok(line) = serde_json::from_str::<LogLine>(item?.1.value()) {
+                    lines.push(line);
+                }
+            }
+            lines
+        };
+        if lines.is_empty() {
+            return Ok(None);
+        }
+        // The file first, then rows out and the run updated together: a reader sees the
+        // rows or the file, never neither.
+        let bytes = crate::output::write_lines(&self.output_path(run_id), &lines)?;
+        let w = self.db.begin_write()?;
+        {
+            let mut logs = w.open_table(LOGS)?;
+            let (start, end) = (format!("{run_id}/"), format!("{run_id}/~"));
+            logs.retain_in(start.as_str()..end.as_str(), |_, _| false)?;
+            let mut runs = w.open_table(RUNS)?;
+            let json = runs.get(run_id)?.map(|v| v.value().to_string());
+            if let Some(json) = json {
+                let mut run: Run = serde_json::from_str(&json)?;
+                run.output_store = Some(OutputStore::File);
+                run.output_bytes = Some(bytes);
+                runs.insert(run_id, serde_json::to_string(&run)?.as_str())?;
+            }
+        }
+        w.commit()?;
+        Ok(Some(bytes))
+    }
+
+    /// Runs that still have output rows.
+    pub fn runs_with_output_rows(&self) -> Result<Vec<String>> {
+        let r = self.db.begin_read()?;
+        run_ids_with_rows(&r.open_table(LOGS)?)
+    }
+
+    /// Record that a run's output is now in the bucket (its local file can go).
+    pub fn set_output_store(&self, run_id: &str, place: Option<OutputStore>) -> Result<()> {
+        let w = self.db.begin_write()?;
+        {
+            let mut runs = w.open_table(RUNS)?;
+            let json = runs.get(run_id)?.map(|v| v.value().to_string());
+            if let Some(json) = json {
+                let mut run: Run = serde_json::from_str(&json)?;
+                run.output_store = place;
+                runs.insert(run_id, serde_json::to_string(&run)?.as_str())?;
+            }
+        }
+        w.commit()?;
+        Ok(())
     }
 
     // Secrets
@@ -984,6 +1127,7 @@ impl Store {
     pub fn delete_workspace(&self, slug: &str) -> Result<usize> {
         let w = self.db.begin_write()?;
         let mut removed = 0;
+        let mut gone_runs: Vec<String> = Vec::new();
         {
             w.open_table(WORKSPACES)?.remove(slug)?;
             // The workspace's inventory sources and what they found.
@@ -1012,6 +1156,7 @@ impl Store {
                 .collect();
             let mut logs = w.open_table(LOGS)?;
             let mut notices = w.open_table(NOTICES)?;
+            gone_runs.extend(ids.iter().cloned());
             for id in &ids {
                 runs.remove(id.as_str())?;
                 notices.remove(id.as_str())?;
@@ -1048,7 +1193,54 @@ impl Store {
             }
         }
         w.commit()?;
+        for id in &gone_runs {
+            let _ = std::fs::remove_file(self.output_path(id));
+        }
         Ok(removed)
     }
 
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A schema-5 database with output rows opens as schema 6 with the output in files,
+    /// a backup of the old database, and rows of a run still going left alone.
+    #[test]
+    fn output_moves_to_files_when_upgrading() {
+        let dir = std::env::temp_dir().join(format!("opskills-mig-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opskills.redb");
+        let run = |id: &str, status: &str| -> Run {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "runbook_id": "rb", "runbook_name": "R", "status": status, "trigger": "manual",
+                "started_by": "admin", "created_at": 1, "started_at": 1, "finished_at": 2, "timeout_seconds": 60,
+                "steps": [], "error": null, "log_lines": 2
+            }))
+            .unwrap()
+        };
+        let line = |seq: u64, text: &str| LogLine { seq, ts: seq, step: 0, host: "h".into(), stream: "stdout".into(), line: text.into() };
+        let (done, going) = ("0193aaaa-0000-7000-8000-000000000001", "0193aaaa-0000-7000-8000-000000000002");
+        {
+            let store = Store::open(&path, &dir).unwrap();
+            store.put_run(&run(done, "succeeded")).unwrap();
+            store.put_run(&run(going, "running")).unwrap();
+            store.append_logs(done, &[line(1, "one"), line(2, "two")]).unwrap();
+            store.append_logs(going, &[line(1, "still going")]).unwrap();
+            let w = store.db.begin_write().unwrap();
+            w.open_table(META).unwrap().insert("schema_version", "5").unwrap();
+            w.commit().unwrap();
+        }
+        let store = Store::open(&path, &dir).unwrap();
+        assert_eq!(store.schema_version().unwrap(), SCHEMA_VERSION);
+        let backups = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().contains("schema-5-backup")).count();
+        assert_eq!(backups, 1);
+        let moved = store.run(done).unwrap().unwrap();
+        assert_eq!(moved.output_store, Some(OutputStore::File));
+        assert!(moved.output_bytes.unwrap() > 0 && store.output_path(done).exists());
+        assert_eq!(store.logs(done, 0, 10).unwrap().iter().map(|l| l.line.as_str()).collect::<Vec<_>>(), ["one", "two"]);
+        assert_eq!(store.runs_with_output_rows().unwrap(), [going.to_string()], "the run still going keeps its rows");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

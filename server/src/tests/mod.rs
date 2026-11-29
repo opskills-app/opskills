@@ -33,6 +33,7 @@ mod plugins;
 mod output;
 mod history;
 mod metrics;
+mod storage;
 
 struct TestServer {
     app: Router,

@@ -18,6 +18,7 @@ mod inventory;
 mod ssh;
 mod plugin;
 mod history;
+mod storage;
 
 pub use audit::*;
 pub use schedule::*;
@@ -35,6 +36,7 @@ pub use inventory::*;
 pub use ssh::*;
 pub use plugin::*;
 pub use history::*;
+pub use storage::*;
 
 /// Serde default for flags that start out on.
 fn yes() -> bool {

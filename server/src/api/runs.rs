@@ -168,8 +168,18 @@ impl LogsQuery {
 
 /// A run's output: the lines matching the filters, forward after `after`, or the last
 /// `tail` (or `limit`) before `before`. `more` says whether more lines match that way.
+/// Make an ended run's output readable here (download it from the bucket if it's there).
+async fn local_output(st: &Arc<AppState>, run: &Run) -> ApiResult<()> {
+    let (st2, run2) = (st.clone(), run.clone());
+    tokio::task::spawn_blocking(move || crate::output::ensure_local(&st2, &run2))
+        .await
+        .map_err(anyhow::Error::from)?
+        .map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e))
+}
+
 async fn run_logs(State(st): State<Arc<AppState>>, Path(id): Path<String>, Query(q): Query<LogsQuery>) -> ApiResult<Json<serde_json::Value>> {
     let run = st.store.run(&id)?.ok_or_else(|| ApiError::not_found("Run"))?;
+    local_output(&st, &run).await?;
     let backward = q.tail.is_some() || q.before.is_some();
     let limit = q.tail.or(q.limit).unwrap_or(5000).clamp(1, 20_000);
     let keep = q.filter(&run)?;
@@ -181,6 +191,7 @@ async fn run_logs(State(st): State<Arc<AppState>>, Path(id): Path<String>, Query
 /// or only the lines with `raw=true`. Takes the same filters as the JSON output.
 async fn run_logs_text(State(st): State<Arc<AppState>>, Path(id): Path<String>, Query(q): Query<LogsQuery>, Query(f): Query<TextFormat>) -> ApiResult<Response> {
     let run = st.store.run(&id)?.ok_or_else(|| ApiError::not_found("Run"))?;
+    local_output(&st, &run).await?;
     let keep = q.filter(&run)?;
     let (lines, _) = st.store.logs_matching(&id, 0, None, false, 200_000, keep)?;
     let mut text = String::with_capacity(lines.len() * 64);
@@ -295,7 +306,13 @@ async fn run_events(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> 
     let live = st.executor.subscribe(&id);
     let (backlog, rx) = match live {
         Some((lines, rx)) => (lines, Some(rx)),
-        None => (st.store.logs(&id, 0, 20_000)?, None),
+        None => {
+            // A bucket that can't be reached shouldn't stop the run page from opening.
+            if let Err(e) = local_output(&st, &run).await {
+                tracing::warn!(run_id = %id, error = %e.detail(), "output not readable");
+            }
+            (st.store.logs(&id, 0, 20_000)?, None)
+        }
     };
     let mut initial = vec![sse("run", &run)];
     initial.extend(backlog.iter().map(|l| sse("log", l)));

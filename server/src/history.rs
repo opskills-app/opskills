@@ -71,12 +71,15 @@ pub fn purge_workspace(st: &AppState, slug: &str, policy: &Retention) -> anyhow:
     if policy.removes() {
         let heads = st.store.run_heads(slug)?;
         let (remove, strip) = retention_plan(&heads, policy, now);
+        let bucket: std::collections::HashSet<String> = crate::output::in_bucket(&heads).into_iter().collect();
         for batch in remove.chunks(500) {
             report.runs_removed += st.store.delete_runs(batch)? as u64;
         }
         for batch in strip.chunks(500) {
             report.outputs_removed += st.store.remove_outputs(batch, now)? as u64;
         }
+        let objects: Vec<String> = remove.iter().chain(strip.iter()).filter(|id| bucket.contains(*id)).cloned().collect();
+        crate::output::delete_objects_now(st, &objects);
     }
     if report.runs_removed + report.outputs_removed > 0 {
         let detail = format!("removed {} runs and the output of {} more ({})", report.runs_removed, report.outputs_removed, policy.describe());

@@ -83,6 +83,9 @@ pub(super) async fn delete_run(State(st): State<Arc<AppState>>, Extension(user):
         return Err(conflict("This run is still going. Cancel it, or delete it after it ends.".into()));
     }
     st.store.delete_runs(std::slice::from_ref(&run.id))?;
+    if run.output_store == Some(crate::model::OutputStore::S3) {
+        crate::output::delete_objects(&st, vec![run.id.clone()]);
+    }
     audit::record(&st, &By::user(&user), Some(&run.workspace), "run.delete", Some(AuditTarget::new("run", &run.id, &run.runbook_name)), None);
     Ok(StatusCode::NO_CONTENT)
 }
@@ -103,14 +106,19 @@ async fn delete_many(State(st): State<Arc<AppState>>, Extension(user): Extension
         return Err(bad("List 1 to 1,000 run ids.".into()));
     }
     let mut names = Vec::new();
+    let mut in_bucket = Vec::new();
     for id in &input.ids {
         let run = st.store.run(id)?.filter(|r| r.workspace == ws).ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, format!("Run {id} not found.")))?;
         if !run.status.is_finished() {
             return Err(conflict(format!("Run #{} is still going; nothing was deleted.", crate::executor::run_number(id))));
         }
         names.push(format!("#{}", crate::executor::run_number(id)));
+        if run.output_store == Some(crate::model::OutputStore::S3) {
+            in_bucket.push(run.id.clone());
+        }
     }
     let deleted = st.store.delete_runs(&input.ids)?;
+    crate::output::delete_objects(&st, in_bucket);
     let shown = names.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
     let more = if names.len() > 20 { format!(" and {} more", names.len() - 20) } else { String::new() };
     audit::record(&st, &By::user(&user), Some(&ws), "run.delete", None, Some(format!("{deleted} runs: {shown}{more}")));
@@ -177,8 +185,9 @@ async fn history(State(st): State<Arc<AppState>>, Path(slug): Path<String>) -> A
     Ok(Json(json!({
         "runs": heads.len(),
         "runs_bytes": heads.iter().map(|h| h.bytes).sum::<u64>(),
-        "output_lines": lines,
-        "output_bytes": output_bytes,
+        // Rows of runs going now, plus the files (or objects) of ended ones.
+        "output_lines": lines + heads.iter().filter(|h| h.output_store.is_some()).map(|h| h.log_lines).sum::<u64>(),
+        "output_bytes": output_bytes + heads.iter().filter_map(|h| h.output_bytes).sum::<u64>(),
         "outputs_removed": heads.iter().filter(|h| h.output_removed_at.is_some()).count(),
         "oldest_run_at": heads.iter().map(|h| h.created_at).min(),
         "retention": ws.retention,

@@ -1,13 +1,13 @@
 import { useState, type FormEvent } from "react";
 import { Check, KeyRound, Layers, Link2Off, LogIn, Mail, Pencil, Plus, RotateCcw, Send, Trash2, UserPlus, X } from "lucide-react";
 import { CopyButton } from "../components/CopyButton";
-import { api, ROLES, SHARED_PREFIX, useData, type ApiToken, type EmailSettings, type OidcSettings, type Role, type SignInSettings, type User } from "../api";
+import { api, ROLES, SHARED_PREFIX, useData, type ApiToken, type EmailSettings, type OidcSettings, type Role, type S3Settings, type SignInSettings, type User } from "../api";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, useCan, useIsServerAdmin, useMe, useSession, useWorkspace } from "../session";
 import { MIN_PASSWORD } from "./ChangePassword";
 import { PluginsCard } from "./Plugins";
 import { size, timeAgo } from "../format";
 import { describeRetention, RetentionForm } from "../components/Retention";
-import { Avatar, Button, Card, CardHeader, ErrorNote, Modal, PageHeader } from "../components/ui";
+import { Avatar, Button, Card, CardHeader, cx, ErrorNote, Modal, PageHeader } from "../components/ui";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
 
@@ -1008,6 +1008,150 @@ function RunHistoryCard() {
   );
 }
 
+const blankS3: S3Settings = { endpoint: "", region: "us-east-1", bucket: "", prefix: "opskills/", path_style: false, access_key_secret: "", secret_key_secret: "" };
+
+/** Where ended runs' output is kept: the data folder, or an S3-compatible bucket (server admins). */
+function OutputStorageCard() {
+  const state = useData(() => api.outputStorage(), [], 15000);
+  const shared = useData(() => api.sharedSecrets(), []);
+  const [form, setForm] = useState<S3Settings | null>(null);
+  const [useBucket, setUseBucket] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  const d = state.data;
+  if (!d) return null;
+  const value = form ?? d.s3 ?? blankS3;
+  const bucket = useBucket ?? d.s3 !== null;
+  const set = (patch: Partial<S3Settings>) => {
+    setNote(null);
+    setForm({ ...value, ...patch });
+  };
+  const names = (shared.data ?? []).map((s) => SHARED_PREFIX + s.name);
+  const secretOptions = (current: string) => (current && !names.includes(current) ? [...names, current] : names);
+
+  async function act(what: "test" | "save" | "stop") {
+    setBusy(true);
+    setError(null);
+    setNote(null);
+    try {
+      if (what === "test") {
+        await api.testOutputStorage(value);
+        setNote("The bucket works: a test object was stored, read back and deleted.");
+      } else if (what === "save") {
+        await api.saveOutputStorage(value);
+        setForm(null);
+        setNote("Saved. Ended runs' output goes to the bucket from now on, and output already on disk follows.");
+      } else {
+        if (!window.confirm("Keep new output in the data folder? Output already in the bucket stays there and can be read only while the bucket is set up.")) return;
+        await api.stopOutputBucket();
+        setForm(null);
+        setUseBucket(null);
+        setNote("New output stays in the data folder.");
+      }
+      state.reload();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const where = [
+    d.runs.file ? `${d.runs.file.toLocaleString()} run(s) in the data folder (${size(d.bytes.file)})` : "",
+    d.runs.s3 ? `${d.runs.s3.toLocaleString()} run(s) in the bucket (${size(d.bytes.s3)})` : "",
+    d.runs.going ? `${d.runs.going} going now` : "",
+    d.pending_uploads ? `${d.pending_uploads} waiting to upload` : "",
+  ].filter(Boolean);
+  const labelled = "text-xs font-medium text-muted";
+  return (
+    <Card className="mb-4">
+      <CardHeader title="Output storage" hint={`Where ended runs' output is kept. ${where.length ? `Now: ${where.join(", ")}.` : "No output stored yet."}`} />
+      <div className="space-y-4 px-6 pb-6 sm:px-8">
+        <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label="Output storage">
+          {[
+            { on: false, label: "This server's data folder", hint: "Compressed files next to the database. The default." },
+            { on: true, label: "An S3-compatible bucket", hint: "AWS S3, MinIO, Cloudflare R2, Backblaze B2 and others. Output goes there when a run ends." },
+          ].map((o) => (
+            <label key={o.label} className={cx("cursor-pointer rounded-xl border px-4 py-3 text-sm", bucket === o.on ? "border-accent bg-accent-soft" : "border-line hover:bg-surface-2")}>
+              <span className="flex items-center gap-2 font-medium">
+                <input type="radio" name="output-storage" checked={bucket === o.on} onChange={() => setUseBucket(o.on)} className="accent-[var(--color-accent)]" />
+                {o.label}
+              </span>
+              <span className="mt-1 block text-xs text-muted">{o.hint}</span>
+            </label>
+          ))}
+        </div>
+        {bucket ? (
+          <>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label className={labelled}>
+                Endpoint
+                <input value={value.endpoint} onChange={(e) => set({ endpoint: e.target.value })} placeholder="https://s3.us-east-1.amazonaws.com" className={`mt-1.5 ${field} text-ink`} />
+              </label>
+              <label className={labelled}>
+                Region
+                <input value={value.region} onChange={(e) => set({ region: e.target.value })} placeholder="us-east-1 (auto for Cloudflare R2)" className={`mt-1.5 ${field} text-ink`} />
+              </label>
+              <label className={labelled}>
+                Bucket
+                <input value={value.bucket} onChange={(e) => set({ bucket: e.target.value })} placeholder="acme-opskills-output" className={`mt-1.5 ${field} text-ink`} />
+              </label>
+              <label className={labelled}>
+                Prefix for object names
+                <input value={value.prefix} onChange={(e) => set({ prefix: e.target.value })} placeholder="opskills/" className={`mt-1.5 ${field} text-ink`} />
+              </label>
+              {(["access_key_secret", "secret_key_secret"] as const).map((k) => (
+                <label key={k} className={labelled}>
+                  {k === "access_key_secret" ? "Access key id, a shared secret" : "Secret access key, a shared secret"}
+                  <select value={value[k]} onChange={(e) => set({ [k]: e.target.value })} className={`mt-1.5 ${field} text-ink`}>
+                    <option value="">{names.length ? "Pick a shared secret" : "No shared secrets yet"}</option>
+                    {secretOptions(value[k]).map((s) => (
+                      <option key={s} value={s}>
+                        {s}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ))}
+            </div>
+            <label className="flex items-start gap-2 text-sm">
+              <input type="checkbox" checked={value.path_style} onChange={(e) => set({ path_style: e.target.checked })} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+              <span>
+                Path-style addresses
+                <span className="block text-xs text-muted">The bucket in the path (endpoint/bucket/object), as MinIO and some others need, instead of in the host name.</span>
+              </span>
+            </label>
+            <p className="text-xs text-muted">
+              Add the keys as shared secrets first, under <a href="#/vault" className="text-accent hover:underline">Vault &gt; Shared</a>, for example as s3/ACCESS_KEY_ID and s3/SECRET_ACCESS_KEY. The key needs to put, get and delete objects under the prefix.
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="primary" disabled={busy} onClick={() => act("save")}>
+                Save
+              </Button>
+              <Button disabled={busy} onClick={() => act("test")}>
+                Test the bucket
+              </Button>
+            </div>
+          </>
+        ) : (
+          d.s3 && (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button disabled={busy} onClick={() => act("stop")}>
+                Use the data folder again
+              </Button>
+              {d.runs.s3 > 0 && <span className="text-xs text-muted">{d.runs.s3} run(s) keep their output in the bucket.</span>}
+            </div>
+          )
+        )}
+        {note && <p className="text-sm text-emerald-600 dark:text-emerald-400">{note}</p>}
+        {error && <ErrorNote>{error}</ErrorNote>}
+        {d.last_error && d.pending_uploads > 0 && <ErrorNote>{`Uploads are failing (${timeAgo(d.last_error.at)}): ${d.last_error.error}. They're tried again every 5 minutes.`}</ErrorNote>}
+      </div>
+    </Card>
+  );
+}
+
 /** The retention every workspace uses unless it sets its own (server admins). */
 function RetentionDefaultCard() {
   const d = useData(() => api.retentionDefault(), []);
@@ -1239,6 +1383,7 @@ export function SettingsPage() {
           <SignInCard />
           <EmailCard />
           <RetentionDefaultCard />
+          <OutputStorageCard />
           <PluginsCard />
         </>
       )}

@@ -34,7 +34,7 @@ docker run ... \
   -e OPSKILLS_METRICS__ENABLED=true \
   -e OPSKILLS_METRICS__TOKEN="$(cat metrics-token)" \
   -e OPSKILLS_METRICS__LISTEN=0.0.0.0:9101 \
-  opskills/opskills:0.22.0
+  opskills/opskills:0.23.0
 ```
 
 Publish the metrics port only where Prometheus runs (for example `-p 127.0.0.1:9101:9101`,
@@ -82,6 +82,7 @@ Counters count from when the server started, as Prometheus expects; use `rate()`
 | `opskills_schedule_fires_total` | counter | `workspace`, `result` | Scheduled runs that `started`, or `failed` to start |
 | `opskills_webhook_calls_total` | counter | `result` | Calls to inbound webhooks that `started` a run, or were `refused` (bad signature, bad body). Calls to unknown webhook URLs aren't counted |
 | `opskills_ssh_host_key_changes_total` | counter | | Steps refused because a host's SSH key changed |
+| `opskills_output_uploads_total` | counter | `result` | Ended runs' output sent to [S3-compatible storage](output-storage.md), `stored` or `failed` |
 | `opskills_build_info` | gauge | `version` | Always 1 |
 | `opskills_start_time_seconds` | gauge | | When the server started |
 

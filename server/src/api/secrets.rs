@@ -89,6 +89,9 @@ fn users_of(st: &AppState, ws: &str, name: &str) -> ApiResult<Vec<String>> {
     if ws == DEFAULT_WORKSPACE && st.store.email_settings()?.is_some_and(|e| e.password_secret.as_deref() == Some(name)) {
         users.push("Settings > Email".into());
     }
+    if ws == DEFAULT_WORKSPACE && st.store.output_storage()?.s3.is_some_and(|s| s.uses_secret(name)) {
+        users.push("Settings > Output storage".into());
+    }
     Ok(users)
 }
 
