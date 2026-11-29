@@ -228,7 +228,7 @@ function SchedulesCard({ rb }: { rb: Runbook }) {
                 <code className="font-mono text-[11px] text-muted">{s.cron ? `${s.cron} ${s.timezone}` : s.at ? when(s.at) : ""}</code>
               </div>
               <p className="mt-0.5 text-xs text-muted">
-                {!s.enabled ? "Off" : rb.enabled === false ? "Paused: the runbook is off" : next ? `Next: ${when(next)} (${fromNow(next)})` : s.cron ? "No upcoming time" : "Done"}
+                {!s.enabled ? "Off" : rb.enabled === false ? "Paused: the runbook is off" : next ? `Next: ${when(next)} (${fromNow(next)})` : s.cron ? "No upcoming time" : st?.last_error && !st.last_run_id ? "Didn't run" : "Done"}
                 {st?.last_run_id && (
                   <>
                     {" · last "}
