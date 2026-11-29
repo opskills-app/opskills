@@ -122,7 +122,9 @@ pub fn tick(st: &Arc<AppState>, floor: u64, now: u64) -> Vec<String> {
             let Some(slot) = due_slot(s, after, now) else { continue };
             state.last_slot = Some(slot);
             state.last_fired_at = Some(now);
-            match fire(st, &rb, s) {
+            let fired = fire(st, &rb, s);
+            st.metrics.schedule_fired(&rb.workspace, fired.is_ok());
+            match fired {
                 Ok(run_id) => {
                     tracing::info!(runbook = %rb.name, schedule = %s.id, run_id = %run_id, "scheduled run started");
                     state.last_run_id = Some(run_id.clone());

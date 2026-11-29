@@ -10,6 +10,7 @@ pub mod executor;
 pub mod filter;
 pub mod firststart;
 pub mod history;
+pub mod metrics;
 pub mod hub;
 pub mod inventory;
 pub mod ssh;

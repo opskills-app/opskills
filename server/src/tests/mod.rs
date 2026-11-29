@@ -32,6 +32,7 @@ mod ssh;
 mod plugins;
 mod output;
 mod history;
+mod metrics;
 
 struct TestServer {
     app: Router,

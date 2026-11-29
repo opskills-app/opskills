@@ -20,7 +20,27 @@ pub struct Config {
     pub email: Email,
     pub ssh: Ssh,
     pub plugins: Plugins,
+    pub metrics: Metrics,
 }
+
+/// Prometheus metrics at `/metrics`. Off by default; when on, a scrape must send the
+/// token (`Authorization: Bearer <token>`).
+#[derive(Debug, Clone, Default, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Metrics {
+    pub enabled: bool,
+    /// What a scrape must send; at least 16 characters. Never printed.
+    #[serde(skip_serializing)]
+    pub token: Option<String>,
+    /// An address of its own for `/metrics`, like `127.0.0.1:9101`; by default it is
+    /// served on `server.listen`.
+    pub listen: Option<String>,
+    /// Count runs per runbook too, with the runbook's name as a label.
+    pub runbook_labels: bool,
+}
+
+/// The shortest metrics token accepted.
+pub const MIN_METRICS_TOKEN: usize = 16;
 
 /// Where plugins come from. Installed plugins live in `<data dir>/plugins`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -282,13 +302,30 @@ fn apply_env(cfg: &mut Config, get: impl Fn(&str) -> Option<String>) -> Result<(
     if let Some(v) = get("OPSKILLS_PLUGINS__DIR") {
         cfg.plugins.dir = Some(v.into());
     }
+    let yes = |key: &str, v: String| match v.trim().to_lowercase().as_str() {
+        "true" | "1" | "yes" | "on" => Ok(true),
+        "false" | "0" | "no" | "off" | "" => Ok(false),
+        _ => Err(anyhow::anyhow!("{key} must be true or false, got {v:?}")),
+    };
+    if let Some(v) = get("OPSKILLS_METRICS__ENABLED") {
+        cfg.metrics.enabled = yes("OPSKILLS_METRICS__ENABLED", v)?;
+    }
+    if let Some(v) = get("OPSKILLS_METRICS__TOKEN") {
+        cfg.metrics.token = some(v);
+    }
+    if let Some(v) = get("OPSKILLS_METRICS__LISTEN") {
+        cfg.metrics.listen = some(v);
+    }
+    if let Some(v) = get("OPSKILLS_METRICS__RUNBOOK_LABELS") {
+        cfg.metrics.runbook_labels = yes("OPSKILLS_METRICS__RUNBOOK_LABELS", v)?;
+    }
     Ok(())
 }
 
 /// The longest the audit log is kept.
 pub const MAX_AUDIT_RETENTION_DAYS: u64 = 90;
 
-fn validate(cfg: &Config) -> Result<()> {
+pub(crate) fn validate(cfg: &Config) -> Result<()> {
     cfg.server
         .listen
         .parse::<std::net::SocketAddr>()
@@ -314,6 +351,18 @@ fn validate(cfg: &Config) -> Result<()> {
         let from = e.from.as_deref().context("email.from is required when email.smtp_host is set, like \"OpSkills <opskills@example.com>\"")?;
         from.parse::<lettre::message::Mailbox>().map_err(|err| anyhow::anyhow!("email.from {from:?} is not an address: {err}"))?;
         anyhow::ensure!(e.username.is_some() == e.password.is_some(), "set both email.username and email.password, or neither");
+    }
+    let m = &cfg.metrics;
+    if m.enabled {
+        let token = m.token.as_deref().unwrap_or("");
+        anyhow::ensure!(
+            token.chars().count() >= MIN_METRICS_TOKEN && !token.chars().any(char::is_whitespace),
+            "metrics.token must be at least {MIN_METRICS_TOKEN} characters without spaces when metrics are on; make one with: openssl rand -hex 24"
+        );
+    }
+    if let Some(listen) = &m.listen {
+        listen.parse::<std::net::SocketAddr>().with_context(|| format!("metrics.listen must be an address like 127.0.0.1:9101, got {listen:?}"))?;
+        anyhow::ensure!(listen != &cfg.server.listen, "metrics.listen must differ from server.listen; leave it out to serve /metrics on server.listen");
     }
     Ok(())
 }
@@ -350,9 +399,15 @@ mod tests {
             "OPSKILLS_PLUGINS__CATALOG_URL" => Some("https://mirror.example/catalog.json".into()),
             "OPSKILLS_PLUGINS__DIR" => Some("/opt/opskills/plugins".into()),
             "OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS" => Some("30".into()),
+            "OPSKILLS_METRICS__ENABLED" => Some("true".into()),
+            "OPSKILLS_METRICS__TOKEN" => Some("scrape-token-0123456789".into()),
+            "OPSKILLS_METRICS__LISTEN" => Some("127.0.0.1:9101".into()),
             _ => None,
         })
         .unwrap();
+        assert!(cfg.metrics.enabled && cfg.metrics.token.as_deref() == Some("scrape-token-0123456789") && cfg.metrics.listen.as_deref() == Some("127.0.0.1:9101"));
+        assert!(!cfg.metrics.runbook_labels);
+        assert!(apply_env(&mut cfg, |k| (k == "OPSKILLS_METRICS__ENABLED").then(|| "maybe".to_string())).is_err());
         assert_eq!(cfg.server.listen, "0.0.0.0:7000");
         assert_eq!(cfg.logs.format, "pretty");
         assert_eq!(cfg.plugins.catalog_url, "https://mirror.example/catalog.json");
