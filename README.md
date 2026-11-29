@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 Website: [opskills.app](https://opskills.app)
 
-> **Status:** v0.21.0 preview. Sign in, keep secrets in an encrypted vault, enroll
+> **Status:** v0.22.0 preview. Sign in, keep secrets in an encrypted vault, enroll
 > your Linux hosts with the OpSkills agent (`.deb` and `.rpm`), write runbooks with
 > inputs, retries, file copies and calls to other runbooks, and run them on the
 > server or on your hosts, by hand, on a schedule, from a webhook or with an API
@@ -38,7 +38,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.21.0
+  opskills/opskills:0.22.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -50,13 +50,13 @@ use the included [`compose.yaml`](compose.yaml): `docker compose up -d`.
 ### Debian and Ubuntu
 
 ```bash
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.21.0/opskills_0.21.0_amd64.deb
-sudo apt install ./opskills_0.21.0_amd64.deb
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.22.0/opskills_0.22.0_amd64.deb
+sudo apt install ./opskills_0.22.0_amd64.deb
 sudo systemctl start opskills
 sudo journalctl -u opskills | grep 'Admin password'
 ```
 
-Then open http://localhost:8080 on that machine and sign in as `admin`. Use `opskills_0.21.0_arm64.deb`
+Then open http://localhost:8080 on that machine and sign in as `admin`. Use `opskills_0.22.0_arm64.deb`
 on ARM servers (`dpkg --print-architecture` tells you which). All downloads and
 checksums are on the [releases page](https://github.com/opskills-app/opskills/releases/latest).
 The package installs a sandboxed systemd service that runs as the `opskills`
@@ -126,6 +126,10 @@ How steps run:
   delete runs, Admins many at once. Runs are kept until deleted, unless an Admin sets
   how long to keep them (and their output, which can go sooner). See
   [Run history](docs/history.md).
+- Prometheus metrics, off by default: runs by status and trigger with a duration
+  histogram, runs going now, hosts online, failing inventory sources, notifications,
+  schedules and webhooks. A scrape must send a token, and metrics can have an address
+  of their own. See [Metrics](docs/metrics.md).
 
 The full guide to step types, inputs, run values, step options and failure handling is
 [docs/runbooks.md](docs/runbooks.md).
@@ -149,8 +153,8 @@ The full guide is [docs/hosts.md](docs/hosts.md).
   the exact commands:
 
   ```bash
-  curl -fLO https://opskills.example.com/downloads/opskills-agent_0.21.0_amd64.deb
-  sudo apt install ./opskills-agent_0.21.0_amd64.deb
+  curl -fLO https://opskills.example.com/downloads/opskills-agent_0.22.0_amd64.deb
+  sudo apt install ./opskills-agent_0.22.0_amd64.deb
   sudo opskills-agent enroll --server https://opskills.example.com --token <token> --tags web,prod
   sudo systemctl enable --now opskills-agent
   ```
@@ -261,6 +265,7 @@ with `--config`). Any setting can be overridden with an environment variable nam
 | `runs.max_concurrent` | `OPSKILLS_RUNS__MAX_CONCURRENT` | `4` |
 | `audit.retention_days` | `OPSKILLS_AUDIT__RETENTION_DAYS` | `90` |
 | `hosts.packages_dir` | `OPSKILLS_HOSTS__PACKAGES_DIR` | `/usr/share/opskills/packages` |
+| `metrics.enabled`, `metrics.token`, `metrics.listen` | `OPSKILLS_METRICS__ENABLED`, `..._TOKEN`, `..._LISTEN` | off; see [Metrics](docs/metrics.md) |
 
 The agent packages offered on the Hosts page come from `hosts.packages_dir` when
 they're there (the container image includes them), and otherwise from the GitHub
