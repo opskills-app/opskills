@@ -1,0 +1,135 @@
+# Configuration
+
+OpSkills runs without any configuration. When you do need to change something, there are
+two ways, and they can be mixed:
+
+- **The config file**: one TOML file, `/etc/opskills/opskills.toml` (the Debian package
+  installs it). Pass another path with `--config` or `OPSKILLS_CONFIG`.
+- **Environment variables**: any setting can be overridden with a variable named
+  `OPSKILLS_<SECTION>__<KEY>`, which is the usual way to configure the container. For
+  example, `server.public_url` is `OPSKILLS_SERVER__PUBLIC_URL`.
+
+```toml
+# /etc/opskills/opskills.toml
+[server]
+public_url = "https://opskills.example.com"
+
+[runs]
+max_concurrent = 8
+```
+
+```bash
+# The same, for the container
+docker run -d --name opskills \
+  -e OPSKILLS_SERVER__PUBLIC_URL=https://opskills.example.com \
+  -e OPSKILLS_RUNS__MAX_CONCURRENT=8 \
+  ...
+```
+
+Restart OpSkills after a change. `opskills config` checks the settings and prints the
+ones in effect, without passwords or tokens.
+
+## Settings
+
+### Server and data
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `server.listen` | `OPSKILLS_SERVER__LISTEN` | `0.0.0.0:8080` in the container, `127.0.0.1:8080` in the package |
+| `server.public_url` | `OPSKILLS_SERVER__PUBLIC_URL` | not set |
+| `data.dir` | `OPSKILLS_DATA__DIR` | `/var/lib/opskills` |
+| `logs.format` | `OPSKILLS_LOGS__FORMAT` | `json` (or `pretty`) |
+| `logs.level` | `OPSKILLS_LOGS__LEVEL` | `info` (a level, or a filter like `opskills=debug,info`) |
+
+Set `server.public_url` to the address people and hosts use to reach the server. The
+Hosts page puts it in the enrollment commands, webhook URLs and the sign-in redirect URL
+use it, and an `https://` address marks the session cookie `Secure`. See
+[HTTPS behind a reverse proxy](install.md#https-behind-a-reverse-proxy).
+
+### Sign-in, runs and the audit log
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `auth.session_hours` | `OPSKILLS_AUTH__SESSION_HOURS` | `8` (how long a sign-in lasts) |
+| `runs.max_concurrent` | `OPSKILLS_RUNS__MAX_CONCURRENT` | `4` (runs at the same time; others wait in the queue) |
+| `audit.retention_days` | `OPSKILLS_AUDIT__RETENTION_DAYS` | `90` (days of [audit log](audit.md) to keep, 1 to 90) |
+
+### Hosts
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `hosts.packages_dir` | `OPSKILLS_HOSTS__PACKAGES_DIR` | `/usr/share/opskills/packages` |
+| `ssh.client` | `OPSKILLS_SSH__CLIENT` | `ssh` (the client for [hosts over SSH](ssh.md)) |
+| `ssh.keyscan` | `OPSKILLS_SSH__KEYSCAN` | `ssh-keyscan` (fetches host keys) |
+| `ssh.connect_timeout_seconds` | `OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS` | `15` |
+
+The agent packages offered on the Hosts page come from `hosts.packages_dir` when they're
+there (the container image includes them), and otherwise from the GitHub release of the
+same version.
+
+### Email
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `email.smtp_host` | `OPSKILLS_EMAIL__SMTP_HOST` | not set (email notifications off) |
+| `email.smtp_port` | `OPSKILLS_EMAIL__SMTP_PORT` | `587` |
+| `email.security` | `OPSKILLS_EMAIL__SECURITY` | `starttls` (or `tls`, or `none` for a relay on your own network) |
+| `email.username`, `email.password` | `OPSKILLS_EMAIL__USERNAME`, `OPSKILLS_EMAIL__PASSWORD` | not set (no sign-in) |
+| `email.from` | `OPSKILLS_EMAIL__FROM` | not set; required with `smtp_host`, like `OpSkills <opskills@example.com>` |
+
+Email can also be set up in the web app, under **Settings > Email**; the config file
+wins when both are set. See [Sending email](install.md#sending-email).
+
+### Plugins
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `plugins.catalog_url` | `OPSKILLS_PLUGINS__CATALOG_URL` | the official [plugin](plugins.md) catalog |
+| `plugins.catalog_key` | `OPSKILLS_PLUGINS__CATALOG_KEY` | the official catalog's public key |
+| `plugins.dir` | `OPSKILLS_PLUGINS__DIR` | not set (a folder of hand-managed plugins) |
+
+### Metrics
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `metrics.enabled` | `OPSKILLS_METRICS__ENABLED` | `false` |
+| `metrics.token` | `OPSKILLS_METRICS__TOKEN` | not set; required when metrics are on, at least 16 characters |
+| `metrics.listen` | `OPSKILLS_METRICS__LISTEN` | not set (`/metrics` on `server.listen`); an address of its own, like `127.0.0.1:9101` |
+| `metrics.runbook_labels` | `OPSKILLS_METRICS__RUNBOOK_LABELS` | `false`; also count runs per runbook, by name |
+
+See [Metrics](metrics.md).
+
+## Settings in the web app
+
+Some things are set in the web app instead, by a server admin under **Settings**, and
+kept with the server's data:
+
+| What | Where | Guide |
+|---|---|---|
+| Sign-in with your identity provider | Settings > Sign-in | [Sign-in](sign-in.md) |
+| Email | Settings > Email | [Sending email](install.md#sending-email) |
+| How long runs are kept | Settings > Run history | [Run history](history.md) |
+| Where ended runs' output goes | Settings > Output storage | [Output storage](output-storage.md) |
+| Plugins | Settings > Plugins | [Plugins](plugins.md) |
+
+## The data directory
+
+The data directory (`data.dir`) holds these files, each readable only by the server:
+
+| File | What it is |
+|---|---|
+| `server-id` | The server's unique ID |
+| `master.key` | The vault's 256-bit encryption key |
+| `admin.hash` | The admin password, stored as an Argon2id hash |
+| `opskills.redb` | The database: runbooks, runs, the output of runs still going, sessions, hosts and the encrypted vault |
+| `output/` | Ended runs' output, one compressed file per run, unless it goes to a bucket (see [Output storage](output-storage.md)) |
+| `plugins/` | Plugins installed from **Settings > Plugins** |
+| `work/` | Temporary folders of the runs going now |
+
+Back up the whole directory: without `master.key`, vault secrets can't be decrypted.
+
+## Health checks
+
+- `opskills healthcheck` exits 0 when the local server is healthy. The container image
+  uses it as its health check.
+- HTTP probes are at `/healthz` and `/readyz`.

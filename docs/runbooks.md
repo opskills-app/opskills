@@ -8,6 +8,24 @@ happens when a step fails.
 Everything here works from the runbook editor in the web app and from the API
 (`POST /api/v1/runbooks`, `PUT /api/v1/runbooks/{id}`).
 
+## How steps run
+
+- With `/bin/sh`. On the OpSkills server, steps run as the user the server runs as
+  (`opskills` for the package and the container), with that user's permissions and
+  nothing more. On an enrolled host they run as root through the OpSkills agent.
+- One after another, in a fresh temporary folder per run. On several hosts, each host
+  runs all the steps ([Running on several hosts](#running-on-several-hosts)).
+- Each step has a timeout, 10 minutes by default, set per runbook and per step
+  ([Step options](#step-options)). A step still running at its timeout, or when you
+  cancel, is stopped along with any processes it started.
+- Steps see the run's own variables (`$OPSKILLS_RUN_ID`, `$OPSKILLS_STEP`,
+  `$OPSKILLS_HOST_NAME`, one `$OPSKILLS_INPUT_<NAME>` per input) and the runbook's
+  secrets. Other environment variables of the server are not passed on.
+- Up to `runs.max_concurrent` runs execute at once (4 by default); others wait in the
+  queue.
+- Runs, their output and their status survive restarts. A run that was in progress when
+  the server stopped is marked as failed.
+
 ## Step types
 
 Every step has a `name` and does exactly one of these things. Pick the type in the
