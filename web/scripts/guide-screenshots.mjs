@@ -136,8 +136,8 @@ async function save(encoder, png, guide, name) {
   console.log(`  ${guide}/${name}.webp`);
 }
 
-/** Screenshot the viewport, or an element with some room around it. */
-async function shoot(encoder, page, guide, name, target) {
+/** Screenshot the viewport, or an element with some room around it (its top `maxHeight` pixels, if given). */
+async function shoot(encoder, page, guide, name, target, { maxHeight } = {}) {
   await page.mouse.move(0, 0); // no hover effects
   await page.waitForTimeout(350);
   let png;
@@ -166,7 +166,7 @@ async function shoot(encoder, page, guide, name, target) {
     }
     const x = Math.max(0, box.x - pad);
     const y = Math.max(0, box.y - pad);
-    png = await page.screenshot({ clip: { x, y, width: Math.min(vp.width - x, box.width + pad * 2), height: Math.min(vp.height - y, box.height + pad * 2) } });
+    png = await page.screenshot({ clip: { x, y, width: Math.min(vp.width - x, box.width + pad * 2), height: Math.min(vp.height - y, box.height + pad * 2, maxHeight ?? Infinity) } });
     if (vp !== original) await page.setViewportSize(original);
   } else {
     png = await page.screenshot();
@@ -1114,6 +1114,246 @@ guides["output-storage"] = async ({ browser, encoder, port }) => {
   } finally {
     try {
       docker("rm", "-f", minio);
+    } catch {}
+    s.stop();
+  }
+};
+
+/** The Hosts page's "Add an inventory source" dialog, opened. */
+async function openAddSource(page, base) {
+  await page.goto(`${base}/#/hosts`);
+  const card = cardWith(page, "Inventory sources");
+  await card.waitFor();
+  await card.locator('button:has-text("Add source")').click();
+  const dialog = page.locator('[role="dialog"]');
+  await dialog.waitFor();
+  return dialog;
+}
+
+guides.inventory = async ({ browser, encoder, port }) => {
+  const s = await startNetworkedServer("guide-inventory", port, "https://opskills.acme.example");
+  let stopFleet = () => {};
+  try {
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    stopFleet = await fleet(ctx, s, "guide-inventory", [["web-1", "web"]]);
+    const page = await ctx.newPage();
+    const dialog = await openAddSource(page, s.base);
+    await dialog.locator('[role="radio"]:has-text("List")').click();
+    await dialog.locator("#src-name").fill("Acme machines");
+    const hosts = {
+      hosts: [
+        { name: "web-1", attributes: { env: "prod", region: "eu-west-1", team: "shop" } },
+        { name: "web-2", hostname: "web-2.acme.example", tags: ["web"], attributes: { env: "prod", region: "eu-west-1", team: "shop" } },
+        { name: "db-1", hostname: "db-1.acme.example", tags: ["db"], attributes: { env: "prod", region: "eu-central-1", team: "data" } },
+        { name: "build-1", hostname: "build-1.acme.example", attributes: { env: "ci", region: "eu-west-1", team: "platform" } },
+      ],
+    };
+    const text = '{"hosts": [\n' + hosts.hosts.map((h) => "  " + JSON.stringify(h).replace(/":/g, '": ').replace(/,"/g, ', "')).join(",\n") + "\n]}";
+    await dialog.locator("#src-hosts").fill(text);
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "inventory", "add-source", dialog);
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.waitFor({ state: "hidden" });
+    await api(ctx, s.base, "PUT", "/workspaces/default/tag-rules", {
+      rules: [
+        { filter: "env:prod region:eu-*", tags: ["prod-eu"] },
+        { filter: "team:shop", tags: ["shop"] },
+      ],
+    });
+    await page.reload();
+    await page.waitForSelector("text=build-1");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "inventory", "tag-rules", cardWith(page, "Tag rules"));
+    await shoot(encoder, page, "inventory", "hosts", cardWith(page, "All hosts"));
+    const rb = await api(ctx, s.base, "POST", "/runbooks", {
+      name: "Show where each host runs",
+      description: "Prints each production host's region and team, from its attributes.",
+      targets: { filter: "env:prod" },
+      rollout: { mode: "parallel" },
+      steps: [{ name: "Where am I", run: "echo {{ host.name }} runs in {{ host.attr.region }} for team {{ host.attr.team }}" }],
+    });
+    const run = await api(ctx, s.base, "POST", `/runbooks/${rb.id}/runs`, {});
+    await waitRun(ctx, s.base, run.id);
+    await page.goto(`${s.base}/#/runs/${run.id}`);
+    await page.waitForSelector("text=Succeeded");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "inventory", "run");
+  } finally {
+    stopFleet();
+    s.stop();
+  }
+};
+
+/** A machine without the agent: an SSH server that takes `publicKey` for the user deploy, who may sudo. */
+function startSshHost(name, publicKey) {
+  const container = `guide-ssh-${name}`;
+  try {
+    docker("rm", "-f", container);
+  } catch {}
+  const script = [
+    "apk add --no-cache openssh-server sudo >/dev/null 2>&1",
+    "ssh-keygen -A >/dev/null",
+    "adduser -D deploy",
+    'echo "deploy:$(head -c 18 /dev/urandom | base64)" | chpasswd 2>/dev/null',
+    "mkdir -p /home/deploy/.ssh",
+    'printf "%s\\n" "$PUBLIC_KEY" > /home/deploy/.ssh/authorized_keys',
+    "chown -R deploy:deploy /home/deploy/.ssh && chmod 700 /home/deploy/.ssh && chmod 600 /home/deploy/.ssh/authorized_keys",
+    "echo 'deploy ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/deploy",
+    "exec /usr/sbin/sshd -D -e",
+  ].join(" && ");
+  docker("run", "-d", "--name", container, "--network", NET, "--network-alias", `${name}.acme.example`, "--hostname", name, "-e", `PUBLIC_KEY=${publicKey}`, "alpine:3.20", "sh", "-c", script);
+  return () => docker("rm", "-f", container);
+}
+
+guides["ssh-hosts"] = async ({ browser, encoder, port }) => {
+  const { mkdtempSync, readFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const dir = mkdtempSync(join(tmpdir(), "opskills-guide-"));
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "opskills@acme.example", "-f", join(dir, "key")]);
+  const privateKey = readFileSync(join(dir, "key"), "utf8");
+  const publicKey = readFileSync(join(dir, "key.pub"), "utf8").trim();
+  rmSync(dir, { recursive: true });
+  const s = await startNetworkedServer("guide-ssh", port, "https://opskills.acme.example");
+  const stops = [];
+  try {
+    for (const name of ["app-1", "app-2"]) stops.push(startSshHost(name, publicKey));
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    await api(ctx, s.base, "POST", "/secrets", { name: "ssh/DEPLOY_KEY", value: privateKey, description: "Private key of the deploy user on the app servers" });
+    const page = await ctx.newPage();
+    const dialog = await openAddSource(page, s.base);
+    await dialog.locator('[role="radio"]:has-text("List")').click();
+    await dialog.locator("#src-name").fill("App servers");
+    await dialog.locator("#src-hosts").fill(
+      '{"hosts": [\n  {"name": "app-1", "hostname": "app-1.acme.example", "tags": ["app"]},\n  {"name": "app-2", "hostname": "app-2.acme.example", "tags": ["app"]}\n]}',
+    );
+    await dialog.locator('label:has-text("Reach its hosts over SSH") input').check();
+    await dialog.locator("#ssh-user").fill("deploy");
+    await dialog.locator("#ssh-secret").fill("ssh/DEPLOY_KEY");
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "ssh-hosts", "source", dialog);
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.waitFor({ state: "hidden" });
+    await page.waitForSelector("text=app-2");
+    const list = await api(ctx, s.base, "GET", "/hosts");
+    // Wait until the SSH servers answer, then pin their keys with a first connection.
+    for (const h of list.filter((x) => x.name.startsWith("app-"))) {
+      let ok = false;
+      for (let i = 0; i < 60 && !ok; i++) {
+        const r = await ctx.request.post(`${s.base}/api/v1/hosts/${h.id}/ssh/test`, { headers: H, data: {} });
+        ok = r.ok() && (await r.json()).ok;
+        if (!ok) await sleep(1000);
+      }
+      if (!ok) throw new Error(`${h.name} doesn't answer over SSH`);
+    }
+    await page.reload();
+    await page.waitForSelector("text=app-2");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "ssh-hosts", "hosts", cardWith(page, "All hosts"));
+    await page.locator('button[aria-label="SSH for app-1"]').click();
+    const sshDialog = page.locator('[role="dialog"]');
+    await sshDialog.locator('button:has-text("Test connection")').click();
+    await page.waitForTimeout(4000);
+    await shoot(encoder, page, "ssh-hosts", "test", sshDialog);
+    await sshDialog.locator('button:has-text("Check host keys")').click();
+    await page.waitForTimeout(3000);
+    await shoot(encoder, page, "ssh-hosts", "keys", sshDialog);
+    const rb = await api(ctx, s.base, "POST", "/runbooks", {
+      name: "Check the OS version",
+      description: "Shows which OS release the app servers run.",
+      targets: { tags: ["app"] },
+      rollout: { mode: "parallel" },
+      steps: [{ name: "OS release", run: '. /etc/os-release; echo "$(hostname) runs $PRETTY_NAME, as $(whoami)"' }],
+    });
+    const run = await api(ctx, s.base, "POST", `/runbooks/${rb.id}/runs`, {});
+    await waitRun(ctx, s.base, run.id);
+    await page.goto(`${s.base}/#/runs/${run.id}`);
+    await page.waitForSelector("text=Succeeded");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "ssh-hosts", "run");
+  } finally {
+    for (const stop of stops) stop();
+    s.stop();
+  }
+};
+
+guides.ec2 = async ({ browser, encoder, port }) => {
+  const s = await startNetworkedServer("guide-ec2", port, "https://opskills.acme.example");
+  const aws = "guide-aws";
+  try {
+    docker("rm", "-f", aws);
+  } catch {}
+  // Acme's AWS account, played by moto, a test server for the AWS APIs.
+  docker("run", "-d", "--name", aws, "--network", NET, "-p", "127.0.0.1:19002:5000", "motoserver/moto:5.2.5");
+  const ec2 = async (params) => {
+    const r = await fetch("http://127.0.0.1:19002/", {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded", authorization: "AWS4-HMAC-SHA256 Credential=AKIAACMEGUIDE00001/20261129/eu-west-1/ec2/aws4_request, SignedHeaders=host, Signature=0" },
+      body: new URLSearchParams({ Version: "2016-11-15", ...params }),
+    });
+    if (!r.ok) throw new Error(`EC2 ${params.Action}: ${r.status} ${(await r.text()).slice(0, 300)}`);
+    return r.text();
+  };
+  try {
+    for (let i = 0; i < 40; i++) {
+      try {
+        await ec2({ Action: "DescribeRegions" });
+        break;
+      } catch {
+        await sleep(250);
+      }
+    }
+    for (const [name, role, env, type] of [["shop-web-1", "web", "prod", "t3.small"], ["shop-web-2", "web", "prod", "t3.small"], ["shop-db-1", "db", "prod", "m6i.large"], ["shop-ci-1", "ci", "dev", "t3.medium"]]) {
+      await ec2({
+        Action: "RunInstances", ImageId: "ami-0a1b2c3d4e5f67890", MinCount: "1", MaxCount: "1", InstanceType: type,
+        "TagSpecification.1.ResourceType": "instance",
+        "TagSpecification.1.Tag.1.Key": "Name", "TagSpecification.1.Tag.1.Value": name,
+        "TagSpecification.1.Tag.2.Key": "Role", "TagSpecification.1.Tag.2.Value": role,
+        "TagSpecification.1.Tag.3.Key": "Environment", "TagSpecification.1.Tag.3.Value": env,
+      });
+    }
+    const ctx = await desktop(browser);
+    await signIn(ctx, s.base, s.password);
+    await api(ctx, s.base, "POST", "/secrets", { name: "aws/ACCESS_KEY_ID", value: "AKIAACMEGUIDE00001", description: "Read-only key for listing EC2 instances" });
+    await api(ctx, s.base, "POST", "/secrets", { name: "aws/SECRET_ACCESS_KEY", value: "acme-guide-secret-key-not-real", description: "Its secret" });
+    const page = await ctx.newPage();
+    await page.goto(`${s.base}/#/settings`);
+    const plugins = cardWith(page, "Plugins");
+    await plugins.waitFor();
+    await plugins.locator('button:has-text("Install")').first().waitFor({ timeout: 30000 });
+    await page.waitForTimeout(500);
+    await shoot(encoder, page, "ec2", "plugins", plugins);
+    await plugins.locator('button:has-text("Install")').first().click();
+    await plugins.locator("text=Official").first().waitFor({ timeout: 90000 });
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "ec2", "installed", plugins);
+    const dialog = await openAddSource(page, s.base);
+    await dialog.locator('[role="radio"]:has-text("Plugin")').click();
+    await dialog.locator("#src-plugin").selectOption("ec2");
+    await dialog.locator("#src-name").fill("AWS production");
+    await dialog.locator("#plugin-REGIONS").fill("eu-west-1");
+    await dialog.locator("#plugin-FILTERS").fill("tag:Environment=prod");
+    await dialog.locator("#plugin-TAG_KEYS").fill("Role");
+    for (const key of ["ACCESS_KEY_ID", "SECRET_ACCESS_KEY"]) {
+      const field = dialog.locator(`#plugin-${key}`);
+      if ((await field.evaluate((el) => el.tagName)) === "SELECT") await field.selectOption(`aws/${key}`);
+      else await field.fill(`aws/${key}`);
+    }
+    await page.waitForTimeout(400);
+    await shoot(encoder, page, "ec2", "source", dialog, { maxHeight: 1130 });
+    // The guide's AWS is on the guides' network; a real setup leaves the endpoint empty.
+    await dialog.locator("#plugin-ENDPOINT").fill(`http://${aws}:5000`);
+    await dialog.locator('button[type="submit"]').click();
+    await dialog.waitFor({ state: "hidden", timeout: 60000 });
+    await page.waitForSelector("text=shop-web-1");
+    await page.waitForTimeout(800);
+    await shoot(encoder, page, "ec2", "hosts", cardWith(page, "All hosts"));
+    const list = await api(ctx, s.base, "GET", "/hosts");
+    console.log("  " + JSON.stringify(list.find((h) => h.name.includes("shop-web-1") || (h.attributes ?? {}).name === "shop-web-1") ?? list[1]).slice(0, 900));
+  } finally {
+    try {
+      docker("rm", "-f", aws);
     } catch {}
     s.stop();
   }
