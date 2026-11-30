@@ -180,6 +180,10 @@ pub struct Executor {
     vault: Arc<Vault>,
     work_root: PathBuf,
     limit: Arc<Semaphore>,
+    /// How many runs may go at once: the size of `limit`.
+    slots: usize,
+    /// Pauses: queued runs wait while one holds for their workspace.
+    pauses: Arc<crate::pause::Pauses>,
     live: Mutex<HashMap<String, Arc<Live>>>,
     notifier: Arc<Notifier>,
     ssh: crate::config::Ssh,
@@ -188,7 +192,7 @@ pub struct Executor {
 
 impl Executor {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(store: Arc<Store>, hub: Arc<Hub>, vault: Arc<Vault>, notifier: Arc<Notifier>, work_root: PathBuf, max_concurrent: usize, ssh: crate::config::Ssh, metrics: Arc<crate::metrics::Metrics>) -> Arc<Self> {
+    pub fn new(store: Arc<Store>, hub: Arc<Hub>, vault: Arc<Vault>, notifier: Arc<Notifier>, work_root: PathBuf, max_concurrent: usize, ssh: crate::config::Ssh, metrics: Arc<crate::metrics::Metrics>, pauses: Arc<crate::pause::Pauses>) -> Arc<Self> {
         Arc::new(Executor {
             store,
             hub,
@@ -196,6 +200,8 @@ impl Executor {
             work_root,
             ssh,
             limit: Arc::new(Semaphore::new(max_concurrent.max(1))),
+            slots: max_concurrent.max(1),
+            pauses,
             live: Mutex::new(HashMap::new()),
             notifier,
             metrics,
@@ -257,6 +263,11 @@ impl Executor {
         self.live.lock().unwrap().keys().cloned().collect()
     }
 
+    /// How many runs hold a slot now: running, not queued and not waiting for approval.
+    pub fn running(&self) -> usize {
+        self.slots.saturating_sub(self.limit.available_permits())
+    }
+
     /// Persist the queued run and start it in the background.
     /// Start `run`. With `alone`, only when no run of its runbook that was started
     /// directly is still going (queued, running or waiting for approval): otherwise
@@ -310,9 +321,29 @@ impl Executor {
         let permit = if nested {
             None
         } else {
-            tokio::select! {
-                p = self.limit.clone().acquire_owned() => p.ok(),
-                _ = wait_cancel(&mut cancel_rx) => None,
+            // A queued run waits while new runs are paused for its workspace, and then
+            // for a free slot. A pause that begins while it waits for the slot holds it too.
+            let mut pause_changed = self.pauses.subscribe();
+            loop {
+                if self.pauses.blocking(&run.workspace).is_some() {
+                    tokio::select! {
+                        _ = pause_changed.changed() => {}
+                        // A pause with an end time lifts without anyone changing it.
+                        _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                        _ = wait_cancel(&mut cancel_rx) => break None,
+                    }
+                    continue;
+                }
+                tokio::select! {
+                    p = self.limit.clone().acquire_owned() => {
+                        if self.pauses.blocking(&run.workspace).is_some() {
+                            continue;
+                        }
+                        break p.ok();
+                    }
+                    _ = pause_changed.changed() => {}
+                    _ = wait_cancel(&mut cancel_rx) => break None,
+                }
             }
         };
         let limit = run.output_limit;

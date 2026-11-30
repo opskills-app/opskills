@@ -19,6 +19,7 @@ pub mod plugins;
 pub mod model;
 pub mod notify;
 pub mod output;
+pub mod pause;
 pub mod oidc;
 pub mod schedule;
 pub mod secret_refs;

@@ -724,6 +724,49 @@ export interface S3Settings {
   secret_key_secret: string;
 }
 
+/** New runs are paused: for the whole server, or for one workspace. */
+export interface Pause {
+  /** For people: why, and what to expect. May be empty. */
+  message: string;
+  /** Who paused. */
+  by: string;
+  at: number;
+  /** When new runs resume by themselves; left out, someone resumes. */
+  until?: number;
+}
+
+/** Runs going now, by what they are doing. */
+export interface RunCounts {
+  running: number;
+  queued: number;
+  waiting: number;
+}
+
+/** What a pause request may say. */
+export interface PauseInput {
+  message?: string;
+  /** Epoch milliseconds. */
+  until?: number;
+  /** Seconds from now, or text like "30m". */
+  for_seconds?: number | string;
+}
+
+export interface ServerPause {
+  pause: Pause | null;
+  runs: RunCounts;
+  paused_workspaces: number;
+}
+
+export interface WorkspacePause {
+  pause: Pause | null;
+  /** The server-wide pause, which holds this workspace too. */
+  server: Pause | null;
+  runs: RunCounts;
+}
+
+/** Tells the banner that a pause was set or lifted in this window. */
+export const PAUSE_CHANGED_EVENT = "opskills:pause-changed";
+
 export interface OutputStorageState {
   s3: S3Settings | null;
   runs: { going: number; file: number; s3: number };
@@ -919,6 +962,14 @@ export const api = {
   stopOutputBucket: () => request<void>("DELETE", "/settings/output-storage"),
   testOutputStorage: (s3: S3Settings) => request<{ ok: boolean; object: string }>("POST", "/settings/output-storage/test", { s3 }),
   setRetentionDefault: (retention: Retention | null) => request<{ default: Retention | null }>("PUT", "/settings/retention", { retention }),
+  /** Whether new runs are paused where the viewer is: on the server, or in their workspace. */
+  pauseHere: () => request<{ server: Pause | null; workspace: Pause | null }>("GET", "/pause"),
+  serverPause: () => request<ServerPause>("GET", "/system/pause"),
+  pauseServer: (body: PauseInput) => request<ServerPause>("POST", "/system/pause", body),
+  resumeServer: () => request<ServerPause>("POST", "/system/resume"),
+  workspacePause: (slug: string) => request<WorkspacePause>("GET", `/workspaces/${encodeURIComponent(slug)}/pause`),
+  pauseWorkspace: (slug: string, body: PauseInput) => request<WorkspacePause>("POST", `/workspaces/${encodeURIComponent(slug)}/pause`, body),
+  resumeWorkspace: (slug: string) => request<WorkspacePause>("POST", `/workspaces/${encodeURIComponent(slug)}/resume`),
   run: (id: string) => request<Run>("GET", `/runs/${encodeURIComponent(id)}`),
   cancelRun: (id: string) => request<void>("POST", `/runs/${encodeURIComponent(id)}/cancel`),
   /** Rerun the hosts of a finished run that didn't finish well; secret inputs must be given again. */

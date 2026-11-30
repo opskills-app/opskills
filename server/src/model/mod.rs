@@ -19,6 +19,7 @@ mod ssh;
 mod plugin;
 mod history;
 mod storage;
+mod pause;
 
 pub use audit::*;
 pub use schedule::*;
@@ -37,6 +38,7 @@ pub use ssh::*;
 pub use plugin::*;
 pub use history::*;
 pub use storage::*;
+pub use pause::*;
 
 /// Serde default for flags that start out on.
 fn yes() -> bool {

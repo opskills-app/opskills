@@ -41,6 +41,8 @@ pub struct AppState {
     pub output: Arc<crate::output::Keeper>,
     /// OIDC sign-ins in progress and the provider's settings.
     pub oidc: crate::oidc::OidcState,
+    /// New runs paused, for the server or a workspace.
+    pub pauses: Arc<crate::pause::Pauses>,
 }
 
 impl AppState {
@@ -52,10 +54,6 @@ impl AppState {
 /// Open the store and build the shared state. Must run inside the async runtime.
 pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>> {
     let store = Arc::new(Store::open(&cfg.data.dir.join("opskills.redb"), &cfg.data.dir).context("opening the database")?);
-    let interrupted = store.fail_interrupted_runs()?;
-    if interrupted > 0 {
-        tracing::warn!(runs = interrupted, "marked runs interrupted by a restart as failed");
-    }
     if let Some(hash) = &fs.initial_password_hash {
         // A new admin password (first start, or admin.hash deleted to reset it) applies to
         // the admin user, who must choose their own at sign-in. Everyone is signed out.
@@ -68,8 +66,9 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
     let hub = Hub::new();
     let metrics = Arc::new(crate::metrics::Metrics::new(cfg.metrics.runbook_labels));
     let notifier = crate::notify::Notifier::new(&cfg, store.clone(), vault.clone(), metrics.clone());
-    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone());
-    Ok(Arc::new(AppState {
+    let pauses = crate::pause::Pauses::load(&store).context("reading the pauses")?;
+    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone(), pauses.clone());
+    let state = Arc::new(AppState {
         cfg,
         server_id: fs.server_id.clone(),
         started: Instant::now(),
@@ -82,7 +81,15 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
         metrics,
         output: Default::default(),
         oidc: Default::default(),
-    }))
+        pauses,
+    });
+    // Runs the last stop left unfinished: the queued ones that hadn't begun wait again,
+    // the others end as failed.
+    let (requeued, failed) = api::recover_interrupted(&state)?;
+    if requeued + failed > 0 {
+        tracing::warn!(requeued, failed, "runs were unfinished when the server last stopped: queued ones wait again, the others are marked failed");
+    }
+    Ok(state)
 }
 
 pub async fn serve(cfg: Config, fs: firststart::State) -> Result<()> {
@@ -93,6 +100,7 @@ pub async fn serve(cfg: Config, fs: firststart::State) -> Result<()> {
     crate::audit::spawn_purge(state.clone());
     crate::history::spawn_purge(state.clone());
     crate::output::spawn(state.clone());
+    crate::pause::spawn(state.clone());
     let metrics_listen = state.cfg.metrics.enabled.then(|| state.cfg.metrics.listen.clone()).flatten();
     if let Some(addr) = metrics_listen {
         let app = Router::new().route("/metrics", get(metrics)).with_state(state.clone()).layer(TraceLayer::new_for_http());
@@ -104,10 +112,10 @@ pub async fn serve(cfg: Config, fs: firststart::State) -> Result<()> {
             }
         });
     }
-    let app = router(state);
+    let app = router(state.clone());
     let listener = tokio::net::TcpListener::bind(&listen).await.with_context(|| format!("listening on {listen}"))?;
     tracing::info!(listen = %listen, version = crate::VERSION, "opskills is ready");
-    axum::serve(listener, app).with_graceful_shutdown(shutdown_signal()).await?;
+    axum::serve(listener, app).with_graceful_shutdown(stop_signal(state)).await?;
     tracing::info!("stopped");
     Ok(())
 }
@@ -270,6 +278,43 @@ async fn api_headers(mut res: Response) -> Response {
     h.entry(header::CACHE_CONTROL).or_insert(HeaderValue::from_static("no-store"));
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     res
+}
+
+/// The stop signal, and then, when `runs.stop_wait_seconds` is set, the wait for the
+/// runs that are going: nothing new starts meanwhile, and a second signal ends the wait.
+async fn stop_signal(st: Arc<AppState>) {
+    shutdown_signal().await;
+    let wait = std::time::Duration::from_secs(st.cfg.runs.stop_wait_seconds);
+    if wait.is_zero() {
+        return;
+    }
+    st.pauses.stop();
+    let going = st.executor.running();
+    if going == 0 {
+        return;
+    }
+    tracing::info!(runs = going, wait_seconds = wait.as_secs(), "waiting for the runs that are going before stopping; nothing new starts");
+    let again = shutdown_signal();
+    tokio::pin!(again);
+    let deadline = Instant::now() + wait;
+    loop {
+        let going = st.executor.running();
+        if going == 0 {
+            tracing::info!("every run has ended");
+            return;
+        }
+        if Instant::now() >= deadline {
+            tracing::warn!(runs = going, "the wait is over; stopping with runs still going");
+            return;
+        }
+        tokio::select! {
+            _ = &mut again => {
+                tracing::warn!(runs = going, "a second stop signal; stopping with runs still going");
+                return;
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(200)) => {}
+        }
+    }
 }
 
 async fn shutdown_signal() {

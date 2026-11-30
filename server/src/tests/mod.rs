@@ -40,6 +40,7 @@ mod outputs;
 mod http_steps;
 mod adhoc;
 mod run_timeout;
+mod pause;
 
 struct TestServer {
     app: Router,

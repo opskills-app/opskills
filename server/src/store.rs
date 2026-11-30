@@ -56,7 +56,7 @@ const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts")
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 10;
+pub const SCHEMA_VERSION: u64 = 11;
 
 /// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
 /// server with a large history would grow into; this is plenty for what OpSkills reads
@@ -71,7 +71,7 @@ type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -211,6 +211,13 @@ fn migrate_http_steps(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<(
 /// older versions must refuse the database: they would ignore the limit and let a run
 /// that should have been stopped go on.
 fn migrate_run_timeouts(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Version 11: new runs can be paused, and the pause is kept here. Nothing stored
+/// changes, but older versions must refuse the database: they would ignore a pause and
+/// start runs someone had stopped on purpose.
+fn migrate_pauses(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -541,31 +548,55 @@ impl Store {
         self.put(SETTINGS, &format!("purge/{workspace}"), &serde_json::to_string(report)?)
     }
 
-    /// Runs that were queued or running when the server stopped can never finish.
-    pub fn fail_interrupted_runs(&self) -> Result<usize> {
-        let mut fixed = 0;
-        for s in self.values(RUNS)? {
-            let Ok(mut run) = serde_json::from_str::<Run>(&s) else { continue };
-            if run.status.is_finished() {
-                continue;
-            }
-            let now = now_ms();
-            for a in run.approvals.iter_mut().filter(|a| a.outcome.is_none()) {
-                a.outcome = Some(crate::model::ApprovalOutcome::Cancelled);
-            }
-            for step in &mut run.steps {
-                if !step.status.is_finished() {
-                    step.status = if matches!(step.status, Status::Running | Status::Waiting) { Status::Failed } else { Status::Skipped };
-                    step.finished_at = step.started_at.map(|_| now);
-                }
-            }
-            run.status = Status::Failed;
-            run.finished_at = Some(now);
-            run.error = Some("The server stopped while this run was in progress.".into());
-            self.put_run(&run)?;
-            fixed += 1;
+    /// Runs the server left unfinished when it stopped: queued, running or waiting.
+    pub fn interrupted_runs(&self) -> Result<Vec<Run>> {
+        Ok(self.values(RUNS)?.iter().filter_map(|s| serde_json::from_str::<Run>(s).ok()).filter(|run| !run.status.is_finished()).collect())
+    }
+
+    /// End a run the server left unfinished as failed, saying `why`.
+    pub fn fail_interrupted_run(&self, mut run: Run, why: &str) -> Result<()> {
+        let now = now_ms();
+        for a in run.approvals.iter_mut().filter(|a| a.outcome.is_none()) {
+            a.outcome = Some(crate::model::ApprovalOutcome::Cancelled);
         }
-        Ok(fixed)
+        for step in &mut run.steps {
+            if !step.status.is_finished() {
+                step.status = if matches!(step.status, Status::Running | Status::Waiting) { Status::Failed } else { Status::Skipped };
+                step.finished_at = step.started_at.map(|_| now);
+            }
+        }
+        run.status = Status::Failed;
+        run.finished_at = Some(now);
+        run.error = Some(why.into());
+        self.put_run(&run)
+    }
+
+    /// The pauses in force or set: the server's, and each paused workspace's.
+    pub fn pauses(&self) -> Result<Vec<(crate::model::PauseScope, crate::model::Pause)>> {
+        use crate::model::PauseScope;
+        let r = self.db.begin_read()?;
+        let t = r.open_table(SETTINGS)?;
+        let mut out = Vec::new();
+        if let Some(v) = t.get("pause")? {
+            out.push((PauseScope::Server, serde_json::from_str(v.value())?));
+        }
+        for item in t.range("pause/".."pause/~")? {
+            let (k, v) = item?;
+            out.push((PauseScope::Workspace(k.value()["pause/".len()..].to_string()), serde_json::from_str(v.value())?));
+        }
+        Ok(out)
+    }
+
+    /// Set or lift a pause.
+    pub fn put_pause(&self, scope: &crate::model::PauseScope, pause: Option<&crate::model::Pause>) -> Result<()> {
+        let key = match scope {
+            crate::model::PauseScope::Server => "pause".to_string(),
+            crate::model::PauseScope::Workspace(slug) => format!("pause/{slug}"),
+        };
+        match pause {
+            Some(p) => self.put(SETTINGS, &key, &serde_json::to_string(p)?),
+            None => self.remove(SETTINGS, &key).map(|_| ()),
+        }
     }
 
     // Logs
@@ -1205,6 +1236,7 @@ impl Store {
                 removed += 1;
             }
             w.open_table(SETTINGS)?.remove(format!("purge/{slug}").as_str())?;
+            w.open_table(SETTINGS)?.remove(format!("pause/{slug}").as_str())?;
             let mut users = w.open_table(USERS)?;
             let all: Vec<(String, String)> = users.iter()?.map(|r| r.map(|(k, v)| (k.value().to_string(), v.value().to_string()))).collect::<Result<_, _>>()?;
             for (name, json) in all {

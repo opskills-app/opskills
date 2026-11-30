@@ -447,6 +447,9 @@ How the scheduler behaves:
 - A runbook that [runs one at a time](#on-and-off-and-one-run-at-a-time) skips a
   scheduled time while a run of it is still going, and the runbook page says so. A
   runbook that's off skips its schedules silently.
+- While [new runs are paused](maintenance.md), for the server or the runbook's
+  workspace, a schedule skips its times and shows the pause as the reason. Skipped times
+  are not made up after the resume.
 
 The editor shows the next times as you type. Through the API,
 `GET /api/v1/runbooks/{id}/schedules` lists each schedule's next times, last run

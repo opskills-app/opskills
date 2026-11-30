@@ -18,12 +18,14 @@ can.
 | See vault secret names; add, replace, move and delete secrets | | | yes | yes |
 | Enroll, rename, tag, share and remove hosts | | | | yes |
 | Add members, change their roles, rename the workspace, read its audit log | | | | yes |
+| [Pause new runs](maintenance.md) in the workspace, and resume them | | | | yes |
 
 The same person can be an Editor in one workspace and a Viewer in another. Someone who
 isn't a member of a workspace doesn't see it at all.
 
 **Server admins** manage the server itself: user accounts, workspaces, shared secrets,
-email settings and everyone's API tokens, and the audit log of every workspace. They act as Admin in
+email settings and everyone's API tokens, the audit log of every workspace, and
+[pausing new runs](maintenance.md) on the whole server. They act as Admin in
 every workspace, member or not. The first user, `admin`, is a server admin.
 
 Everyone can change their own password and create their own API tokens.

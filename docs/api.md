@@ -58,6 +58,7 @@ Paths are under `/api/v1`. Rows link to the guide with the details.
 | `GET /runs/stats` | Counts, success rate, durations and runs per day for the same filters |
 | `DELETE /runs/{id}`, `POST /runs/delete` | Delete a finished run (Editors), or many (Admins) |
 | `GET`, `PUT`, `DELETE /settings/output-storage`, `POST /settings/output-storage/test` | Where ended runs' output is kept, and an S3-compatible bucket (server admins); see [Output storage](output-storage.md) |
+| `GET /pause`, `GET`, `POST /system/pause`, `POST /system/resume`, `GET`, `POST /workspaces/{slug}/pause`, `POST /workspaces/{slug}/resume` | Pause and resume new runs, for the server (server admins) or a workspace (its Admins). While paused, a start answers `503`. See [Pause new runs](maintenance.md#api) |
 | `GET /workspaces/{slug}/history`, `PUT /workspaces/{slug}/retention`, `GET`, `PUT /settings/retention` | Space used and how long runs are kept, per workspace (Admins) and the server default (server admins) |
 | `GET /runs/{id}/logs` | Output lines, filtered by `step`, `host`, `stream`, `errors`, `q`, and paged with `after`, `before` or `tail`; see [Output](runbooks.md#reading-output-through-the-api) |
 | `GET /runs/{id}/logs.txt` | The same lines as a text file (`raw=true` for the text alone) |

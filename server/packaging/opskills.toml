@@ -26,6 +26,9 @@ session_hours = 8
 [runs]
 # How many runs may execute at the same time; others wait in the queue.
 max_concurrent = 4
+# On a stop, how many seconds to wait for the runs that are going (0 stops at once).
+# Raise the service's TimeoutStopSec above it: sudo systemctl edit opskills
+# stop_wait_seconds = 0
 
 [audit]
 # Days of audit log to keep (1 to 90); older events are removed every hour.

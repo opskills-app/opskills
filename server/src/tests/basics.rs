@@ -172,7 +172,9 @@ async fn interrupted_runs_are_marked_failed() {
         run.status = crate::model::Status::Running;
         run.steps[0].status = crate::model::Status::Running;
         store.put_run(&run).unwrap();
-        assert_eq!(store.fail_interrupted_runs().unwrap(), 1);
+        let left = store.interrupted_runs().unwrap();
+        assert_eq!(left.len(), 1);
+        store.fail_interrupted_run(left.into_iter().next().unwrap(), "The server stopped while this run was in progress.").unwrap();
         let after = store.run(&run.id).unwrap().unwrap();
         assert_eq!(after.status, crate::model::Status::Failed);
         assert!(after.error.unwrap().contains("server stopped"));

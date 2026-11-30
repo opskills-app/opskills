@@ -34,7 +34,7 @@ docker run ... \
   -e OPSKILLS_METRICS__ENABLED=true \
   -e OPSKILLS_METRICS__TOKEN="$(cat metrics-token)" \
   -e OPSKILLS_METRICS__LISTEN=0.0.0.0:9101 \
-  opskills/opskills:0.27.0
+  opskills/opskills:0.28.0
 ```
 
 Publish the metrics port only where Prometheus runs (for example `-p 127.0.0.1:9101:9101`,
@@ -75,6 +75,8 @@ Counters count from when the server started, as Prometheus expects; use `rate()`
 | `opskills_run_duration_seconds` | histogram | `workspace`, `status` | How long runs took from start to end. Buckets from 1 second to 3 hours |
 | `opskills_runbook_runs_total` | counter | `workspace`, `runbook`, `status` | Runs per runbook, only with `metrics.runbook_labels` |
 | `opskills_runs_active` | gauge | `workspace`, `status` | Runs `queued` or `running` now |
+| `opskills_paused` | gauge | | 1 while [new runs are paused](maintenance.md) on the whole server, 0 otherwise |
+| `opskills_paused_workspaces` | gauge | | Workspaces where new runs are paused on their own |
 | `opskills_hosts` | gauge | `reach`, `online` | Hosts by how steps reach them (`agent`, `ssh`, `listed`) and whether they're online; a host in several workspaces counts once |
 | `opskills_agent_polls` | gauge | | Agents waiting for work on an open connection now |
 | `opskills_inventory_sources` | gauge | `workspace`, `failing` | Inventory sources, and whether their last refresh failed |

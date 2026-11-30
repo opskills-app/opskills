@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Activity, BookOpen, ChevronRight, KeyRound, LayoutGrid, LogOut, Moon, Plus, ScrollText, Search, Server, Settings, Sun, X } from "lucide-react";
 import { CommandPalette } from "./components/CommandPalette";
 import { Avatar, Button, cx, Kbd } from "./components/ui";
+import { PauseBanner } from "./components/Pause";
 import { api, setApiWorkspace, UNAUTHORIZED_EVENT, type Me, type MyWorkspace, type Role, type SignInOptions } from "./api";
 import { ROLE_LABELS, SessionContext, type Session } from "./session";
 import { NoWorkspace } from "./pages/NoWorkspace";
@@ -352,6 +353,7 @@ function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; v
         </header>
 
         <WorkspaceSwitcher session={session} className="mx-4 mb-2 sm:mx-8 lg:hidden" />
+        <PauseBanner key={`pause-${workspace.slug}`} />
         {/* Pages load the current workspace's data; switching starts them fresh. */}
         <main key={workspace.slug} className="w-full max-w-[1320px] flex-1 px-4 pt-2 pb-10 sm:px-8 lg:px-12">
           {page}
