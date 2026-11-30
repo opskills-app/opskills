@@ -159,6 +159,7 @@ fn adhoc_runbook(st: &AppState, ws: &str, input: AdhocInput) -> ApiResult<Runboo
             one_at_a_time: None,
         },
         None,
+        &super::runbooks::Given::default(),
     )
     // There is one step, and no inputs to add.
     .map_err(|e| ApiError::new(e.status, e.detail.trim_start_matches("Step 1: ").replace(" Add an input with that name or fix the spelling.", " A command run this way has no inputs.")))?;

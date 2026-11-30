@@ -216,8 +216,13 @@ impl Executor {
         let mut secret_refs = Vec::new();
         for reference in &rb.secrets {
             let resolved = crate::model::resolve_secret_ref(reference, &inputs);
-            let value = crate::secret_refs::value(&self.store, &self.vault, &rb.workspace, &resolved)
-                .map_err(|e| StartError::Conflict(format!("The runbook \"{}\" can't use the secret {resolved}: {e}. Add it again or edit the runbook.", rb.name)))?;
+            let value = crate::secret_refs::value(&self.store, &self.vault, &rb.workspace, &resolved).map_err(|e| {
+                StartError::Conflict(if crate::secret_refs::waits_for_value(&self.store, &rb.workspace, &resolved) {
+                    format!("The runbook \"{}\" can't run yet: its secret {resolved} has no value. It came with a workspace archive; give it a value in the vault.", rb.name)
+                } else {
+                    format!("The runbook \"{}\" can't use the secret {resolved}: {e}. Add it again or edit the runbook.", rb.name)
+                })
+            })?;
             secrets.push((crate::model::secret_env_name(&resolved).to_string(), value.clone()));
             secret_refs.push((reference.clone(), value));
         }

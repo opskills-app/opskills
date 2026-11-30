@@ -87,7 +87,7 @@ fn credential(st: &AppState, workspace: &str, sync: &GitSync) -> Result<Credenti
 /// What the fetched commit comes to in the workspace: as a check, or for real.
 fn import(st: &AppState, workspace: &str, sync: &GitSync, fetched: &Fetched, check: bool, by: &By) -> Result<Report, Failure> {
     let files = fetched.files.iter().map(|(name, content)| ImportFile { name: name.clone(), content: content.clone() }).collect();
-    let options = ImportOptions { check, enable_schedules: sync.enable_schedules, git: Some(GitImport { commit: fetched.commit.short().to_string(), removed: sync.removed }) };
+    let options = ImportOptions { check, enable_schedules: sync.enable_schedules, git: Some(GitImport { commit: fetched.commit.short().to_string(), removed: sync.removed }), archive: None };
     import_files(st, workspace, by, files, &options).map_err(|e| other(e.detail()))
 }
 

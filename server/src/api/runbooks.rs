@@ -43,17 +43,36 @@ async fn get_runbook(State(st): State<Arc<AppState>>, Path(id): Path<String>) ->
 /// names must all be in that workspace.
 fn parse_input(st: &AppState, ws: &str, body: &str, stored: Option<&Runbook>) -> ApiResult<RunbookInput> {
     let input: RunbookInput = serde_json::from_str(body).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid runbook: {e}")))?;
-    checked_input(st, ws, input, stored)
+    checked_input(st, ws, input, stored, &Given::default())
+}
+
+/// What a check may take as being there, because the change it is part of brings it.
+#[derive(Default)]
+pub(super) struct Given<'a> {
+    /// Secrets of the workspace's vault that will be there once the change is saved.
+    pub secrets: &'a [String],
+    /// Shared secrets aren't looked for: whoever asks reports the missing ones itself.
+    pub any_shared: bool,
+}
+
+impl Given<'_> {
+    /// Whether `reference` needs no looking up.
+    pub(super) fn covers(&self, reference: &str) -> bool {
+        if reference.starts_with(crate::model::SHARED_PREFIX) { self.any_shared } else { self.secrets.iter().any(|s| s == reference) }
+    }
 }
 
 /// Check what a runbook would be made of, for the workspace `ws`: its own rules, that
 /// its secrets are there for the workspace, and that its hosts exist in it.
-pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored: Option<&Runbook>) -> ApiResult<RunbookInput> {
+pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored: Option<&Runbook>, given: &Given) -> ApiResult<RunbookInput> {
     let input = input.validate_against(stored).map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
     // Every secret a reference can stand for must be there for this workspace, for
     // every choice of the inputs that pick its folders.
     for reference in &input.secrets {
         for path in crate::model::secret_ref_expansions(reference, &input.inputs).map_err(bad)? {
+            if given.covers(&path) {
+                continue;
+            }
             if let Err(why) = crate::secret_refs::check(&st.store, ws, &path)? {
                 return Err(bad(if path == *reference { why } else { format!("{reference} as {path}: {why}") }));
             }
@@ -61,6 +80,9 @@ pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored
     }
     for (i, n) in input.notifications.iter().enumerate() {
         for name in n.secret_refs() {
+            if given.covers(&name) {
+                continue;
+            }
             if let Err(why) = crate::secret_refs::check(&st.store, ws, &name)? {
                 return Err(bad(format!("Notification {}: {why}", i + 1)));
             }

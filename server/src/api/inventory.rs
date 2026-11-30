@@ -16,6 +16,7 @@ use crate::model::{
     AuditTarget, InventorySource, MAX_SOURCES, Role, SourceInput, SourceKind, SourceSsh, SourceState, TagRule, check_source_fields, now_ms, validate_interval, validate_source_name, validate_tag_rules,
 };
 use crate::web::AppState;
+use super::runbooks::Given;
 use super::{Access, ApiError, ApiResult, CurrentUser, InWorkspace, Scope, bad};
 
 pub(super) fn routes() -> Router<Arc<AppState>> {
@@ -52,7 +53,7 @@ fn view(src: InventorySource, state: SourceState, hosts: bool) -> serde_json::Va
 }
 
 /// Program sources run code on the server: only server admins add, change or remove them.
-fn check_program(user: &CurrentUser, kind: &SourceKind) -> ApiResult<()> {
+pub(super) fn check_program(user: &CurrentUser, kind: &SourceKind) -> ApiResult<()> {
     if matches!(kind, SourceKind::Program { .. }) && !user.admin {
         return Err(ApiError::new(StatusCode::FORBIDDEN, "A program source runs code on the server, so only server admins can set one up."));
     }
@@ -61,11 +62,14 @@ fn check_program(user: &CurrentUser, kind: &SourceKind) -> ApiResult<()> {
 
 /// A plugin source: the plugin is installed, and its settings fit its manifest. Workspace
 /// Admins may use any installed plugin: a server admin vetted it when installing it.
-fn check_plugin(st: &AppState, ws: &str, kind: &mut SourceKind) -> ApiResult<()> {
+pub(super) fn check_plugin(st: &AppState, ws: &str, kind: &mut SourceKind, given: &Given) -> ApiResult<()> {
     let SourceKind::Plugin { plugin, settings } = kind else { return Ok(()) };
     let p = crate::plugins::find(st, plugin)?.ok_or_else(|| bad(format!("The plugin {plugin} isn't installed. A server admin can install it in Settings > Plugins.")))?;
     p.manifest.check_settings(settings).map_err(bad)?;
     for (key, reference) in p.manifest.secret_settings(settings) {
+        if given.covers(reference) {
+            continue;
+        }
         if let Err(why) = crate::secret_refs::check(&st.store, ws, reference)? {
             return Err(bad(format!("{key}: {why}")));
         }
@@ -73,16 +77,31 @@ fn check_plugin(st: &AppState, ws: &str, kind: &mut SourceKind) -> ApiResult<()>
     Ok(())
 }
 
-/// Secrets the source names must be there for its workspace.
-fn check_secrets(st: &AppState, ws: &str, kind: &SourceKind, ssh: Option<&SourceSsh>) -> ApiResult<()> {
-    let mut refs: Vec<&String> = match kind {
-        SourceKind::Url { secret: Some(s), .. } => vec![s],
-        SourceKind::Program { secrets, .. } => secrets.iter().collect(),
+/// The secrets a source names in its own fields and its SSH settings. A plugin source's
+/// are in its settings, as its plugin's manifest says: see [`plugin_secret_refs`].
+pub(super) fn secret_refs(kind: &SourceKind, ssh: Option<&SourceSsh>) -> Vec<String> {
+    let mut refs: Vec<String> = match kind {
+        SourceKind::Url { secret: Some(s), .. } => vec![s.clone()],
+        SourceKind::Program { secrets, .. } => secrets.clone(),
         _ => vec![],
     };
-    refs.extend(ssh.map(|s| &s.secret));
-    for r in refs {
-        if let Err(why) = crate::secret_refs::check(&st.store, ws, r)? {
+    refs.extend(ssh.map(|s| s.secret.clone()));
+    refs
+}
+
+/// The secrets a plugin source's settings name; none when its plugin isn't installed.
+pub(super) fn plugin_secret_refs(st: &AppState, kind: &SourceKind) -> ApiResult<Vec<String>> {
+    let SourceKind::Plugin { plugin, settings } = kind else { return Ok(vec![]) };
+    Ok(crate::plugins::find(st, plugin)?.map(|p| p.manifest.secret_settings(settings).into_iter().map(|(_, reference)| reference.to_string()).collect()).unwrap_or_default())
+}
+
+/// Secrets the source names must be there for its workspace.
+pub(super) fn check_secrets(st: &AppState, ws: &str, kind: &SourceKind, ssh: Option<&SourceSsh>, given: &Given) -> ApiResult<()> {
+    for r in secret_refs(kind, ssh) {
+        if given.covers(&r) {
+            continue;
+        }
+        if let Err(why) = crate::secret_refs::check(&st.store, ws, &r)? {
             return Err(bad(why));
         }
     }
@@ -127,8 +146,8 @@ async fn create_source(State(st): State<Arc<AppState>>, Extension(user): Extensi
     if let Some(s) = &mut input.ssh {
         s.validate().map_err(bad)?;
     }
-    check_plugin(&st, &ws, &mut input.kind)?;
-    check_secrets(&st, &ws, &input.kind, input.ssh.as_ref())?;
+    check_plugin(&st, &ws, &mut input.kind, &Given::default())?;
+    check_secrets(&st, &ws, &input.kind, input.ssh.as_ref(), &Given::default())?;
     let interval = validate_interval(input.interval_seconds.unwrap_or(crate::model::DEFAULT_INTERVAL)).map_err(bad)?;
     let existing = st.store.inventory_sources()?;
     if existing.iter().filter(|s| s.workspace == ws).count() >= MAX_SOURCES {
@@ -167,8 +186,8 @@ async fn update_source(State(st): State<Arc<AppState>>, Extension(user): Extensi
     if let Some(s) = &mut input.ssh {
         s.validate().map_err(bad)?;
     }
-    check_plugin(&st, &src.workspace, &mut input.kind)?;
-    check_secrets(&st, &src.workspace, &input.kind, input.ssh.as_ref())?;
+    check_plugin(&st, &src.workspace, &mut input.kind, &Given::default())?;
+    check_secrets(&st, &src.workspace, &input.kind, input.ssh.as_ref(), &Given::default())?;
     if st.store.inventory_sources()?.iter().any(|s| s.id != id && s.workspace == src.workspace && s.name.eq_ignore_ascii_case(&name)) {
         return Err(ApiError::new(StatusCode::CONFLICT, format!("There's already a source called {name}.")));
     }

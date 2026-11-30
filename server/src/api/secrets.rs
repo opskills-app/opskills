@@ -47,6 +47,9 @@ struct SecretView {
     updated_by: Option<String>,
     /// A shared secret: usable here, managed by server admins.
     shared: bool,
+    /// Its name came with a workspace archive and it has no value yet.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    needs_value: bool,
     used_by: Vec<serde_json::Value>,
 }
 
@@ -65,7 +68,7 @@ impl Usage {
 
 fn workspace_view(meta: Secret, usage: &Usage) -> SecretView {
     let used_by = usage.runbooks(&meta.name);
-    SecretView { name: meta.name, workspace: Some(meta.workspace), kind: meta.kind, description: meta.description, created_at: meta.created_at, updated_at: meta.updated_at, updated_by: meta.updated_by, shared: false, used_by }
+    SecretView { name: meta.name, workspace: Some(meta.workspace), kind: meta.kind, description: meta.description, created_at: meta.created_at, updated_at: meta.updated_at, updated_by: meta.updated_by, shared: false, needs_value: meta.needs_value, used_by }
 }
 
 /// The secrets of workspace `ws` and the shared secrets it can use, each with the
@@ -76,7 +79,7 @@ fn views(st: &AppState, ws: &str) -> ApiResult<Vec<SecretView>> {
     for s in st.store.shared_secrets()?.into_iter().filter(|s| s.available_to(ws)) {
         let name = format!("{SHARED_PREFIX}{}", s.name);
         let used_by = usage.runbooks(&name);
-        list.push(SecretView { name, workspace: None, kind: s.kind, description: s.description, created_at: s.created_at, updated_at: s.updated_at, updated_by: s.updated_by, shared: true, used_by });
+        list.push(SecretView { name, workspace: None, kind: s.kind, description: s.description, created_at: s.created_at, updated_at: s.updated_at, updated_by: s.updated_by, shared: true, needs_value: false, used_by });
     }
     list.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(list)
@@ -116,7 +119,7 @@ async fn create_secret(State(st): State<Arc<AppState>>, Extension(user): Extensi
     }
     let sealed = st.vault.seal(&secret_binding(&ws, &name), input.value.as_bytes())?;
     let now = now_ms();
-    let meta = Secret { name: name.clone(), workspace: ws.clone(), kind, description, created_at: now, updated_at: now, updated_by: Some(user.user.clone()) };
+    let meta = Secret { name: name.clone(), workspace: ws.clone(), kind, description, created_at: now, updated_at: now, updated_by: Some(user.user.clone()), needs_value: false };
     st.store.put_secret(&StoredSecret { meta: meta.clone(), nonce: sealed.nonce, ciphertext: sealed.ciphertext })?;
     tracing::info!(secret = %name, "secret added");
     audit::record(&st, &By::user(&user), Some(&ws), "secret.create", Some(AuditTarget::new("secret", &name, &name)), None);
@@ -129,6 +132,7 @@ async fn update_secret(State(st): State<Arc<AppState>>, Extension(user): Extensi
     }
     let mut stored = st.store.secret(&ws, &name)?.ok_or_else(|| ApiError::not_found("Secret"))?;
     let update: SecretUpdate = serde_json::from_str(&body).map_err(|e| bad(format!("Invalid update: {e}")))?;
+    let waiting = stored.meta.needs_value;
     // A move re-seals the value under the new name, so check it before changing anything.
     let new_name = update.name.map(|n| n.trim().to_string()).filter(|n| *n != name);
     let mut moved_value = None;
@@ -141,7 +145,10 @@ async fn update_secret(State(st): State<Arc<AppState>>, Extension(user): Extensi
         if !users.is_empty() {
             return Err(ApiError::new(StatusCode::CONFLICT, format!("{name} is used by: {}. A secret in use can't be moved; change those first.", users.join(", "))));
         }
-        moved_value = Some(st.vault.open(&secret_binding(&ws, &name), &Sealed { nonce: stored.nonce.clone(), ciphertext: stored.ciphertext.clone() })?);
+        // A secret still waiting for its value has nothing to seal again.
+        if !stored.meta.needs_value {
+            moved_value = Some(st.vault.open(&secret_binding(&ws, &name), &Sealed { nonce: stored.nonce.clone(), ciphertext: stored.ciphertext.clone() })?);
+        }
         stored.meta.name = to.clone();
     }
     let mut details = false;
@@ -165,6 +172,7 @@ async fn update_secret(State(st): State<Arc<AppState>>, Extension(user): Extensi
         let sealed = st.vault.seal(&secret_binding(&ws, &stored.meta.name), &plaintext)?;
         stored.nonce = sealed.nonce;
         stored.ciphertext = sealed.ciphertext;
+        stored.meta.needs_value = false;
     }
     stored.meta.updated_at = now_ms();
     stored.meta.updated_by = Some(user.user.clone());
@@ -181,7 +189,11 @@ async fn update_secret(State(st): State<Arc<AppState>>, Extension(user): Extensi
         if replaced {
             tracing::info!(secret = %current, "secret value replaced");
         }
-        let what = if replaced { "value replaced" } else { "details changed" };
+        let what = match (replaced, waiting) {
+            (true, true) => "given its value",
+            (true, false) => "value replaced",
+            _ => "details changed",
+        };
         audit::record(&st, &By::user(&user), Some(&ws), "secret.update", Some(AuditTarget::new("secret", &current, &current)), Some(what.into()));
     }
     views(&st, &ws)?.into_iter().find(|v| !v.shared && v.name == current).map(Json).ok_or_else(|| ApiError::not_found("Secret"))

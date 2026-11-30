@@ -11,7 +11,7 @@ use axum::{Extension, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::runbooks::{assemble, check_calls, checked_input, of_workspace};
+use super::runbooks::{assemble, check_calls, checked_input, of_workspace, Given};
 use super::{Access, ApiError, ApiResult, CurrentUser, InWorkspace, Scope};
 use crate::audit::{self, By};
 use crate::model::{calls_of, validate_runbook_slug, AuditTarget, GitOrigin, Notification, Removed, Role, Runbook, RunbookInput, Schedule, DEFAULT_STEP_TIMEOUT, now_ms};
@@ -36,7 +36,7 @@ pub(super) const ACCESS: &[(&str, &str, Access)] = &[
 ];
 
 /// How files name the hosts and runbooks of `ws`.
-fn names_of(st: &AppState, ws: &str, runbooks: &[Runbook]) -> ApiResult<Names> {
+pub(super) fn names_of(st: &AppState, ws: &str, runbooks: &[Runbook]) -> ApiResult<Names> {
     Ok(Names {
         hosts: crate::inventory::workspace_hosts(st, ws)?.into_iter().map(|h| (h.host.id, h.host.name)).collect(),
         runbooks: runbooks.iter().map(|r| (r.id.clone(), r.slug.clone())).collect(),
@@ -203,7 +203,7 @@ async fn import(
     } else {
         vec![ImportFile { name: String::new(), content: body }]
     };
-    let report = import_files(&st, &ws, &By::user(&user), files, &ImportOptions { check: q.check, enable_schedules: q.enable_schedules, git: None })?;
+    let report = import_files(&st, &ws, &By::user(&user), files, &ImportOptions { check: q.check, enable_schedules: q.enable_schedules, git: None, archive: None })?;
     if !q.check && !report.applied {
         // The answer is an error, so a script stops; it still carries the whole report.
         let detail = format!(
@@ -232,6 +232,18 @@ pub(crate) struct ImportOptions {
     pub enable_schedules: bool,
     /// The files are the workspace's Git repository, all of them.
     pub git: Option<GitImport>,
+    /// The files are the runbooks of a workspace archive.
+    pub archive: Option<ArchiveImport>,
+}
+
+/// An import that is part of a workspace archive. The archive brings more than
+/// runbooks, and leaves the hosts behind: a secret it brings counts as being there, a
+/// shared secret is the archive's to report, and a runbook that targets a host this
+/// workspace doesn't have is taken without it, switched off.
+#[derive(Default)]
+pub(crate) struct ArchiveImport {
+    /// The workspace's vault secrets as they will be once the archive is in.
+    pub secrets: Vec<String>,
 }
 
 /// An import that is the workspace's repository at one commit. Its runbooks become
@@ -247,6 +259,33 @@ pub(crate) struct GitImport {
 /// unless this is a check or one of them is refused, save them all together. The report
 /// says what was done, or would be.
 pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFile>, q: &ImportOptions) -> ApiResult<Report> {
+    let mut planned = plan_files(st, ws, files, q)?;
+    if !q.check && planned.report.refused == 0 {
+        if let Err(slug) = st.store.change_runbooks(&planned.save(), &planned.delete_ids())? {
+            return Err(saved_meanwhile(&slug));
+        }
+        planned.saved(st, ws, by, q)?;
+    }
+    Ok(planned.finish())
+}
+
+/// Two people saved runbooks at the same moment, and the other one took a slug.
+pub(crate) fn saved_meanwhile(slug: &str) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, format!("A runbook with the slug {slug} was saved while this import ran. Nothing was imported; try again."))
+}
+
+/// An import worked out and not saved yet: what each file comes to, and the runbooks
+/// to save when all of them can be.
+pub(crate) struct Planned {
+    pub report: Report,
+    entries: Vec<Entry>,
+    /// The workspace's runbooks as they will be.
+    after: Vec<Runbook>,
+    now: u64,
+}
+
+/// Read runbook files for `ws` and work out what each comes to, saving nothing.
+pub(crate) fn plan_files(st: &AppState, ws: &str, files: Vec<ImportFile>, q: &ImportOptions) -> ApiResult<Planned> {
     let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m);
     // Every document of every file, read.
     let mut read: Vec<(String, String, Result<RunbookInput, String>)> = Vec::new();
@@ -266,7 +305,7 @@ pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFi
         }
     }
     // A repository with no runbook files is a repository whose runbooks are all gone.
-    if read.is_empty() && q.git.is_none() {
+    if read.is_empty() && q.git.is_none() && q.archive.is_none() {
         return Err(bad("There is no runbook in what was sent. A runbook file starts with `opskills: runbook/v1`.".into()));
     }
     if read.len() > MAX_DOCUMENTS {
@@ -343,14 +382,27 @@ pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFi
     let going: Vec<String> = entries.iter().filter(|e| e.gone == Some(Removed::Delete)).filter_map(|e| e.existing.as_ref().map(|r| r.id.clone())).collect();
     names.runbooks.retain(|(id, _)| !going.contains(id));
 
+    let given = Given { secrets: q.archive.as_ref().map(|a| a.secrets.as_slice()).unwrap_or_default(), any_shared: q.archive.is_some() };
     for (entry, input) in entries.iter_mut().zip(inputs) {
         let (Some(mut input), Some(id), Some(slug)) = (input, entry.item.id.clone(), entry.item.slug.clone()) else { continue };
-        entry.item.problems.extend(runbook_file::resolve(&mut input, &names));
+        let unresolved = runbook_file::resolve(&mut input, &names, q.archive.is_some());
+        entry.item.problems.extend(unresolved.problems);
         // A file is the whole runbook: what it leaves out has its usual value, not the
         // value the stored runbook happens to have.
         input.enabled = Some(input.enabled.unwrap_or(true));
         input.one_at_a_time = Some(input.one_at_a_time.unwrap_or(false));
         input.timeout_seconds = Some(input.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT));
+        if !unresolved.missing_hosts.is_empty() {
+            // A workspace's hosts don't travel with it. Without them the runbook would
+            // run somewhere its file never said (on the server itself, if they were all
+            // it had), so it waits, switched off, for a person to look.
+            input.enabled = Some(false);
+            let (which, them, hosts) = match unresolved.missing_hosts.as_slice() {
+                [one] => (format!("The host {one} is"), "it", "the host"),
+                many => (format!("These hosts are not here: {}. They are", many.join(", ")), "them", "the hosts"),
+            };
+            entry.item.notes.push(format!("{which} not in this workspace. The runbook is left switched off, without {them}: add {hosts} and import again, or choose its hosts and switch it on."));
+        }
         if q.git.is_some() && !q.enable_schedules {
             // A workspace that follows a repository without running its schedules: they
             // are held off at every apply, not only the first, so that what is stored
@@ -377,7 +429,7 @@ pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFi
         if !entry.item.problems.is_empty() {
             continue;
         }
-        match checked_input(st, ws, input, entry.existing.as_ref()) {
+        match checked_input(st, ws, input, entry.existing.as_ref(), &given) {
             Ok(checked) => {
                 let mut rb = assemble(checked, entry.existing.as_ref(), id, ws, slug, now);
                 rb.git = q.git.as_ref().map(|_| GitOrigin { file: entry.source.clone() });
@@ -447,23 +499,43 @@ pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFi
         }
     }
     let count = |action: &str| entries.iter().filter(|e| e.item.action == action).count();
-    let mut report =
+    let report =
         Report { check: q.check, applied: false, created: count("create"), updated: count("update"), unchanged: count("unchanged"), refused: count("refuse"), removed: count("turn_off") + count("delete"), runbooks: vec![] };
+    Ok(Planned { report, entries, after, now })
+}
 
-    if !q.check && report.refused == 0 {
-        let save: Vec<Runbook> = entries.iter().filter_map(|e| e.built.clone()).collect();
-        let delete: Vec<&Runbook> = entries.iter().filter(|e| e.item.action == "delete").filter_map(|e| e.existing.as_ref()).collect();
-        if let Err(slug) = st.store.change_runbooks(&save, &delete.iter().map(|r| r.id.clone()).collect::<Vec<_>>())? {
-            return Err(ApiError::new(StatusCode::CONFLICT, format!("A runbook with the slug {slug} was saved while this import ran. Nothing was imported; try again.")));
-        }
-        report.applied = true;
+impl Planned {
+    /// The runbooks to save: the new ones and the changed ones.
+    pub(crate) fn save(&self) -> Vec<Runbook> {
+        self.entries.iter().filter_map(|e| e.built.clone()).collect()
+    }
+
+    fn deleted(&self) -> Vec<&Runbook> {
+        self.entries.iter().filter(|e| e.item.action == "delete").filter_map(|e| e.existing.as_ref()).collect()
+    }
+
+    /// The ids of the runbooks to delete.
+    pub(crate) fn delete_ids(&self) -> Vec<String> {
+        self.deleted().iter().map(|r| r.id.clone()).collect()
+    }
+
+    /// The workspace's runbook with this slug, as it will be once the import is in.
+    pub(crate) fn runbook(&self, slug: &str) -> Option<&Runbook> {
+        self.after.iter().find(|r| r.slug == slug)
+    }
+
+    /// The store has saved the runbooks: arm their schedules and write down who changed what.
+    pub(crate) fn saved(&mut self, st: &AppState, ws: &str, by: &By, q: &ImportOptions) -> ApiResult<()> {
+        let now = self.now;
+        self.report.applied = true;
         // Where a change came from, for the audit log.
-        let from = |file: &str| match &q.git {
-            Some(git) => format!("from Git: {file} at {}", git.commit),
-            None if file.is_empty() => "imported".to_string(),
-            None => format!("imported from {file}"),
+        let from = |file: &str| match (&q.git, &q.archive) {
+            (Some(git), _) => format!("from Git: {file} at {}", git.commit),
+            (None, Some(_)) => format!("from a workspace archive: {file}"),
+            (None, None) if file.is_empty() => "imported".to_string(),
+            (None, None) => format!("imported from {file}"),
         };
-        for entry in &entries {
+        for entry in &self.entries {
             let Some(rb) = &entry.built else { continue };
             crate::schedule::arm(&st.store, entry.existing.as_ref(), rb, now);
             let (action, detail) = match (&entry.gone, &entry.existing, &q.git) {
@@ -473,7 +545,7 @@ pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFi
             };
             audit::record(st, by, Some(ws), action, Some(AuditTarget::new("runbook", &rb.id, &rb.name)), Some(detail));
         }
-        for rb in &delete {
+        for rb in self.deleted() {
             // Its inbound webhooks go with it, as when it is deleted by hand.
             for hook in st.store.webhooks_of(&rb.id)? {
                 st.store.delete_webhook(&hook.id)?;
@@ -482,18 +554,25 @@ pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFi
             let file = rb.git.as_ref().map(|o| o.file.as_str()).unwrap_or_default();
             audit::record(st, by, Some(ws), "runbook.delete", Some(AuditTarget::new("runbook", &rb.id, &rb.name)), Some(format!("{file} is no longer in Git, at {commit}")));
         }
-        tracing::info!(workspace = %ws, created = report.created, updated = report.updated, unchanged = report.unchanged, removed = report.removed, git = q.git.is_some(), "runbooks imported");
+        let report = &self.report;
+        tracing::info!(workspace = %ws, created = report.created, updated = report.updated, unchanged = report.unchanged, removed = report.removed, git = q.git.is_some(), archive = q.archive.is_some(), "runbooks imported");
         // An import that found everything as the files have it changed nothing, and the
         // audit log is about changes: a pipeline that applies on every push leaves no row.
-        // What comes from Git is recorded by the sync, with the commit and its author.
-        if q.git.is_none() && !save.is_empty() {
+        // What comes from Git is recorded by the sync, with the commit and its author; what
+        // comes in an archive, by the archive's own row.
+        if q.git.is_none() && q.archive.is_none() && self.entries.iter().any(|e| e.built.is_some()) {
             let summary = format!("{} created, {} updated, {} unchanged", report.created, report.updated, report.unchanged);
             audit::record(st, by, Some(ws), "runbook.import", None, Some(summary));
         }
+        Ok(())
     }
-    // A runbook that would be created has no id to speak of until it is.
-    let applied = report.applied;
-    report.runbooks = entries.into_iter().map(|e| Item { id: e.item.id.filter(|_| e.existing.is_some() || (applied && e.item.action == "create")), ..e.item }).collect();
 
-    Ok(report)
+    /// The report, with what became of each file.
+    pub(crate) fn finish(self) -> Report {
+        let mut report = self.report;
+        // A runbook that would be created has no id to speak of until it is.
+        let applied = report.applied;
+        report.runbooks = self.entries.into_iter().map(|e| Item { id: e.item.id.filter(|_| e.existing.is_some() || (applied && e.item.action == "create")), ..e.item }).collect();
+        report
+    }
 }

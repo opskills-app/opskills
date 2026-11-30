@@ -43,6 +43,7 @@ mod run_timeout;
 mod pause;
 mod runbook_files;
 mod git_sync;
+mod workspace_archives;
 
 struct TestServer {
     app: Router,
