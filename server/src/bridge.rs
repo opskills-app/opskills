@@ -165,6 +165,13 @@ impl Bridge {
         }
     }
 
+    /// A call the server makes for itself, to one enrolled host: to put a plugin's files
+    /// there before running it.
+    pub async fn call_agent(&self, run_id: &str, workspace: &str, host: &RunHost, command: &str, input: Vec<u8>, timeout_seconds: u64) -> Result<Answer, CallError> {
+        let grant = Grant { run_id: run_id.into(), workspace: workspace.into(), hosts: vec![host.clone()] };
+        self.through_agent(&grant, host, command, input, Duration::from_secs(timeout_seconds.clamp(1, MAX_TIMEOUT))).await
+    }
+
     async fn over_ssh(&self, grant: &Grant, host: &RunHost, target: &crate::model::SshTarget, command: &str, input: Vec<u8>, timeout: Duration) -> Result<Answer, CallError> {
         let unreachable = |why: String| CallError::Unreachable(format!("{}: {why}", host.name));
         let credential =

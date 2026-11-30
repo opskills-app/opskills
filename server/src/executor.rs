@@ -1095,10 +1095,7 @@ impl Executor {
         let (run_doc, mut env) = {
             let r = sh.run.lock().unwrap();
             let doc = serde_json::json!({ "id": r.id, "workspace": r.workspace, "runbook_id": r.runbook_id, "runbook_name": r.runbook_name, "started_by": r.started_by });
-            let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| manifest.allows_env(k)).collect();
-            env.push(("PATH".into(), std::env::var("PATH").unwrap_or_else(|_| SAFE_PATH.into())));
-            env.push(("HOME".into(), home.display().to_string()));
-            env.push(("LANG".into(), "C.UTF-8".into()));
+            let mut env: Vec<(String, String)> = Vec::new();
             env.push(("OPSKILLS_RUN_ID".into(), r.id.clone()));
             env.push(("OPSKILLS_WORKSPACE".into(), r.workspace.clone()));
             // A step for a group has its hosts in the document, not in the environment.
@@ -1120,14 +1117,12 @@ impl Executor {
             }
             let granted = self.bridge.grant(&run_id, &workspace, reach.clone());
             sh.sink.lock().unwrap().add_mask(&granted.token);
-            env.push(("OPSKILLS_BRIDGE_URL".into(), self.bridge.url()));
             env.push(("OPSKILLS_BRIDGE_TOKEN".into(), granted.token.clone()));
             _granted = Some(granted);
         }
         env.push(("OPSKILLS_STEP".into(), number.to_string()));
         env.push(("OPSKILLS_STEP_ID".into(), step.id.clone()));
         env.push(("OPSKILLS_ATTEMPT".into(), attempt.to_string()));
-        env.push(("OPSKILLS_PLUGIN_DIR".into(), installed.dir.display().to_string()));
         env.extend(filled.iter().map(|(k, v)| (format!("OPSKILLS_CONFIG_{k}"), v.clone())));
         let mut document = serde_json::json!({
             "format": 1,
@@ -1142,10 +1137,8 @@ impl Executor {
         }
         sh.update(self, |r| r.steps[i].plugin_version = Some(manifest.version.clone()));
         sh.system(i, name, &format!("{}: {} ({} {}).", manifest.title, item.title, manifest.name, manifest.version));
-        let mut cmd = Command::new(installed.executable());
-        cmd.args(&item.args).current_dir(home).env_clear().envs(env);
         let input = serde_json::to_vec(&document).unwrap_or_default();
-        run_process(cmd, Some(input), timeout, cancel_rx, |stream, line| {
+        let on_line = |stream: &'static str, line: String| {
             // How one host of a group fared: for OpSkills, not for the output.
             if grouped
                 && stream == "stdout"
@@ -1155,8 +1148,120 @@ impl Executor {
                 return;
             }
             sh.sink.lock().unwrap().push(i, name, stream, &line)
-        })
-        .await
+        };
+        // On an enrolled host the step names, or here.
+        if let Some(on) = &plugin.on {
+            let (run_id, workspace) = (run_doc["id"].as_str().unwrap_or_default().to_string(), run_doc["workspace"].as_str().unwrap_or_default().to_string());
+            let there = Elsewhere { host_id: on, run_id: &run_id, workspace: &workspace, installed: &installed, args: &item.args, number };
+            return self.plugin_on_host(sh, i, name, there, env, input, timeout, cancel_rx, on_line).await;
+        }
+        let mut local: Vec<(String, String)> = std::env::vars().filter(|(k, _)| manifest.allows_env(k)).collect();
+        local.push(("PATH".into(), std::env::var("PATH").unwrap_or_else(|_| SAFE_PATH.into())));
+        local.push(("HOME".into(), home.display().to_string()));
+        local.push(("LANG".into(), "C.UTF-8".into()));
+        local.push(("OPSKILLS_BRIDGE_URL".into(), self.bridge.url()));
+        local.push(("OPSKILLS_PLUGIN_DIR".into(), installed.dir.display().to_string()));
+        local.extend(env);
+        let mut cmd = Command::new(installed.executable());
+        cmd.args(&item.args).current_dir(home).env_clear().envs(local);
+        run_process(cmd, Some(input), timeout, cancel_rx, on_line).await
+    }
+
+    /// Run a plugin's program on an enrolled host instead of here. The plugin's folder
+    /// is sent to the host once (to `~/.opskills/plugins/` of the agent's user, under a
+    /// name that tells builds apart), then the agent runs the program like a step, with
+    /// the step's document on its input. The program reaches this server at the address
+    /// the agent itself uses.
+    #[allow(clippy::too_many_arguments)]
+    async fn plugin_on_host(
+        &self,
+        sh: &Shared<'_>,
+        i: usize,
+        name: &str,
+        there: Elsewhere<'_>,
+        env: Vec<(String, String)>,
+        input: Vec<u8>,
+        timeout: Duration,
+        cancel_rx: &mut watch::Receiver<bool>,
+        on_line: impl FnMut(&'static str, String),
+    ) -> JobEnd {
+        use crate::bridge::CallError;
+        use crate::hub::PLUGINS_SINCE;
+        let Elsewhere { host_id, run_id, workspace, installed, args, number } = there;
+        let manifest = &installed.manifest;
+        let stored = match self.store.stored_host(host_id) {
+            Ok(Some(h)) if h.host.workspaces.iter().any(|w| w == workspace) => h,
+            Ok(_) => return JobEnd::not_run("The host this step runs the plugin on is no longer an enrolled host of this workspace. Edit this step."),
+            Err(e) => return JobEnd::not_run(e.to_string()),
+        };
+        let host = &stored.host;
+        if crate::model::parse_version(&host.agent_version).is_none_or(|v| v < PLUGINS_SINCE) {
+            return JobEnd::not_run(format!(
+                "The agent on {} is version {}; running a plugin on a host needs {}.{}.{} or later. Upgrade the opskills-agent package on that host.",
+                host.name, host.agent_version, PLUGINS_SINCE.0, PLUGINS_SINCE.1, PLUGINS_SINCE.2
+            ));
+        }
+        // The plugin installed here was built for this server's kind of machine.
+        let here = crate::plugins::platform();
+        if !same_platform(&here, &host.arch) {
+            return JobEnd::not_run(format!("{} {} is installed here for {here}, and {} is linux-{}: it can't run there. Run it on the OpSkills server, or on a host of the server's kind.", manifest.title, manifest.version, host.name, host.arch));
+        }
+        let (archive, digest) = match crate::plugins::pack(installed) {
+            Ok(packed) => packed,
+            Err(why) => return JobEnd::not_run(why),
+        };
+        let why = |e: CallError| match e {
+            CallError::Bad(m) | CallError::NoHost(m) | CallError::Refused(m) | CallError::Unreachable(m) | CallError::TimedOut(m) => m,
+        };
+        let target = RunHost { id: host.id.clone(), name: host.name.clone(), attributes: Default::default(), tags: vec![], ssh: None };
+        // `@` can't be in a plugin's name, so one plugin's folders never look like another's.
+        let folder = format!("{}@{}-{digest}", manifest.name, manifest.version);
+        let exe = template::shell_quote(&manifest.executable);
+        let check = format!("d=\"$HOME/.opskills/plugins\"/{f}; printf '%s' \"$d\"; test -x \"$d\"/{exe}", f = template::shell_quote(&folder));
+        let dir = match self.bridge.call_agent(run_id, workspace, &target, &check, vec![], 60).await {
+            Ok(answer) => {
+                let dir = String::from_utf8_lossy(&answer.output.stdout).trim().to_string();
+                if answer.exit_code != 0 {
+                    sh.system(i, name, &format!("Sending {} {} to {}.", manifest.title, manifest.version, host.name));
+                    // Unpacked beside its place and moved there, so it is never used half
+                    // there; then the plugin's other builds on the host go.
+                    let put = format!(
+                        "set -e; p=\"$HOME/.opskills/plugins\"; d=\"$p\"/{f}; t=\"$d.tmp.$$\"; rm -rf \"$t\"; mkdir -p \"$t\"; tar -xzf - -C \"$t\"; rm -rf \"$d\"; mv \"$t\" \"$d\"; for o in \"$p\"/{n}@*; do [ \"$o\" = \"$d\" ] || rm -rf \"$o\"; done",
+                        f = template::shell_quote(&folder),
+                        n = template::shell_quote(&manifest.name),
+                    );
+                    match self.bridge.call_agent(run_id, workspace, &target, &put, archive, 300).await {
+                        Ok(a) if a.exit_code == 0 => {}
+                        Ok(a) => return JobEnd::not_run(format!("Could not put {} on {}: {}", manifest.title, host.name, String::from_utf8_lossy(&a.output.stderr).trim())),
+                        Err(e) => return JobEnd::not_run(why(e)),
+                    }
+                }
+                dir
+            }
+            Err(e) => return JobEnd::not_run(why(e)),
+        };
+        if dir.is_empty() || !dir.starts_with('/') {
+            return JobEnd::not_run(format!("{} didn't say where its plugins are.", host.name));
+        }
+        sh.system(i, name, &format!("Running on {}.", host.name));
+        let quoted_dir = template::shell_quote(&dir);
+        let words: String = args.iter().map(|a| format!(" {}", template::shell_quote(a))).collect();
+        let job_id = uuid::Uuid::now_v7().to_string();
+        let job = Job {
+            // A work folder of its own on that host, gone when the program ends: the
+            // host may also be running this run's own steps in the run's folder.
+            run_id: format!("{run_id}-{}", &job_id[job_id.len() - 12..]),
+            id: job_id,
+            step: number,
+            command: format!("OPSKILLS_BRIDGE_URL=\"$OPSKILLS_AGENT_SERVER\" OPSKILLS_PLUGIN_DIR={quoted_dir} exec {quoted_dir}/{exe}{words}"),
+            env,
+            timeout_seconds: timeout.as_secs(),
+            last: true,
+            keep_on_failure: false,
+            stdin: Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &input)),
+            raw: false,
+        };
+        self.follow_job(&host.id, job, timeout, cancel_rx, on_line).await
     }
 
     /// An HTTP step: this server sends the request, once for the host the step runs for.
@@ -1402,6 +1507,12 @@ impl Executor {
     /// Hand a step to the agent on `host_id` and follow it until it ends.
     #[allow(clippy::too_many_arguments)]
     async fn run_remote(&self, host_id: &str, host_name: &str, job: Job, timeout: Duration, cancel_rx: &mut watch::Receiver<bool>, sink: &Mutex<Sink<'_>>, step: usize) -> JobEnd {
+        self.follow_job(host_id, job, timeout, cancel_rx, |stream, line| sink.lock().unwrap().push(step, host_name, stream, &line)).await
+    }
+
+    /// Hand a job to the agent on `host_id` and follow it until it ends; its output
+    /// lines go to `on_line`.
+    async fn follow_job(&self, host_id: &str, job: Job, timeout: Duration, cancel_rx: &mut watch::Receiver<bool>, mut on_line: impl FnMut(&'static str, String)) -> JobEnd {
         let job_id = job.id.clone();
         let (slot, mut rx) = self.hub.dispatch(host_id, job);
         let queued = Instant::now();
@@ -1423,7 +1534,7 @@ impl Executor {
                         acked.get_or_insert(contact);
                         for l in lines {
                             let stream = if l.stream == "stderr" { "stderr" } else { "stdout" };
-                            sink.lock().unwrap().push(step, host_name, stream, &l.line);
+                            on_line(stream, l.line);
                         }
                     }
                     Some(AgentMsg::Finished(end)) => break end,
@@ -1555,6 +1666,24 @@ fn host_end(end: &JobEnd, mark: Option<&HostMark>) -> JobEnd {
         (End::Exited, Some(HostMark::Failed(why))) => JobEnd::not_run(if why.is_empty() { "The step failed on this host.".to_string() } else { why.clone() }),
         _ => end.clone(),
     }
+}
+
+/// Where a plugin's program runs when not here, and what of it.
+struct Elsewhere<'a> {
+    /// The enrolled host, by id.
+    host_id: &'a str,
+    run_id: &'a str,
+    workspace: &'a str,
+    installed: &'a crate::plugins::Installed,
+    args: &'a [String],
+    number: usize,
+}
+
+/// Whether a plugin installed on a machine of kind `here` (like `linux-amd64`) runs on
+/// an enrolled host of architecture `arch` (like `amd64`): agents are Linux.
+fn same_platform(here: &str, arch: &str) -> bool {
+    // (Tests run where the server may be another system; the architecture still counts.)
+    here == format!("linux-{arch}") || (cfg!(test) && here.ends_with(&format!("-{arch}")))
 }
 
 /// What one run of a plugin's step is for.

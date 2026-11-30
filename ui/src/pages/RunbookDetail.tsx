@@ -43,7 +43,8 @@ export function stepOptions(s: { timeout_seconds?: number | string | null; retri
 const pre = "scroll-thin mt-3 overflow-x-auto rounded-lg bg-surface-2 px-3 py-2 font-mono text-[12.5px] text-ink-2";
 
 /** What a step does: its command, the file it writes, or the runbook it calls. */
-function StepBody({ step, plugins }: { step: Step; plugins?: StepPlugin[] }) {
+function StepBody({ step, plugins, hosts }: { step: Step; plugins?: StepPlugin[]; hosts?: Host[] }) {
+  const hostName = (id: string) => (hosts ?? []).find((h) => h.id === id)?.name;
   const runbooks = useData(() => (step.call ? api.runbooks() : Promise.resolve([] as Runbook[])), [step.call?.runbook]);
   if (step.approval) {
     const a = step.approval;
@@ -137,7 +138,7 @@ function StepBody({ step, plugins }: { step: Step; plugins?: StepPlugin[] }) {
         <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <Puzzle className="size-4 text-muted" /> {owner ? `${owner.title}: ${item?.title ?? p.step}` : `${p.name}: ${p.step}`}
           <span className="text-xs text-muted">
-            {owner ? `${p.name} ${owner.version}, on the OpSkills server` : "this plugin isn't installed"}
+            {owner ? `${p.name} ${owner.version}, on ${p.on ? (hostName(p.on) ?? "a host that is gone") : "the OpSkills server"}` : "this plugin isn't installed"}
             {item?.scope === "group" ? ", once for the hosts that go together" : ""}
             {p.all_hosts ? ", can reach every host of the workspace" : ""}
           </span>
@@ -403,7 +404,7 @@ export function RunbookDetail({ id }: { id: string }) {
                         </span>
                       ))}
                     </div>
-                    <StepBody step={s} plugins={stepPlugins.data} />
+                    <StepBody step={s} plugins={stepPlugins.data} hosts={hosts.data} />
                   </Card>
                 </li>
               ))}

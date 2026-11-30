@@ -415,6 +415,51 @@ pub fn remove(st: &AppState, name: &str, by: &By) -> Result<(), String> {
     Ok(())
 }
 
+/// An installed plugin's folder as a `.tar.gz`, and the first 12 hex digits of its
+/// SHA-256: what is sent to a host that runs the plugin, and what tells two builds apart
+/// there. The same folder always gives the same bytes.
+pub fn pack(p: &Installed) -> Result<(Vec<u8>, String), String> {
+    fn walk(dir: &Path, base: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> {
+        for entry in std::fs::read_dir(dir)? {
+            let path = entry?.path();
+            let meta = std::fs::symlink_metadata(&path)?;
+            if meta.is_dir() {
+                walk(&path, base, out)?;
+            } else if meta.is_file() {
+                out.push(path.strip_prefix(base).unwrap_or(&path).to_path_buf());
+            }
+        }
+        Ok(())
+    }
+    let fail = |e: std::io::Error| format!("Could not pack {}: {e}", p.manifest.title);
+    let mut files = Vec::new();
+    walk(&p.dir, &p.dir, &mut files).map_err(fail)?;
+    files.sort();
+    let mut tar = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default()));
+    let mut total = 0u64;
+    for rel in files {
+        use std::os::unix::fs::PermissionsExt;
+        let full = p.dir.join(&rel);
+        let data = std::fs::read(&full).map_err(fail)?;
+        total += data.len() as u64;
+        if total > MAX_UNPACKED {
+            return Err(format!("{} is too large to send to a host.", p.manifest.title));
+        }
+        let executable = std::fs::metadata(&full).map_err(fail)?.permissions().mode() & 0o111 != 0;
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(if executable { 0o755 } else { 0o644 });
+        h.set_mtime(0);
+        h.set_uid(0);
+        h.set_gid(0);
+        h.set_cksum();
+        tar.append_data(&mut h, &rel, data.as_slice()).map_err(fail)?;
+    }
+    let bytes = tar.into_inner().and_then(|gz| gz.finish()).map_err(fail)?;
+    let digest = sha256_hex(&bytes)[..12].to_string();
+    Ok((bytes, digest))
+}
+
 /// The environment a plugin runs with, besides PATH, LANG, HOME and TMPDIR: the server
 /// variables its manifest allows, the source's name and workspace, and its settings
 /// (defaults filled in, secrets read from the vault). Also the secret values, to hide.

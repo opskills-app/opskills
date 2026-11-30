@@ -15,6 +15,7 @@ import {
   type CallStep,
   type CopyStep,
   type FailurePolicy,
+  type Host,
   type HttpStep,
   type InputDef,
   type InputKind,
@@ -807,6 +808,7 @@ function PluginFields({
   plugins,
   loading,
   vaultNames,
+  hosts,
   onChange,
   onPickSecret,
 }: {
@@ -815,6 +817,8 @@ function PluginFields({
   plugins: StepPlugin[];
   loading: boolean;
   vaultNames: string[];
+  /** The workspace's hosts with the agent: where the plugin can run besides the server. */
+  hosts: Host[];
   onChange: (p: PluginStep) => void;
   onPickSecret: (name: string) => void;
 }) {
@@ -847,7 +851,7 @@ function PluginFields({
           value={chosen}
           onChange={(e) => {
             const [name, step] = e.target.value.split("/");
-            onChange({ name: name ?? "", step: step ?? "", settings: {} });
+            onChange({ name: name ?? "", step: step ?? "", settings: {}, on: plugin.on });
           }}
           className={`mt-1.5 ${field}`}
         >
@@ -865,14 +869,32 @@ function PluginFields({
         </select>
         {item && (
           <p className="mt-1.5 text-xs text-muted">
-            {item.description} {item.scope === "group" ? "It runs once for the hosts that go together in the rollout: all of them when they run all at once, each batch, or one host at a time." : "It runs once for each host."} The plugin's program runs
-            on the OpSkills server.
+            {item.description} {item.scope === "group" ? "It runs once for the hosts that go together in the rollout: all of them when they run all at once, each batch, or one host at a time." : "It runs once for each host."}
           </p>
         )}
         {plugin.name && !item && !loading && <ErrorNote>{owner ? `${owner.title} has no step called ${plugin.step}.` : `The plugin ${plugin.name} isn't installed. A server admin can install it in Settings > Plugins.`}</ErrorNote>}
       </div>
-      {item && (first.length > 0 || rest.length > 0 || item.bridge) && (
+      {item && (
         <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-2/60 p-4 sm:grid-cols-2">
+          <div className="sm:col-span-2">
+            <label className={smallLabel} htmlFor={`plugin-on-${index}`}>
+              Run the plugin on
+            </label>
+            <select id={`plugin-on-${index}`} value={plugin.on ?? ""} onChange={(e) => onChange({ ...plugin, on: e.target.value || undefined })} className={`mt-1.5 ${field} bg-surface`}>
+              <option value="">The OpSkills server</option>
+              {hosts.map((h) => (
+                <option key={h.id} value={h.id}>
+                  {h.name}
+                  {h.online ? "" : " (offline)"}
+                </option>
+              ))}
+              {plugin.on && !hosts.some((h) => h.id === plugin.on) && <option value={plugin.on}>{plugin.on} (not a host with the agent)</option>}
+            </select>
+            <p className="mt-1.5 text-xs text-muted">
+              Where the plugin's program runs, whichever hosts the step is for. On a host with the agent, OpSkills sends the plugin there and what the plugin needs, like Ansible, must be installed on that host; paths in the settings are then paths on
+              that host.
+            </p>
+          </div>
           {first.map(fieldFor)}
           {item.bridge && (
             <label className="flex items-start gap-3 text-sm sm:col-span-2">
@@ -1276,6 +1298,7 @@ function cleanStep(step: Step): Step {
     const plugin: PluginStep = { name: p.name, step: p.step };
     if (Object.keys(settings).length) plugin.settings = settings;
     if (p.all_hosts) plugin.all_hosts = true;
+    if (p.on) plugin.on = p.on;
     return { ...s, run: "", copy: undefined, call: undefined, approval: undefined, http: undefined, plugin };
   }
   if (kind === "copy") {
@@ -1314,6 +1337,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
   const [error, setError] = useState<string | null>(null);
   const vault = useData(() => api.secrets(), []);
   const stepPlugins = useData(() => api.stepPlugins(), []);
+  const allHosts = useData(() => api.hosts(), []);
   const others = useData(() => api.runbooks(), []);
   const [workspaceOf, setWorkspaceOf] = useState<string>();
   useFollowWorkspace(workspaceOf);
@@ -1548,6 +1572,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                   plugins={stepPlugins.data ?? []}
                   loading={stepPlugins.loading}
                   vaultNames={[...new Set([...(vault.data ?? []).map((s) => s.name), ...input.secrets])]}
+                  hosts={(allHosts.data ?? []).filter((h) => !h.builtin && h.reach === "agent")}
                   onChange={(plugin) => setStep(i, { plugin })}
                   onPickSecret={(name) => setInput((s) => (s.secrets.includes(name) ? s : { ...s, secrets: [...s.secrets, name] }))}
                 />
