@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ArrowLeft, Copy, FileText, Globe, Hand, Pencil, Play, Puzzle, Terminal, Trash2, Workflow } from "lucide-react";
-import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step, type StepPlugin } from "../api";
+import { ArrowLeft, CircleStop, Copy, FileText, Globe, Hand, ListFilter, Pencil, Play, Puzzle, ScanText, Terminal, Trash2, Workflow } from "lucide-react";
+import { api, conditionWords, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step, type StepPlugin } from "../api";
 import { inputLabel } from "../components/StartRun";
 import { RunbookFileCard } from "../components/RunbookFiles";
 import { WebhooksCard } from "../components/Webhooks";
@@ -45,6 +45,18 @@ const pre = "scroll-thin mt-3 overflow-x-auto rounded-lg bg-surface-2 px-3 py-2 
 /** What a step does: its command, the file it writes, or the runbook it calls. */
 function StepBody({ step, plugins, hosts }: { step: Step; plugins?: StepPlugin[]; hosts?: Host[] }) {
   const hostName = (id: string) => (hosts ?? []).find((h) => h.id === id)?.name;
+  if (step.end) {
+    const e = step.end;
+    const as = e.status === "failed" ? "failed" : "succeeded";
+    return (
+      <div className="mt-3 text-sm text-ink-2">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <CircleStop className="size-4 text-muted" /> {e.scope === "run" ? `Ends the whole run as ${as}` : `Ends this host's steps as ${as}`}
+        </p>
+        {e.message && <p className="mt-2 rounded-lg bg-surface-2 px-3 py-2 text-[13px]">{e.message}</p>}
+      </div>
+    );
+  }
   const runbooks = useData(() => (step.call ? api.runbooks() : Promise.resolve([] as Runbook[])), [step.call?.runbook]);
   if (step.approval) {
     const a = step.approval;
@@ -404,7 +416,42 @@ export function RunbookDetail({ id }: { id: string }) {
                         </span>
                       ))}
                     </div>
+                    {(s.when?.length ?? 0) > 0 && (
+                      <p className="mt-3 flex items-start gap-2 text-[13px] text-ink-2">
+                        <ListFilter className="mt-0.5 size-4 shrink-0 text-muted" />
+                        <span className="min-w-0">
+                          Only when{" "}
+                          {s.when!.map((c, k) => (
+                            <span key={k}>
+                              {k > 0 && ", and "}
+                              <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[12px] break-words">{conditionWords(c)}</code>
+                            </span>
+                          ))}
+                          ; otherwise it is skipped.
+                        </span>
+                      </p>
+                    )}
                     <StepBody step={s} plugins={stepPlugins.data} hosts={hosts.data} />
+                    {(s.capture?.length ?? 0) > 0 && (
+                      <p className="mt-3 flex items-start gap-2 text-[13px] text-ink-2">
+                        <ScanText className="mt-0.5 size-4 shrink-0 text-muted" />
+                        <span className="min-w-0">
+                          Captures{" "}
+                          {s.capture!.map((c, k) => (
+                            <span key={k}>
+                              {k > 0 && ", "}
+                              <code className="rounded bg-surface-2 px-1.5 py-0.5 font-mono text-[12px] break-words" title={c.shared ? `{{ shared.${c.name} }}` : `{{ steps.${stepId(s, i)}.outputs.${c.name} }}`}>
+                                {c.name}
+                              </code>{" "}
+                              <span className="text-muted">
+                                {c.json !== undefined ? `from JSON at ${c.json}` : `with ${c.regex}`}
+                                {c.shared ? ", shared with every host" : ""}
+                              </span>
+                            </span>
+                          ))}
+                        </span>
+                      </p>
+                    )}
                   </Card>
                 </li>
               ))}

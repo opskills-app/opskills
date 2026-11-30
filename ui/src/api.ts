@@ -90,10 +90,66 @@ export interface PluginStep {
   on?: string | null;
 }
 
-export type StepKind = "run" | "copy" | "call" | "http" | "approval" | "plugin";
+export type ConditionOp = "equals" | "not_equals" | "contains" | "not_contains" | "matches" | "not_matches" | "empty" | "not_empty" | "greater_than" | "less_than";
 
-export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep; http?: HttpStep; plugin?: PluginStep }): StepKind {
-  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : s.http ? "http" : s.plugin ? "plugin" : "run";
+/** How each comparison reads between its two sides. */
+export const CONDITION_OPS: { id: ConditionOp; words: string }[] = [
+  { id: "equals", words: "is" },
+  { id: "not_equals", words: "is not" },
+  { id: "contains", words: "contains" },
+  { id: "not_contains", words: "does not contain" },
+  { id: "matches", words: "matches" },
+  { id: "not_matches", words: "does not match" },
+  { id: "empty", words: "is empty" },
+  { id: "not_empty", words: "is not empty" },
+  { id: "greater_than", words: "is greater than" },
+  { id: "less_than", words: "is less than" },
+];
+
+/** The states a condition can find another runbook in. */
+export const RUNBOOK_STATES = ["running", "succeeded", "failed", "cancelled", "never"] as const;
+
+/** One thing that must hold for a step to run. */
+export interface Condition {
+  /** Text with `{{ }}` references; an output or shared value nobody set is empty. */
+  value?: string;
+  /** Instead of a value: the slug of a runbook of this workspace, whose state is compared. */
+  runbook?: string;
+  op: ConditionOp;
+  /** The other side; not used by empty and not_empty. */
+  to?: string;
+}
+
+/** A condition in words, as written: `{{ inputs.env }} is prod`. */
+export function conditionWords(c: Condition): string {
+  const subject = c.runbook !== undefined ? `the state of the runbook ${c.runbook}` : (c.value ?? "");
+  const words = CONDITION_OPS.find((o) => o.id === c.op)?.words ?? c.op;
+  return c.op === "empty" || c.op === "not_empty" ? `${subject} ${words}` : `${subject} ${words} ${c.to ?? ""}`;
+}
+
+/** A step that ends its host's steps, or the whole run, early. */
+export interface EndStep {
+  status?: "succeeded" | "failed";
+  message?: string;
+  /** `host` (the default): only this host stops. `run`: nothing more starts anywhere. */
+  scope?: "host" | "run";
+}
+
+/** A value taken from what a command printed. */
+export interface Capture {
+  name: string;
+  /** The first match in the output: its first group, or all of it. */
+  regex?: string;
+  /** A place in the standard output read as JSON, like `items.0.id`. */
+  json?: string;
+  /** Share it with every host of the run instead of setting a step output. */
+  shared?: boolean;
+}
+
+export type StepKind = "run" | "copy" | "call" | "http" | "approval" | "plugin" | "end";
+
+export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep; http?: HttpStep; plugin?: PluginStep; end?: EndStep }): StepKind {
+  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : s.http ? "http" : s.plugin ? "plugin" : s.end ? "end" : "run";
 }
 
 /** The id later steps read a step's outputs by: its own, or one made from its name. */
@@ -118,6 +174,11 @@ export interface Step {
   approval?: ApprovalStep;
   http?: HttpStep;
   plugin?: PluginStep;
+  end?: EndStep;
+  /** The step runs only when all of these hold; otherwise it is skipped. */
+  when?: Condition[];
+  /** Outputs taken from what a command step printed. */
+  capture?: Capture[];
   /** Overrides the runbook's step timeout. The API also accepts strings like "10m". */
   timeout_seconds?: number | string | null;
   /** Further tries after a failure, 0 to 10. */
@@ -599,6 +660,11 @@ export interface StepResult {
   id?: string;
   /** What the step handed on to later steps, with secrets hidden. */
   outputs?: Record<string, string>;
+  end?: EndStep;
+  when?: Condition[];
+  capture?: Capture[];
+  /** Why its conditions skipped it, or what a step that ends the run said. */
+  message?: string;
 }
 
 /** Shown in place of a secret value. */
@@ -644,6 +710,10 @@ export interface Run {
   /** Who started it (also through a token, retry or call); none for schedules and webhooks. */
   starter?: string;
   approvals?: Approval[];
+  /** Values its steps shared between hosts, with secrets hidden. */
+  shared?: Record<string, string>;
+  /** Set when a step ended the whole run early. */
+  ended?: { step: string; host: string; status: "succeeded" | "failed"; message?: string };
 }
 
 /** An inbound webhook: a secret URL that starts a run of one runbook. */
