@@ -61,7 +61,7 @@ would be `$DB_PASSWORD`.
 The same names work everywhere a runbook refers to a secret: a [copy step](runbooks.md)
 writes one to a file with `"secret": "prod/tls/TLS_KEY"`, and a
 [notification](runbooks.md#notifications) can use `{{ secrets.prod/ACME_API_KEY }}` in a
-header or body.
+header or body, and as its webhook URL.
 
 ### Picking the folder with an input
 

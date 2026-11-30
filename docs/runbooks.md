@@ -7,7 +7,8 @@ values, outputs handed from step to step, step options, and what happens when a 
 fails.
 
 Everything here works from the runbook editor in the web app and from the API
-(`POST /api/v1/runbooks`, `PUT /api/v1/runbooks/{id}`).
+(`POST /api/v1/runbooks`, `PUT /api/v1/runbooks/{id}`). A runbook can also be kept as a
+YAML file with the same fields, and imported: see [Runbooks as files](runbook-files.md).
 
 ## How steps run
 
@@ -69,6 +70,9 @@ for it:
 ```json
 {"name": "Health check", "call": {"runbook": "<runbook id>", "inputs": {"port": "8080", "service": "{{ inputs.service }}"}}}
 ```
+
+In the API the called runbook is named by its id; in a [runbook file](runbook-files.md)
+by its slug, like `runbook: health-check`, so the file means the same on another server.
 
 `inputs` gives values for the called runbook's inputs; `{{ ... }}` run values of the
 calling run are filled in as plain text, and inputs left out use the called
@@ -422,7 +426,7 @@ In the editor, use **Add schedule** under the steps.
 | Field | What it is |
 |---|---|
 | `cron` | 5 fields: minute, hour, day of month, month, day of week, like `0 9 * * 1-5` for weekdays at 09:00. Names such as `@hourly` and `@daily` work too |
-| `at` | Or a one-time run, in epoch milliseconds (the editor takes a date and time) |
+| `at` | Or a one-time run: epoch milliseconds, or a time with its offset like `"2026-12-01T03:15:00Z"` (the editor takes a date and time) |
 | `timezone` | The IANA time zone the cron expression is read in, like `UTC`, `Europe/Berlin` or `America/New_York`. Times follow daylight saving: `0 3 * * *` is 03:00 local all year |
 | `inputs` | Values for the runbook's inputs. Secret inputs can't be stored in a schedule, so a runbook with a required secret input can't be scheduled |
 | `name` | Optional label; runs it starts show `schedule <name>` as who started them |
@@ -437,7 +441,8 @@ How the scheduler behaves:
 - Times that pass while the server isn't running are skipped, not replayed. If the
   scheduler falls behind, it starts one run for the latest due time, not one for
   each missed time.
-- A one-time schedule runs once, then shows as done.
+- A one-time schedule runs once, then shows as done. It can stay on the runbook; a
+  new one-time schedule has to be in the future.
 - If a run can't start (for example, no host matches the targets), the runbook page
   shows the reason under **Schedules**.
 
@@ -525,7 +530,7 @@ where, then **Send a test** to check it before saving.
 |---|---|
 | `on` | Any of `started`, `succeeded`, `failed`, `slow` and `waiting` (an [approval step](#wait-for-approval) is waiting; sent each time a run starts waiting) |
 | `slow_after_seconds` | With `slow`: how long a run may take before it counts as slow. Sent once per run, while it's still running |
-| `webhook` | A URL that gets a JSON `POST` |
+| `webhook` | A URL that gets a JSON `POST`. It can come from the vault, whole or in part: `"{{ secrets.CHAT_WEBHOOK_URL }}"` ([why](runbook-files.md#keep-notification-addresses-out-of-files)) |
 | `headers` | Extra headers for the webhook, up to 10: `[{"name": "X-Api-Key", "value": "{{ secrets.ACME_API_KEY }}"}]` |
 | `body` | A custom JSON body for the webhook, as a string (see below) |
 | `auth` | Sign the webhook call in: `{"type": "bearer", "secret": "HOOK_TOKEN"}` or `{"type": "basic", "username": "ops", "secret": "HOOK_PASSWORD"}` |
@@ -616,7 +621,10 @@ failures, the last output lines.
 
 Sending never holds up a run. The run page lists each notification it sent and
 whether it got through, with the reason if it didn't. Webhook URLs are often
-secret themselves (as Slack's are), so only their host is shown there and in logs.
+secret themselves (as Slack's are), so only their host is shown there and in logs. The
+URL itself is part of the runbook, which everyone who can see the runbook can read, and
+it is in the runbook's file. To keep it out of both, store it in the vault and write
+`{{ secrets.NAME }}` as the URL.
 
 ## Running on several hosts
 

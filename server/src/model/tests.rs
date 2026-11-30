@@ -2,6 +2,8 @@ use super::*;
 
 fn input(name: &str, steps: Vec<(&str, &str)>) -> RunbookInput {
     RunbookInput {
+        opskills: None,
+        slug: None,
         name: name.into(),
         description: String::new(),
         tags: vec![" Web ".into(), "web".into(), "".into()],

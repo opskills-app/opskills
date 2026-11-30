@@ -2,133 +2,13 @@ import { useState } from "react";
 import { ArrowLeft, Copy, FileText, Globe, Hand, Pencil, Play, Terminal, Trash2, Workflow } from "lucide-react";
 import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step } from "../api";
 import { inputLabel } from "../components/StartRun";
+import { RunbookFileCard } from "../components/RunbookFiles";
 import { WebhooksCard } from "../components/Webhooks";
 import { duration, fromNow, runDuration, runNumber, timeAgo, when } from "../format";
 import { Button, Card, CardHeader, cx, ErrorNote, PageHeader, StatusPill, Tag } from "../components/ui";
 import { useRunNow } from "./Runbooks";
 import { go } from "../router";
 import { useCan, useFollowWorkspace } from "../session";
-
-function toYaml(rb: Runbook) {
-  const q = (s: string) => (/^[\w .,/()-]*$/.test(s) && s.trim() === s && s !== "" ? s : JSON.stringify(s));
-  const lines = [`name: ${q(rb.name)}`];
-  if (rb.description) lines.push(`description: ${q(rb.description)}`);
-  if (rb.tags.length) lines.push(`tags: [${rb.tags.join(", ")}]`);
-  if (rb.inputs?.length) {
-    lines.push("inputs:");
-    for (const d of rb.inputs) {
-      lines.push(`  - name: ${d.name}`, `    type: ${d.type}`);
-      if (d.label) lines.push(`    label: ${q(d.label)}`);
-      if (d.description) lines.push(`    description: ${q(d.description)}`);
-      if (d.required) lines.push("    required: true");
-      if (d.default !== null) lines.push(`    default: ${q(d.default)}`);
-      if (d.choices.length) lines.push(`    choices: [${d.choices.map(q).join(", ")}]`);
-      if (d.pattern) lines.push(`    pattern: ${JSON.stringify(d.pattern)}`);
-    }
-  }
-  if (rb.secrets?.length) lines.push(`secrets: [${rb.secrets.join(", ")}]`);
-  if (!runsOnServer(rb.targets)) {
-    lines.push("run_on:");
-    if (rb.targets.hosts.length) lines.push(`  hosts: [${rb.targets.hosts.join(", ")}]`);
-    if (rb.targets.tags.length) lines.push(`  tags: [${rb.targets.tags.join(", ")}]`);
-    if (rb.targets.filter?.trim()) lines.push(`  filter: ${JSON.stringify(rb.targets.filter)}`);
-  }
-  lines.push(`timeout_seconds: ${rb.timeout_seconds}`);
-  if (rb.run_timeout_seconds) lines.push(`run_timeout_seconds: ${rb.run_timeout_seconds}`);
-  if (rb.enabled === false) lines.push("enabled: false");
-  if (rb.one_at_a_time) lines.push("one_at_a_time: true");
-  if (rb.on_step_failure === "finish_then_fail") lines.push("on_step_failure: finish_then_fail");
-  const ro = rb.rollout;
-  if (ro && (ro.mode !== "sequential" || ro.canary || ro.on_host_failure)) {
-    lines.push("rollout:", `  mode: ${ro.mode}`);
-    if (ro.mode === "parallel" && ro.max_parallel) lines.push(`  max_parallel: ${ro.max_parallel}`);
-    if (ro.mode === "batches") lines.push(`  batch_size: ${JSON.stringify(ro.batch_size)}`);
-    if (ro.canary) lines.push(`  canary: ${ro.canary}`);
-    if (ro.pause_seconds) lines.push(`  pause_seconds: ${ro.pause_seconds}`);
-    if (ro.on_host_failure) lines.push(`  on_host_failure: ${ro.on_host_failure}`);
-  }
-  if (rb.output_limit && (rb.output_limit.lines !== MAX_OUTPUT_LINES || rb.output_limit.action !== "truncate")) {
-    lines.push("output_limit:", `  lines: ${rb.output_limit.lines}`, `  action: ${rb.output_limit.action}`);
-  }
-  if (rb.notifications?.length) {
-    lines.push("notifications:");
-    for (const n of rb.notifications) {
-      lines.push(`  - on: [${n.on.join(", ")}]`);
-      if (n.slow_after_seconds) lines.push(`    slow_after_seconds: ${n.slow_after_seconds}`);
-      if (n.webhook) lines.push(`    webhook: ${q(n.webhook.replace(/^(https?:\/\/[^/]+).*$/, "$1/..."))}`);
-      if (n.headers?.length) lines.push(`    headers: [${n.headers.map((h) => h.name).join(", ")}]`);
-      if (n.auth) lines.push(`    auth: ${n.auth.type} (${n.auth.secret})`);
-      if (n.body) lines.push("    body: custom");
-      if (n.email?.length) lines.push(`    email: [${n.email.join(", ")}]`);
-      if (!n.enabled) lines.push("    enabled: false");
-    }
-  }
-  if (rb.schedules?.length) {
-    lines.push("schedules:");
-    for (const s of rb.schedules) {
-      lines.push(s.cron ? `  - cron: ${JSON.stringify(s.cron)}` : `  - at: ${new Date(s.at ?? 0).toISOString()}`);
-      if (s.name) lines.push(`    name: ${q(s.name)}`);
-      if (s.cron) lines.push(`    timezone: ${s.timezone}`);
-      if (!s.enabled) lines.push("    enabled: false");
-      const ins = Object.entries(s.inputs ?? {});
-      if (ins.length) {
-        lines.push("    inputs:");
-        for (const [k, v] of ins) lines.push(`      ${k}: ${q(v)}`);
-      }
-    }
-  }
-  lines.push("steps:");
-  for (const s of rb.steps) {
-    lines.push(`  - name: ${q(s.name)}`);
-    if (s.id) lines.push(`    id: ${s.id}`);
-    const block = (key: string, text: string, indent: string) => {
-      if (text.includes("\n")) {
-        lines.push(`${indent}${key}: |`);
-        for (const l of text.split("\n")) lines.push(`${indent}  ${l}`);
-      } else {
-        lines.push(`${indent}${key}: ${q(text)}`);
-      }
-    };
-    if (s.copy) {
-      lines.push("    copy:", `      to: ${q(s.copy.to)}`);
-      if (s.copy.secret !== undefined) lines.push(`      secret: ${s.copy.secret}`);
-      else block("content", s.copy.content ?? "", "      ");
-      if (s.copy.mode) lines.push(`      mode: "${s.copy.mode}"`);
-    } else if (s.call) {
-      lines.push("    call:", `      runbook: ${s.call.runbook}`);
-      const entries = Object.entries(s.call.inputs ?? {});
-      if (entries.length) {
-        lines.push("      inputs:");
-        for (const [k, v] of entries) lines.push(`        ${k}: ${q(v)}`);
-      }
-    } else if (s.http) {
-      lines.push("    http:", `      method: ${s.http.method}`, `      url: ${q(s.http.url)}`);
-      const headers = Object.entries(s.http.headers ?? {});
-      if (headers.length) {
-        lines.push("      headers:");
-        for (const [k, v] of headers) lines.push(`        ${k}: ${q(v)}`);
-      }
-      if (s.http.body) block("body", s.http.body, "      ");
-      if (s.http.expect?.length) lines.push(`      expect: [${s.http.expect.join(", ")}]`);
-      if (s.http.follow_redirects) lines.push("      follow_redirects: true");
-    } else if (s.approval) {
-      lines.push("    approval:");
-      if (s.approval.message) block("message", s.approval.message, "      ");
-      if (s.approval.role) lines.push(`      role: ${s.approval.role}`);
-      if (s.approval.users?.length) lines.push(`      users: [${s.approval.users.join(", ")}]`);
-      lines.push(`      required: ${s.approval.required ?? 1}`);
-      if (s.approval.timeout_seconds) lines.push(`      timeout_seconds: ${s.approval.timeout_seconds}`);
-      if (s.approval.allow_starter) lines.push("      allow_starter: true");
-    } else {
-      block("run", s.run, "    ");
-    }
-    if (s.timeout_seconds) lines.push(`    timeout_seconds: ${s.timeout_seconds}`);
-    if (s.retries) lines.push(`    retries: ${s.retries}`);
-    if (s.retry_delay_seconds) lines.push(`    retry_delay_seconds: ${s.retry_delay_seconds}`);
-    if (s.continue_on_error) lines.push("    continue_on_error: true");
-  }
-  return lines.join("\n");
-}
 
 /** A rollout in words, like "In batches of 25%, after 1 canary host, 30s apart". */
 export function rolloutText(r: Rollout | undefined) {
@@ -377,7 +257,6 @@ export function RunbookDetail({ id }: { id: string }) {
   const hosts = useData(() => api.hosts(), []);
   const runs = useData(() => api.runs({ runbookId: id, limit: 100 }), [id], 5000);
   const [tab, setTab] = useState<"steps" | "runs" | "yaml">("steps");
-  const [copied, setCopied] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const canEdit = useCan("editor");
   const canRun = useCan("operator");
@@ -510,26 +389,7 @@ export function RunbookDetail({ id }: { id: string }) {
             </Card>
           )}
 
-          {tab === "yaml" && (
-            <Card className="overflow-hidden">
-              <div className="flex items-center justify-between border-b border-line px-6 py-3 text-xs text-muted">
-                <span>Read-only view of this runbook</span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() => {
-                    navigator.clipboard.writeText(toYaml(r)).then(() => {
-                      setCopied(true);
-                      setTimeout(() => setCopied(false), 1500);
-                    });
-                  }}
-                >
-                  <Copy className="size-3.5" /> {copied ? "Copied" : "Copy"}
-                </Button>
-              </div>
-              <pre className="scroll-thin overflow-x-auto bg-term p-5 font-mono text-[12.5px] leading-relaxed text-term-ink">{toYaml(r)}</pre>
-            </Card>
-          )}
+          {tab === "yaml" && <RunbookFileCard rb={r} />}
         </div>
 
         <aside className="space-y-4">
@@ -537,6 +397,12 @@ export function RunbookDetail({ id }: { id: string }) {
           <Card>
             <CardHeader title="Details" />
             <dl className="space-y-3 px-6 pb-6 text-sm sm:px-8">
+              <div className="flex justify-between gap-4">
+                <dt className="text-muted" title="What this runbook's file is called, and how an import finds it again">
+                  Slug
+                </dt>
+                <dd className="min-w-0 truncate font-mono text-xs leading-5">{r.slug}</dd>
+              </div>
               <div className="flex justify-between gap-4">
                 <dt className="text-muted">Runs on</dt>
                 <dd className="min-w-0">

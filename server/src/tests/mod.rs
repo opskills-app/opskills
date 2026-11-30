@@ -41,6 +41,7 @@ mod http_steps;
 mod adhoc;
 mod run_timeout;
 mod pause;
+mod runbook_files;
 
 struct TestServer {
     app: Router,

@@ -1,12 +1,13 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, BookOpen, Database, HardDrive, LayoutGrid, List, Play, Plus, RefreshCcw, Rocket, ShieldCheck, Stethoscope, Terminal } from "lucide-react";
+import { Activity, BookOpen, Database, Download, HardDrive, LayoutGrid, List, Play, Plus, RefreshCcw, Rocket, ShieldCheck, Stethoscope, Terminal, Upload } from "lucide-react";
 import { api, useData, type Run, type Runbook } from "../api";
 import { duration, runDuration, timeAgo } from "../format";
 import { Button, Card, cx, EmptyState, ErrorNote, PageHeader, RunStrip, SearchField, Tag, Tile } from "../components/ui";
 import { StartRunDialog } from "../components/StartRun";
+import { ImportDialog, saveTextFile } from "../components/RunbookFiles";
 import { templates } from "../templates";
 import { go } from "../router";
-import { useCan } from "../session";
+import { useCan, useSession } from "../session";
 
 const icons = [RefreshCcw, ShieldCheck, Database, HardDrive, Stethoscope, Rocket, Terminal, Activity];
 
@@ -110,6 +111,18 @@ export function RunbooksPage() {
   const { runNow, busy, error, dialog } = useRunNow();
   const canEdit = useCan("editor");
   const canRun = useCan("operator");
+  const workspace = useSession()?.workspace.slug ?? "default";
+  const [importing, setImporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
+
+  // Every runbook of the workspace in one file, which an import takes back.
+  function exportAll() {
+    setExportError(null);
+    api.runbookFiles().then(
+      (text) => saveTextFile(`${workspace}-runbooks.yaml`, text),
+      (err) => setExportError(err instanceof Error ? err.message : String(err)),
+    );
+  }
 
   const all = useMemo(() => runbooks.data ?? [], [runbooks.data]);
   const tags = useMemo(() => [...new Set(all.flatMap((r) => r.tags))].sort(), [all]);
@@ -126,19 +139,35 @@ export function RunbooksPage() {
   return (
     <div className="space-y-8">
       {dialog}
+      {importing && <ImportDialog onClose={() => setImporting(false)} onImported={runbooks.reload} />}
       <PageHeader
         title="Runbooks"
         subtitle="Procedures your team can run with one click. Each step is a shell command, run on the OpSkills server or on your hosts."
         actions={
-          canEdit && (
-            <Button variant="primary" onClick={() => go("runbooks/new")}>
-              <Plus className="size-4" />
-              New runbook
-            </Button>
-          )
+          <>
+            {all.length > 0 && (
+              <Button onClick={exportAll} title="Download every runbook of this workspace as one YAML file">
+                <Download className="size-4" />
+                Export all
+              </Button>
+            )}
+            {canEdit && (
+              <Button onClick={() => setImporting(true)} title="Bring in runbook files: you see what would change first">
+                <Upload className="size-4" />
+                Import
+              </Button>
+            )}
+            {canEdit && (
+              <Button variant="primary" onClick={() => go("runbooks/new")}>
+                <Plus className="size-4" />
+                New runbook
+              </Button>
+            )}
+          </>
         }
       />
       {error && <ErrorNote>{error}</ErrorNote>}
+      {exportError && <ErrorNote>{exportError}</ErrorNote>}
       {runbooks.error && <ErrorNote>{runbooks.error}</ErrorNote>}
 
       {runbooks.data && all.length === 0 ? (
@@ -157,11 +186,14 @@ export function RunbooksPage() {
                       {t.label}
                     </Button>
                   ))}
+                  <Button onClick={() => setImporting(true)}>
+                    <Upload className="size-4" /> Import files
+                  </Button>
                 </>
               )
             }
           >
-            Create one from scratch or start from an example. You can edit everything before saving.
+            Create one from scratch, start from an example, or import runbook files from another server. You can edit everything before saving.
           </EmptyState>
         </Card>
       ) : (

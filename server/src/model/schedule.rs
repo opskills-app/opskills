@@ -21,8 +21,9 @@ pub struct Schedule {
     /// Repeating: 5 fields (minute hour day-of-month month day-of-week) or `@daily`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cron: Option<String>,
-    /// Once: when to run, in epoch milliseconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Once: when to run, in epoch milliseconds. Read from a number, or from a time
+    /// like `2026-12-01T03:15:00Z`, which is how a runbook file writes it.
+    #[serde(default, deserialize_with = "moment", skip_serializing_if = "Option::is_none")]
     pub at: Option<u64>,
     /// IANA time zone the cron expression is read in.
     #[serde(default = "utc")]
@@ -38,10 +39,31 @@ fn utc() -> String {
     "UTC".into()
 }
 
+/// Epoch milliseconds from a number, or from a time with its offset (RFC 3339).
+fn moment<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Millis(u64),
+        Text(String),
+    }
+    match Option::<Raw>::deserialize(d)? {
+        None => Ok(None),
+        Some(Raw::Millis(ms)) => Ok(Some(ms)),
+        Some(Raw::Text(t)) => chrono::DateTime::parse_from_rfc3339(t.trim())
+            .ok()
+            .and_then(|at| u64::try_from(at.timestamp_millis()).ok())
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(format!("{t:?} is not a time. Write it with its offset, like 2026-12-01T03:15:00Z."))),
+    }
+}
+
 pub const MAX_SCHEDULES: usize = 10;
 
 impl Schedule {
-    pub(super) fn validate(&mut self, defs: &[InputDef]) -> Result<(), String> {
+    /// `stored`: the runbook already has this schedule, at this time. A one-time
+    /// schedule it already has may lie in the past: it has run.
+    pub(super) fn validate(&mut self, defs: &[InputDef], stored: bool) -> Result<(), String> {
         self.name = self.name.trim().to_string();
         if self.name.chars().count() > 60 {
             return Err("a schedule name must be at most 60 characters.".into());
@@ -59,7 +81,7 @@ impl Schedule {
             }
             (None, Some(at)) => {
                 // A one-time schedule that's still waiting must be in the future.
-                if self.enabled && at <= now_ms() {
+                if self.enabled && at <= now_ms() && !stored {
                     return Err("a one-time schedule must be in the future.".into());
                 }
             }

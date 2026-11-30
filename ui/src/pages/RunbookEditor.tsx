@@ -56,6 +56,16 @@ const kinds: { id: InputKind; label: string }[] = [
 
 const newInput = (): InputDef => ({ name: "", label: "", description: "", type: "text", required: false, default: null, choices: [], pattern: null });
 
+/** The slug the server makes from a name: `Restart the web tier` gives `restart-the-web-tier`. */
+function slugFromName(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+/, "")
+    .slice(0, 60)
+    .replace(/-+$/, "");
+}
+
 /** A number of seconds stays a number; "10m" and the like go to the server as written. */
 export function durationValue(text: string): number | string | null {
   const t = text.trim();
@@ -1135,6 +1145,8 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
       (rb) => {
         setWorkspaceOf(rb.workspace);
         setInput({
+          // A copy is a runbook of its own: its slug comes from its new name.
+          slug: copyOf ? undefined : rb.slug,
           name: copyOf ? `Copy of ${rb.name}`.slice(0, 120) : rb.name,
           description: rb.description,
           tags: rb.tags,
@@ -1218,6 +1230,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
     setError(null);
     const body: RunbookInput = {
       ...input,
+      slug: input.slug?.trim() || undefined,
       tags: tagsText
         .split(",")
         .map((t) => t.trim())
@@ -1373,6 +1386,27 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                 Name
               </label>
               <input id="rb-name" required maxLength={100} value={input.name} onChange={(e) => setInput({ ...input, name: e.target.value })} placeholder="Restart the web tier" className={`mt-2 ${field}`} />
+            </div>
+            <div>
+              <label className="text-sm font-medium" htmlFor="rb-slug">
+                Slug
+              </label>
+              <input
+                id="rb-slug"
+                maxLength={60}
+                pattern="[a-z0-9]+(-[a-z0-9]+)*"
+                title="Lower case letters, digits and dashes, like restart-web"
+                value={input.slug ?? ""}
+                onChange={(e) => setInput({ ...input, slug: e.target.value.toLowerCase() })}
+                placeholder={input.name.trim() ? slugFromName(input.name) || "runbook" : "restart-the-web-tier"}
+                spellCheck={false}
+                className={`mt-2 font-mono ${field}`}
+              />
+              <p className="mt-1.5 text-xs text-muted">
+                {editing
+                  ? "What this runbook's file is called and how an import finds it again. Change it, and files with the old slug make a new runbook."
+                  : "What this runbook's file is called and how an import finds it again. Left empty, it comes from the name."}
+              </p>
             </div>
             <div>
               <label className="text-sm font-medium" htmlFor="rb-desc">

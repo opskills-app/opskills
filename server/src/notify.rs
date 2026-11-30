@@ -10,7 +10,7 @@ use serde_json::json;
 
 use crate::config::{Config, Email};
 use crate::executor::{human_duration, run_number};
-use crate::model::{HeaderPart, Notification, NotifyEvent, Piece, Run, Status, WebhookAuth, header_parts, now_ms, placeholders};
+use crate::model::{HeaderPart, Notification, NotifyEvent, Piece, Run, Status, WebhookAuth, check_webhook_url, header_parts, now_ms, placeholders, webhook_parts};
 use crate::store::Store;
 use crate::vault::Vault;
 
@@ -137,6 +137,29 @@ impl Notifier {
             _ => None,
         };
         Ok(Smtp { host: s.smtp_host, port: s.smtp_port, security: s.security, credentials, from: s.from })
+    }
+
+    /// A webhook's URL with its secrets filled in; their values join `secrets`, to keep
+    /// out of errors.
+    fn webhook_url(&self, written: &str, workspace: &str, secrets: &mut Vec<String>) -> Result<String, String> {
+        let mut url = String::new();
+        let mut filled = false;
+        for part in webhook_parts(written)? {
+            match part {
+                HeaderPart::Text(t) => url.push_str(&t),
+                HeaderPart::Secret(name) => {
+                    let v = self.secret_value(workspace, &name).map_err(|e| format!("webhook URL: {e}"))?;
+                    url.push_str(v.trim());
+                    secrets.push(v.trim().to_string());
+                    filled = true;
+                }
+            }
+        }
+        if filled {
+            // Its value is a secret: say only that it isn't an address.
+            check_webhook_url(&url).map_err(|_| "the webhook URL, with its secrets filled in, isn't an http:// or https:// address.".to_string())?;
+        }
+        Ok(url)
     }
 
     /// The extra headers of a webhook notification, with secrets filled in.
@@ -276,6 +299,7 @@ impl Notifier {
         match &n.webhook {
             Some(url) => {
                 let (headers, mut secrets) = self.webhook_headers(n, workspace)?;
+                let url = &self.webhook_url(url, workspace, &mut secrets)?;
                 let body = match &n.body {
                     Some(template) => self.render_body(template, &msg.json, workspace, &mut secrets)?,
                     None => msg.json.to_string(),

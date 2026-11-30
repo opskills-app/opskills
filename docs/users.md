@@ -11,9 +11,9 @@ can.
 
 | In a workspace | Viewer | Operator | Editor | Admin |
 |---|---|---|---|---|
-| See runbooks (and their YAML), runs, output and hosts | yes | yes | yes | yes |
+| See runbooks, runs, output and hosts; get runbooks as [files](runbook-files.md) | yes | yes | yes | yes |
 | Start, retry and cancel runs | | yes | yes | yes |
-| Create, edit and delete runbooks, with their schedules, webhooks and notifications | | | yes | yes |
+| Create, edit and delete runbooks, with their schedules, webhooks and notifications; [import runbook files](runbook-files.md) | | | yes | yes |
 | [Run a command](commands.md) without a runbook | | | yes | yes |
 | See vault secret names; add, replace, move and delete secrets | | | yes | yes |
 | Enroll, rename, tag, share and remove hosts | | | | yes |

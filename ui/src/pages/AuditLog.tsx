@@ -36,6 +36,7 @@ const LABELS: Record<string, string> = {
   "runbook.create": "Created a runbook",
   "runbook.update": "Edited a runbook",
   "runbook.delete": "Deleted a runbook",
+  "runbook.import": "Imported runbook files",
   "run.start": "Started a run",
   "run.retry": "Retried a run",
   "run.cancel": "Cancelled a run",
