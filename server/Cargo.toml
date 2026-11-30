@@ -57,6 +57,6 @@ strip = true
 panic = "abort"
 
 [dev-dependencies]
-rsa = { version = "0.9.10", features = ["getrandom"] }
+rsa = { version = "0.10.0", features = ["getrandom"] }
 http-body-util = "0.1.5"
 tower = { version = "0.5.3", features = ["util"] }
