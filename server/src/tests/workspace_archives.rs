@@ -289,6 +289,8 @@ async fn a_workspace_moves_to_another_server() {
     let hook = one(&report, "webhooks", "GitHub push");
     let (token, signing) = (hook["token"].as_str().unwrap(), hook["signing_secret"].as_str().unwrap());
     assert!(token.starts_with("owh_") && signing.len() == 64, "{hook}");
+    // The note that promised them has given way to them.
+    assert_eq!(hook["notes"], json!([]));
     assert!(one(&report, "webhooks", "Acme CI").get("signing_secret").is_none());
     let body = json!({"head_commit": {"message": "deploy it"}}).to_string();
     let signed = |secret: &str| {

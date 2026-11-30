@@ -442,7 +442,7 @@ export function ArchiveCard({ onImported }: { onImported?: () => void }) {
         <p className="text-sm text-muted">Hosts and run history stay behind. Secrets go by name only{serverAdmin ? ", unless you include their values." : ": a server admin can make an archive that holds their values too."}</p>
         {serverAdmin && (
           <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" checked={withValues} disabled={busy} onChange={(e) => setWithValues(e.target.checked)} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+            <input type="checkbox" checked={withValues} disabled={busy} onChange={(e) => (setWithValues(e.target.checked), setSaved(null))} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
             <span>
               Include the vault's values, encrypted with a passphrase
               <span className="block text-xs text-muted">Whoever has the file and the passphrase can read every secret of this workspace. Making such an archive is written to the audit log.</span>

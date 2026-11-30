@@ -790,6 +790,8 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
                         w.part.signing_secret = Some(signing);
                     }
                     w.part.token = Some(token);
+                    // What was to come is here now: the answer holds the address itself.
+                    w.part.notes.clear();
                     w.existing = Some((id, doc.signed));
                     new_hooks.push(stored);
                 }
@@ -798,6 +800,7 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
                     if doc.signed && !was_signed {
                         let (secret, sealed) = seal_signing(id)?;
                         w.part.signing_secret = Some(secret);
+                        w.part.notes.retain(|note| !note.starts_with("It starts checking signatures"));
                         signing = Some((sealed.nonce, sealed.ciphertext));
                     }
                     hook_changes.push(WebhookChange { id: id.clone(), enabled: doc.enabled, inputs: doc.inputs.clone(), signed: doc.signed, signing });
