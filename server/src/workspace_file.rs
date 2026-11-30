@@ -228,9 +228,10 @@ pub fn source(src: &InventorySource) -> String {
             m.pairs("config", config);
             m.texts("secrets", secrets);
         }
-        SourceKind::Plugin { plugin, settings } => {
+        SourceKind::Plugin { plugin, source, settings } => {
             m.put("type", text("plugin"));
             m.put("plugin", text(plugin));
+            m.opt_text("source", source);
             m.pairs("settings", settings);
         }
     }
@@ -498,7 +499,7 @@ mod tests {
             SourceKind::Url { url: "https://cmdb.acme.example/hosts.json".into(), header: Some("X-Api-Key".into()), secret: Some("CMDB_KEY".into()) },
             SourceKind::Url { url: "https://cmdb.acme.example/hosts.json".into(), header: None, secret: None },
             SourceKind::Program { command: "/opt/acme/list-hosts".into(), args: vec!["--all".into()], config: [("REGION".to_string(), "eu-west-1".to_string())].into(), secrets: vec!["shared/acme/TOKEN".into()] },
-            SourceKind::Plugin { plugin: "ec2".into(), settings: [("region".to_string(), "eu-west-1".to_string())].into() },
+            SourceKind::Plugin { plugin: "ec2".into(), source: None, settings: [("region".to_string(), "eu-west-1".to_string())].into() },
         ];
         for kind in kinds {
             for ssh in [None, Some(ssh.clone())] {

@@ -31,7 +31,7 @@ async fn audit_actions(s: &TestServer, c: &str) -> Vec<(String, String, String)>
 /// A run left queued by a stop: the record a start writes before anything runs.
 fn left_queued(s: &TestServer, runbook: &str) -> crate::model::Run {
     let rb = s.state.store.runbook(runbook).unwrap().unwrap();
-    let host = crate::model::RunHost { id: "local".into(), name: "OpSkills server".into(), attributes: Default::default(), ssh: None };
+    let host = crate::model::RunHost { id: "local".into(), name: "OpSkills server".into(), attributes: Default::default(), tags: vec![], ssh: None };
     let run = crate::model::Run::new(&rb, "admin", vec![host], &[]);
     s.state.store.put_run(&run).unwrap();
     run
@@ -273,7 +273,7 @@ async fn a_run_left_queued_by_a_stop_is_queued_again() {
         rb.inputs.clear();
         rb.steps[0].name = "Command".into();
         rb.steps[0].run = "echo adhoc ran".into();
-        let host = crate::model::RunHost { id: "local".into(), name: "OpSkills server".into(), attributes: Default::default(), ssh: None };
+        let host = crate::model::RunHost { id: "local".into(), name: "OpSkills server".into(), attributes: Default::default(), tags: vec![], ssh: None };
         let mut run = crate::model::Run::new(&rb, "admin", vec![host], &[]);
         run.trigger = "adhoc".into();
         run.adhoc = Some(crate::model::Adhoc { targets: Default::default() });

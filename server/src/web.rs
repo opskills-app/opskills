@@ -69,7 +69,7 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
     let metrics = Arc::new(crate::metrics::Metrics::new(cfg.metrics.runbook_labels));
     let notifier = crate::notify::Notifier::new(&cfg, store.clone(), vault.clone(), metrics.clone());
     let pauses = crate::pause::Pauses::load(&store).context("reading the pauses")?;
-    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone(), pauses.clone());
+    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone(), pauses.clone(), crate::plugins::PluginDirs::of(&cfg));
     let state = Arc::new(AppState {
         cfg,
         server_id: fs.server_id.clone(),

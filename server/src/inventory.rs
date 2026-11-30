@@ -109,16 +109,17 @@ pub fn fetch(st: &AppState, src: &InventorySource) -> Result<Vec<SourceHost>, St
             let out = run_program(cmd).map_err(|e| scrub(format!("{command}: {e}")))?;
             parse_hosts_document(&out).map_err(scrub)
         }
-        SourceKind::Plugin { plugin, settings } => {
+        SourceKind::Plugin { plugin, source, settings } => {
             let p = crate::plugins::find(st, plugin)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("The plugin {plugin} isn't installed. A server admin can install it in Settings > Plugins."))?;
             // The plugin may have been updated since the source was saved.
+            let item = p.manifest.inventory(source.as_deref()).map_err(|e| format!("{e} Edit the source."))?;
             let mut checked = settings.clone();
-            p.manifest.check_settings(&mut checked).map_err(|e| format!("{e} Edit the source."))?;
-            let (env, hidden) = crate::plugins::run_env(st, &p, &src.workspace, &src.name, &checked)?;
+            item.check_settings(&p.manifest.title, &mut checked, false).map_err(|e| format!("{e} Edit the source."))?;
+            let (env, hidden) = crate::plugins::run_env(st, &p, &item, &src.workspace, &src.name, &checked)?;
             let mut cmd = Command::new(p.executable());
-            cmd.current_dir(&p.dir).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+            cmd.args(&item.args).current_dir(&p.dir).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
             for k in ["PATH", "LANG", "HOME", "TMPDIR"] {
                 if let Ok(v) = std::env::var(k) {
                     cmd.env(k, v);

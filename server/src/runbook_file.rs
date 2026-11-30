@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_norway::{Mapping, Value};
 
 use crate::model::{
-    ApprovalStep, CallStep, CopyStep, FailurePolicy, HttpStep, InputDef, InputKind, LimitAction, Notification, OutputLimit, Rollout, RolloutMode, Runbook, RunbookInput, Schedule, Step,
+    ApprovalStep, CallStep, CopyStep, FailurePolicy, HttpStep, InputDef, InputKind, LimitAction, Notification, OutputLimit, PluginStep, Rollout, RolloutMode, Runbook, RunbookInput, Schedule, Step,
     Targets, WebhookAuth, WebhookHeader, DEFAULT_STEP_TIMEOUT, LOCAL_HOST_ID, RUNBOOK_FILE_FORMAT,
 };
 
@@ -193,7 +193,7 @@ fn input(def: &InputDef) -> Value {
 }
 
 fn step(s: &Step, names: &Names) -> Value {
-    let Step { id, name, run, copy, call, approval, http, timeout_seconds, retries, retry_delay_seconds, continue_on_error } = s;
+    let Step { id, name, run, copy, call, approval, http, plugin, timeout_seconds, retries, retry_delay_seconds, continue_on_error } = s;
     let mut m = Map::default();
     m.opt_text("id", id);
     m.put("name", text(name));
@@ -239,6 +239,13 @@ fn step(s: &Step, names: &Names) -> Value {
         h.list("expect", expect.iter().map(|code| Value::Number((*code).into())).collect());
         h.flag("follow_redirects", *follow_redirects);
         m.put("http", h.done());
+    }
+    if let Some(PluginStep { name, step, settings }) = plugin {
+        let mut p = Map::default();
+        p.put("name", text(name));
+        p.put("step", text(step));
+        p.pairs("settings", settings);
+        m.put("plugin", p.done());
     }
     m.opt_number("timeout_seconds", *timeout_seconds);
     m.number("retries", u64::from(*retries));

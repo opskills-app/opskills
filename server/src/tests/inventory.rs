@@ -69,7 +69,7 @@ async fn a_static_source_enriches_enrolled_hosts_and_lists_others() {
     let r = start_with(&s, &c, &rb, json!({})).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     assert_eq!(r.json()["skipped_hosts"], json!(["legacy-1"]));
-    assert_eq!(r.json()["hosts"], json!([{"id": web, "name": "web-1", "attributes": {"env": "staging", "region": "eu"}}]));
+    assert_eq!(r.json()["hosts"], json!([{"id": web, "name": "web-1", "attributes": {"env": "staging", "region": "eu"}, "tags": ["web", "frontend", "canary"]}]));
     call(&s.app, "POST", &format!("/api/v1/runs/{}/cancel", r.json()["id"].as_str().unwrap()), None, Some(&c), true).await;
     let only_legacy = create(&s, &c, json!({"name": "Legacy only", "targets": {"hosts": [], "tags": ["legacy"], "filter": ""}, "steps": [{"name": "a", "run": "true"}]})).await;
     let r = start_with(&s, &c, &only_legacy, json!({})).await;

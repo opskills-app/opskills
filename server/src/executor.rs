@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 
@@ -26,7 +26,8 @@ use crate::model::NotifyEvent;
 use crate::notify::Notifier;
 use crate::hub::{AgentMsg, CONTACT_TIMEOUT, End, Hub, Job, JobEnd, PICKUP_TIMEOUT};
 use crate::model::{
-    Approval, ApprovalOutcome, ApprovalStep, CallStep, CopyStep, Decision, FailurePolicy, HttpStep, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, MAX_OUTPUT_VALUE, MAX_STEP_OUTPUTS, Run, RunHost, Runbook, Status, StepResult,
+    Approval, ApprovalOutcome, ApprovalStep, CallStep, CopyStep, Decision, FailurePolicy, HttpStep, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, MAX_OUTPUT_VALUE, MAX_STEP_OUTPUTS, PluginStep, Run, RunHost, Runbook, SettingKind,
+    Status, StepResult,
     now_ms, resolve_inputs,
 };
 use crate::store::Store;
@@ -136,6 +137,14 @@ impl RunValues {
 
     /// Environment a step on `host` gets besides the base environment.
     fn env(&self, run: &Run, host: &RunHost) -> Vec<(String, String)> {
+        let mut env = self.plain_env(run, host);
+        env.extend(self.secrets.iter().cloned());
+        env
+    }
+
+    /// The same without the runbook's secrets: what a plugin's step gets. A plugin sees
+    /// only the secrets its settings name.
+    fn plain_env(&self, run: &Run, host: &RunHost) -> Vec<(String, String)> {
         let mut env = vec![
             ("OPSKILLS_RUNBOOK_ID".to_string(), run.runbook_id.clone()),
             ("OPSKILLS_RUNBOOK_NAME".to_string(), run.runbook_name.clone()),
@@ -144,7 +153,6 @@ impl RunValues {
             ("OPSKILLS_HOST_NAME".to_string(), host.name.clone()),
         ];
         env.extend(self.inputs.iter().map(|i| (i.env_name(), i.value.clone())));
-        env.extend(self.secrets.iter().cloned());
         env
     }
 
@@ -188,17 +196,31 @@ pub struct Executor {
     notifier: Arc<Notifier>,
     ssh: crate::config::Ssh,
     metrics: Arc<crate::metrics::Metrics>,
+    /// Where installed plugins are, for the steps they provide.
+    plugin_dirs: crate::plugins::PluginDirs,
 }
 
 impl Executor {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(store: Arc<Store>, hub: Arc<Hub>, vault: Arc<Vault>, notifier: Arc<Notifier>, work_root: PathBuf, max_concurrent: usize, ssh: crate::config::Ssh, metrics: Arc<crate::metrics::Metrics>, pauses: Arc<crate::pause::Pauses>) -> Arc<Self> {
+    pub fn new(
+        store: Arc<Store>,
+        hub: Arc<Hub>,
+        vault: Arc<Vault>,
+        notifier: Arc<Notifier>,
+        work_root: PathBuf,
+        max_concurrent: usize,
+        ssh: crate::config::Ssh,
+        metrics: Arc<crate::metrics::Metrics>,
+        pauses: Arc<crate::pause::Pauses>,
+        plugin_dirs: crate::plugins::PluginDirs,
+    ) -> Arc<Self> {
         Arc::new(Executor {
             store,
             hub,
             vault,
             work_root,
             ssh,
+            plugin_dirs,
             limit: Arc::new(Semaphore::new(max_concurrent.max(1))),
             slots: max_concurrent.max(1),
             pauses,
@@ -388,7 +410,7 @@ impl Executor {
             }))
         });
 
-        let hosts = if run.hosts.is_empty() { vec![RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), ssh: None }] } else { run.hosts.clone() };
+        let hosts = if run.hosts.is_empty() { vec![RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), tags: vec![], ssh: None }] } else { run.hosts.clone() };
         let per_host = run.steps.len() / hosts.len();
         let waves = run.rollout.waves(hosts.len());
         let pause = run.rollout.pause_seconds;
@@ -481,6 +503,9 @@ impl Executor {
         let name = host.name.as_str();
         let local = host.id == LOCAL_HOST_ID;
         let workdir = self.work_root.join(&run_id);
+        // Where a plugin's steps for this host work, on this server: the run's own folder
+        // for the server itself, one beside it for any other host.
+        let plugin_home = if local { workdir.clone() } else { self.work_root.join(format!("{run_id}.{h}")) };
         // The JSON answers of this host's HTTP steps, by step id, for `json.<path>` outputs.
         let mut answers: BTreeMap<String, serde_json::Value> = BTreeMap::new();
         // Every output set on this host, later steps winning: what a call step's caller gets.
@@ -563,6 +588,8 @@ impl Executor {
                     let (end, json) = self.http_step(sh, i, name, http, &template_values, timeout, &mut cancel_rx).await;
                     answer = json;
                     end
+                } else if let Some(plugin) = &step.plugin {
+                    self.plugin_step(sh, i, PluginRun { number, attempt, host, home: &plugin_home, step: &step, plugin, values: &template_values, timeout }, &mut cancel_rx).await
                 } else if let Some(call) = &step.call {
                     let parent = sh.run.lock().unwrap().clone();
                     match self.start_call(&parent, i, host, call, &template_values) {
@@ -708,6 +735,8 @@ impl Executor {
         }
         if local {
             let _ = std::fs::remove_dir_all(&workdir);
+        } else if plugin_home.exists() {
+            let _ = std::fs::remove_dir_all(&plugin_home);
         }
         // A called run has one host: what it set goes back to the calling step.
         if sh.live.called {
@@ -890,6 +919,83 @@ impl Executor {
             (Started::Run(run), Some(live)) => Ok((*run, live)),
             _ => Err(format!("Could not start \"{}\".", rb.name)),
         }
+    }
+
+    /// A step a plugin provides: the plugin's program runs on this server, once for the
+    /// host the step runs for. It gets its settings as `OPSKILLS_CONFIG_<KEY>` variables
+    /// and, on its input, a JSON document with the run, the step, the host and the same
+    /// settings. Its output is the step's output, `::output` lines included, and its exit
+    /// code decides how the step ends.
+    async fn plugin_step(&self, sh: &Shared<'_>, i: usize, p: PluginRun<'_>, cancel_rx: &mut watch::Receiver<bool>) -> JobEnd {
+        let PluginRun { number, attempt, host, home, step, plugin, values, timeout } = p;
+        let name = host.name.as_str();
+        let installed = match crate::plugins::installed_in(&self.store, &self.plugin_dirs) {
+            Ok(all) => all.into_iter().find(|p| p.manifest.name == plugin.name),
+            Err(e) => return JobEnd::not_run(format!("Could not read the installed plugins: {e}")),
+        };
+        let Some(installed) = installed else {
+            return JobEnd::not_run(format!("The plugin {} isn't installed. A server admin can install it in Settings > Plugins.", plugin.name));
+        };
+        let manifest = &installed.manifest;
+        let Some(item) = manifest.step(&plugin.step) else {
+            return JobEnd::not_run(format!("{} {} has no step called {}. Edit this step.", manifest.title, manifest.version, plugin.step));
+        };
+        // The plugin may have been updated since the runbook was saved.
+        let mut settings = plugin.settings.clone();
+        if let Err(why) = item.check_settings(&manifest.title, &mut settings, true) {
+            return JobEnd::not_run(format!("{why} Edit this step."));
+        }
+        // The runbook's secrets, by the variable names its commands know them by.
+        let mut values = values.clone();
+        values.extend(sh.values.secrets.iter().map(|(name, value)| (format!("secrets.{name}"), value.clone())));
+        let mut filled: BTreeMap<String, String> = BTreeMap::new();
+        for s in &item.settings {
+            let value = match (s.kind, settings.get(&s.key)) {
+                (SettingKind::Secret, Some(reference)) => match sh.values.secret_refs.iter().find(|(r, _)| r == reference) {
+                    Some((_, v)) => Some(v.clone()),
+                    None => return JobEnd::not_run(format!("{}: the secret {reference} is not one of this runbook's secrets. Add it to the runbook.", s.label)),
+                },
+                (kind, Some(v)) if crate::model::Provides::takes_references(kind) => Some(template::expand_plain(v, &values)),
+                (_, Some(v)) => Some(v.clone()),
+                (_, None) => s.default.clone(),
+            };
+            if let Some(v) = value {
+                filled.insert(s.key.clone(), v);
+            }
+        }
+        if let Err(err) = std::fs::create_dir_all(home) {
+            return JobEnd::not_run(format!("Could not create the working directory: {err}"));
+        }
+        let (run_doc, mut env) = {
+            let r = sh.run.lock().unwrap();
+            let doc = serde_json::json!({ "id": r.id, "workspace": r.workspace, "runbook_id": r.runbook_id, "runbook_name": r.runbook_name, "started_by": r.started_by });
+            let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| manifest.allows_env(k)).collect();
+            env.push(("PATH".into(), std::env::var("PATH").unwrap_or_else(|_| SAFE_PATH.into())));
+            env.push(("HOME".into(), home.display().to_string()));
+            env.push(("LANG".into(), "C.UTF-8".into()));
+            env.push(("OPSKILLS_RUN_ID".into(), r.id.clone()));
+            env.push(("OPSKILLS_WORKSPACE".into(), r.workspace.clone()));
+            env.extend(sh.values.plain_env(&r, host));
+            (doc, env)
+        };
+        env.push(("OPSKILLS_STEP".into(), number.to_string()));
+        env.push(("OPSKILLS_STEP_ID".into(), step.id.clone()));
+        env.push(("OPSKILLS_ATTEMPT".into(), attempt.to_string()));
+        env.push(("OPSKILLS_PLUGIN_DIR".into(), installed.dir.display().to_string()));
+        env.extend(filled.iter().map(|(k, v)| (format!("OPSKILLS_CONFIG_{k}"), v.clone())));
+        let document = serde_json::json!({
+            "format": 1,
+            "run": run_doc,
+            "step": { "id": step.id, "name": step.name, "number": number, "attempt": attempt, "plugin": plugin.name, "provides": plugin.step },
+            "hosts": [host_document(host)],
+            "settings": filled,
+        });
+        sh.update(self, |r| r.steps[i].plugin_version = Some(manifest.version.clone()));
+        sh.system(i, name, &format!("{}: {} ({} {}).", manifest.title, item.title, manifest.name, manifest.version));
+        let mut cmd = Command::new(installed.executable());
+        cmd.args(&item.args).current_dir(home).env_clear().envs(env);
+        let input = serde_json::to_vec(&document).unwrap_or_default();
+        run_process(cmd, Some(input), timeout, cancel_rx, |stream, line| sh.sink.lock().unwrap().push(i, name, stream, &line)).await
     }
 
     /// An HTTP step: this server sends the request, once for the host the step runs for.
@@ -1195,6 +1301,37 @@ impl Executor {
     }
 }
 
+/// What one run of a plugin's step is for.
+struct PluginRun<'a> {
+    /// The step's number on its host, from 1, and which attempt this is.
+    number: usize,
+    attempt: u32,
+    host: &'a RunHost,
+    /// The folder on this server the plugin works in.
+    home: &'a std::path::Path,
+    step: &'a StepResult,
+    plugin: &'a PluginStep,
+    values: &'a BTreeMap<String, String>,
+    timeout: Duration,
+}
+
+/// A host as a plugin's step gets it: how OpSkills reaches it, never its credentials.
+fn host_document(host: &RunHost) -> serde_json::Value {
+    let mut doc = serde_json::json!({
+        "id": host.id,
+        "name": host.name,
+        "kind": if host.id == LOCAL_HOST_ID { "server" } else if host.ssh.is_some() { "ssh" } else { "agent" },
+        "tags": host.tags,
+        "attributes": host.attributes,
+    });
+    if let Some(ssh) = &host.ssh {
+        doc["address"] = ssh.address.clone().into();
+        doc["port"] = ssh.port.into();
+        doc["user"] = ssh.user.clone().into();
+    }
+    doc
+}
+
 /// The shell script for a copy step, and the environment variable holding the file's
 /// content. The content travels in the environment, not the command line, so other
 /// users on the host can't read it from the process list. The file is written next
@@ -1250,6 +1387,9 @@ fn step_texts(step: &StepResult) -> Vec<&str> {
         out.push(&http.url);
         out.extend(http.headers.values().map(String::as_str));
         out.extend(http.body.as_deref());
+    }
+    if let Some(plugin) = &step.plugin {
+        out.extend(plugin.settings.values().map(String::as_str));
     }
     out
 }
@@ -1531,22 +1671,26 @@ pub async fn run_command(
     mut emit: impl FnMut(&'static str, String),
 ) -> JobEnd {
     let mut cmd = Command::new("/bin/sh");
-    cmd.arg("-c")
-        .arg(command)
-        .current_dir(workdir)
-        .env_clear()
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
+    cmd.arg("-c").arg(command).current_dir(workdir).env_clear().envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    run_process(cmd, None, timeout, cancel_rx, &mut emit).await
+}
 
+/// Run `cmd` in a process group of its own, with `input` on its standard input, until it
+/// ends, its timeout passes or the run is cancelled; then nothing of it is left running.
+pub async fn run_process(mut cmd: Command, input: Option<Vec<u8>>, timeout: Duration, cancel_rx: &mut watch::Receiver<bool>, mut emit: impl FnMut(&'static str, String)) -> JobEnd {
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => return JobEnd::not_run(format!("Could not start the step: {err}")),
     };
     let pgid = child.id().map(|p| p as i32);
+    // A program that never reads its input must not hold the step up.
+    let writer = input.zip(child.stdin.take()).map(|(data, mut stdin)| {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&data).await;
+            let _ = stdin.shutdown().await;
+        })
+    });
     let (tx, mut rx) = mpsc::channel::<(&'static str, String)>(1024);
     let readers = [
         child.stdout.take().map(|o| tokio::spawn(read_lines(o, "stdout", tx.clone()))),
@@ -1592,7 +1736,7 @@ pub async fn run_command(
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
-    for r in readers.into_iter().flatten() {
+    for r in readers.into_iter().flatten().chain(writer) {
         r.abort();
     }
 

@@ -65,7 +65,8 @@ impl Given<'_> {
 /// Check what a runbook would be made of, for the workspace `ws`: its own rules, that
 /// its secrets are there for the workspace, and that its hosts exist in it.
 pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored: Option<&Runbook>, given: &Given) -> ApiResult<RunbookInput> {
-    let input = input.validate_against(stored).map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
+    let mut input = input.validate_against(stored).map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
+    check_plugin_steps(st, &mut input)?;
     // Every secret a reference can stand for must be there for this workspace, for
     // every choice of the inputs that pick its folders.
     for reference in &input.secrets {
@@ -100,6 +101,41 @@ pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored
         }
     }
     Ok(input)
+}
+
+/// Check the steps that plugins provide: the plugin is installed and has the step, the
+/// settings fit what its manifest says, and a secret setting names one of the runbook's
+/// own secrets. Any Editor may use any installed plugin: a server admin vetted it when
+/// installing it.
+fn check_plugin_steps(st: &AppState, input: &mut RunbookInput) -> ApiResult<()> {
+    if !input.steps.iter().any(|s| s.plugin.is_some()) {
+        return Ok(());
+    }
+    let installed = crate::plugins::installed(st)?;
+    for (i, step) in input.steps.iter_mut().enumerate() {
+        let Some(plugin) = step.plugin.as_mut() else { continue };
+        let n = i + 1;
+        let p = installed
+            .iter()
+            .find(|p| p.manifest.name == plugin.name)
+            .ok_or_else(|| bad(format!("Step {n}: the plugin {} isn't installed. A server admin can install it in Settings > Plugins.", plugin.name)))?;
+        let item = p.manifest.step(&plugin.step).ok_or_else(|| {
+            let has: Vec<String> = p.manifest.items().into_iter().filter(|i| i.kind == crate::model::ProvidesKind::Step).map(|i| i.name).collect();
+            bad(if has.is_empty() {
+                format!("Step {n}: {} provides no steps.", p.manifest.title)
+            } else {
+                format!("Step {n}: {} has no step called {}. It has {}.", p.manifest.title, plugin.step, has.join(", "))
+            })
+        })?;
+        item.check_settings(&p.manifest.title, &mut plugin.settings, true).map_err(|e| bad(format!("Step {n}: {e}")))?;
+        for (key, reference) in item.secret_settings(&plugin.settings) {
+            if !input.secrets.iter().any(|s| s == reference) {
+                let label = item.settings.iter().find(|s| s.key == key).map(|s| s.label.as_str()).unwrap_or(key);
+                return Err(bad(format!("Step {n}: {label} names the secret {reference}, which isn't one of this runbook's secrets. Add it to the runbook's secrets first.")));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Check call steps against `all`, the workspace's runbooks as they will be (calls stay

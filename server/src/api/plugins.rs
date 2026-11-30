@@ -20,6 +20,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/plugins", get(list_plugins))
         .route("/plugins/available", get(available))
+        .route("/plugins/steps", get(steps))
         .route("/plugins/install", post(install))
         .route("/plugins/upload", post(upload).layer(DefaultBodyLimit::max(crate::plugins::MAX_ARCHIVE as usize)))
         .route("/plugins/{name}", delete(remove))
@@ -28,6 +29,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 pub(super) const ACCESS: &[(&str, &str, Access)] = &[
     ("GET", "/plugins", Access::ServerAdmin),
     ("GET", "/plugins/available", Access::Role(Role::Admin, Scope::Query)),
+    ("GET", "/plugins/steps", Access::Role(Role::Viewer, Scope::Query)),
     ("POST", "/plugins/install", Access::ServerAdmin),
     ("POST", "/plugins/upload", Access::ServerAdmin),
     ("DELETE", "/plugins/{name}", Access::ServerAdmin),
@@ -54,7 +56,7 @@ async fn list_plugins(State(st): State<Arc<AppState>>, Query(q): Query<Fresh>) -
     let platform = crate::plugins::platform();
     let mut installed = Vec::new();
     for p in crate::plugins::installed(&st)? {
-        let users: Vec<serde_json::Value> = crate::plugins::used_by(&st, &p.manifest.name)?.into_iter().map(|(w, s)| json!({ "workspace": w, "source": s })).collect();
+        let users: Vec<serde_json::Value> = crate::plugins::used_by(&st, &p.manifest.name)?.into_iter().map(|u| if u.runbook { json!({ "workspace": u.workspace, "runbook": u.name }) } else { json!({ "workspace": u.workspace, "source": u.name }) }).collect();
         let update = catalog.as_ref().ok().and_then(|c| c.plugins.iter().find(|c| c.name == p.manifest.name)).and_then(|c| c.best(crate::VERSION, &platform)).filter(|v| {
             matches!((crate::model::parse_version(&v.version), crate::model::parse_version(&p.manifest.version)), (Some(a), Some(b)) if a > b)
         });
@@ -69,6 +71,7 @@ async fn list_plugins(State(st): State<Arc<AppState>>, Query(q): Query<Fresh>) -
             "installed_at": p.record.as_ref().map(|r| r.installed_at),
             "installed_by": p.record.as_ref().map(|r| r.installed_by.clone()),
             "used_by": users,
+            "provides": p.manifest.items().iter().map(|i| json!({ "type": i.kind, "name": i.name, "title": i.title })).collect::<Vec<_>>(),
             "update": update.map(|v| v.version.clone()),
         }));
     }
@@ -113,8 +116,24 @@ async fn available(State(st): State<Arc<AppState>>) -> ApiResult<Json<Vec<serde_
                     "version": p.manifest.version,
                     "description": p.manifest.description,
                     "homepage": p.manifest.homepage,
-                    "settings": p.manifest.settings,
+                    // The plugin's inventory source when it has exactly one, as before 0.32.
+                    "settings": p.manifest.inventory(None).map(|i| i.settings).unwrap_or_default(),
+                    "provides": p.manifest.items(),
                 })
+            })
+            .collect(),
+    ))
+}
+
+/// The steps installed plugins provide, with their settings, for the runbook editor and
+/// for showing a runbook's steps.
+async fn steps(State(st): State<Arc<AppState>>) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    Ok(Json(
+        crate::plugins::installed(&st)?
+            .into_iter()
+            .filter_map(|p| {
+                let steps: Vec<crate::model::Provides> = p.manifest.items().into_iter().filter(|i| i.kind == crate::model::ProvidesKind::Step).collect();
+                (!steps.is_empty()).then(|| json!({ "name": p.manifest.name, "title": p.manifest.title, "version": p.manifest.version, "description": p.manifest.description, "homepage": p.manifest.homepage, "steps": steps }))
             })
             .collect(),
     ))

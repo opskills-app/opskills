@@ -31,6 +31,7 @@ mod sign_in;
 mod inventory;
 mod ssh;
 mod plugins;
+mod plugin_steps;
 mod output;
 mod history;
 mod metrics;
