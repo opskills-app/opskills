@@ -274,7 +274,24 @@ pub fn fetch(cfg: &GitConfig, ssh: &SshConfig, dir: &Path, sync: &GitSync, crede
         "the repository has no such branch." => format!("the repository has no branch {}.", sync.branch),
         _ => why,
     })?;
+    read_head(&session, sync)
+}
 
+/// What the last fetch brought, read again from the workspace's own repository. Nothing
+/// leaves the server: this is how the changes a person is about to apply are worked out.
+pub fn read(cfg: &GitConfig, dir: &Path, sync: &GitSync) -> Result<Fetched, String> {
+    if !dir.join("HEAD").exists() {
+        return Err("the repository hasn't been fetched yet.".into());
+    }
+    let parent = dir.parent().unwrap_or(dir);
+    let scratch = Scratch::new(parent).map_err(|e| format!("could not make a folder for reading: {e}"))?;
+    // No way out at all: every protocol is off.
+    let session = Session { cfg, dir, transport: Transport::None, env: vec![], secrets: vec![], deadline: Instant::now() + Duration::from_secs(cfg.timeout_seconds.max(1)), scratch };
+    read_head(&session, sync)
+}
+
+/// The fetched branch's newest commit, and the runbook files in the folder at it.
+fn read_head(session: &Session, sync: &GitSync) -> Result<Fetched, String> {
     let described = session.text(&["log", "-1", "--format=%H%x1f%an%x1f%at%x1f%s", HEAD])?;
     let mut parts = described.split('\u{1f}');
     let (sha, author, time, subject) = (parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default(), parts.next().unwrap_or_default());
@@ -349,7 +366,7 @@ pub fn forget(dir: &Path) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::model::{GitAuth, Removed};
 

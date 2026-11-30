@@ -132,6 +132,7 @@ pub(super) fn assemble(input: RunbookInput, existing: Option<&Runbook>, id: Stri
         id,
         workspace: ws.to_string(),
         slug,
+        git: None,
         name: input.name,
         description: input.description,
         tags: input.tags,
@@ -152,6 +153,14 @@ pub(super) fn assemble(input: RunbookInput, existing: Option<&Runbook>, id: Stri
         one_at_a_time: input.one_at_a_time.unwrap_or(existing.is_some_and(|e| e.one_at_a_time)),
         created_at: existing.map_or(now, |e| e.created_at),
         updated_at: now,
+    }
+}
+
+/// A runbook that comes from the workspace's Git repository is changed there.
+pub(super) fn managed_in_git(rb: &Runbook) -> ApiResult<()> {
+    match &rb.git {
+        Some(origin) => Err(ApiError::new(StatusCode::CONFLICT, format!("This runbook is managed in Git: change {} in the workspace's repository, and it changes here.", origin.file))),
+        None => Ok(()),
     }
 }
 
@@ -191,6 +200,7 @@ async fn create_runbook(State(st): State<Arc<AppState>>, Extension(user): Extens
 
 async fn update_runbook(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Path(id): Path<String>, body: String) -> ApiResult<Json<Runbook>> {
     let existing = st.store.runbook(&id)?.ok_or_else(|| ApiError::not_found("Runbook"))?;
+    managed_in_git(&existing)?;
     let mut input = parse_input(&st, &existing.workspace, &body, Some(&existing))?;
     let all = of_workspace(&st, &existing.workspace)?;
     check_calls(&all, Some(&id), &input.steps).map_err(bad)?;
@@ -219,6 +229,9 @@ async fn delete_runbook(State(st): State<Arc<AppState>>, Extension(user): Extens
     let callers: Vec<String> = st.store.runbooks()?.into_iter().filter(|r| r.id != id && calls_of(&r.steps).contains(&id)).map(|r| r.name).collect();
     if !callers.is_empty() {
         return Err(ApiError::new(StatusCode::CONFLICT, format!("This runbook is called by: {}. Remove those calls first.", callers.join(", "))));
+    }
+    if let Some(rb) = st.store.runbook(&id)? {
+        managed_in_git(&rb)?;
     }
     let (name, ws) = st.store.runbook(&id)?.map(|r| (r.name, r.workspace)).unwrap_or_default();
     if st.store.delete_runbook(&id)? {

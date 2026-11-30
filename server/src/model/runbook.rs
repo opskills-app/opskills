@@ -745,6 +745,10 @@ pub struct Runbook {
     /// finds it again, and how a file's call step names it. Unique in the workspace.
     #[serde(default)]
     pub slug: String,
+    /// Set when the runbook comes from the workspace's Git repository: it is changed
+    /// there, and is read-only here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub git: Option<GitOrigin>,
     pub name: String,
     pub description: String,
     pub tags: Vec<String>,

@@ -89,6 +89,8 @@ pub enum Transport {
     Ssh,
     /// A repository on this machine's disk, when the server allows that.
     Local,
+    /// Nowhere: Git works on what it already has.
+    None,
 }
 
 /// The host and port of an SSH repository URL, for its host keys.
@@ -242,8 +244,9 @@ pub struct GitState {
     /// What the fetched commit would change; all zero when the workspace is at it.
     #[serde(default)]
     pub pending: GitPending,
-    /// SHA-256 of the address a Git host can call to have OpSkills fetch at once.
-    #[serde(default, skip_serializing)]
+    /// SHA-256 of the address a Git host can call to have OpSkills fetch at once. Kept
+    /// with the state; the API says only whether there is one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_hash: Option<String>,
 }
 

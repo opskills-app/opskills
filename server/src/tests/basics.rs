@@ -148,6 +148,7 @@ async fn interrupted_runs_are_marked_failed() {
             id: "rb".into(),
             workspace: "default".into(),
             slug: "x".into(),
+            git: None,
             name: "x".into(),
             description: String::new(),
             tags: vec![],

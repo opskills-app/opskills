@@ -310,6 +310,8 @@ pub fn document(rb: &Runbook, names: &Names) -> Value {
         id: _,
         workspace: _,
         slug,
+        // Where it came from is the server's business, not the file's.
+        git: _,
         name,
         description,
         tags,

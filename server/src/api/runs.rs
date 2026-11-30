@@ -167,6 +167,7 @@ fn adhoc_runbook(st: &AppState, ws: &str, input: AdhocInput) -> ApiResult<Runboo
         id: String::new(),
         workspace: ws.to_string(),
         slug: String::new(),
+        git: None,
         name: checked.name,
         description: checked.description,
         tags: checked.tags,
