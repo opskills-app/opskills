@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.31.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.32.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.31.0
+  opskills/opskills:0.32.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -45,6 +45,8 @@ walks through each, with upgrades, backups and troubleshooting.
   runbook.
 - **Hosts:** a small agent that connects out over HTTPS (`.deb` and `.rpm`), or SSH with
   pinned host keys. Inventory from a list, a URL, a program or a plugin like Amazon EC2.
+- **Plugins** add steps and inventory sources: the Ansible plugin runs playbooks on a
+  runbook's hosts, through the agents and SSH hosts OpSkills already reaches.
 - **Automation:** schedules, webhooks, API tokens, and notifications by email or chat.
   Runbooks as YAML files, to import with a check first, or to take from a Git
   repository where a person reviews each change before it is applied.
@@ -72,7 +74,7 @@ Every document, by subject: [docs/README.md](docs/README.md). The short version:
 | Keep secrets | [docs/vault.md](docs/vault.md) |
 | Pause new runs before an upgrade or during a freeze | [docs/maintenance.md](docs/maintenance.md) |
 | See what happened | [docs/audit.md](docs/audit.md), [docs/history.md](docs/history.md), [docs/metrics.md](docs/metrics.md), [docs/output-storage.md](docs/output-storage.md) |
-| Install plugins | [docs/plugins.md](docs/plugins.md) |
+| Install plugins, and use their steps, like Ansible's | [docs/plugins.md](docs/plugins.md) |
 | Call the API | [docs/api.md](docs/api.md) |
 | Understand the security model | [docs/security.md](docs/security.md) |
 | Build from source | [docs/development.md](docs/development.md) |

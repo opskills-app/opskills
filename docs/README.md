@@ -38,7 +38,7 @@ API where there is one.
 | [Hosts and the OpSkills agent](hosts.md) | How the agent works, adding one host or many, running a runbook on hosts, online and offline, removing a host, troubleshooting |
 | [Hosts over SSH](ssh.md) | Reaching machines without the agent: setup, pinned host keys, how a step runs, requirements, troubleshooting |
 | [Inventory](inventory.md) | Hosts from a list, a URL, a program or a plugin; attributes; rules that tag hosts |
-| [Plugins](plugins.md) | Installing a plugin, how OpSkills trusts it, servers without internet access, writing your own |
+| [Plugins](plugins.md) | Installing a plugin, steps from plugins (like Ansible's) and how they reach hosts, how OpSkills trusts a plugin, servers without internet access, writing your own |
 
 ### People and access
 

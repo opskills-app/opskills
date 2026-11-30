@@ -27,6 +27,8 @@ YAML file with the same fields, and imported: see [Runbooks as files](runbook-fi
   queue.
 - Runs, their output and their status survive restarts. A run that was in progress when
   the server stopped is marked as failed.
+- Some steps don't run on the host at all: an HTTP request is sent, and a plugin's step
+  is run, by the OpSkills server, for the host.
 
 ## Step types
 
@@ -197,6 +199,35 @@ Through the API, as a signed-in person: `POST /api/v1/runs/{id}/approve` or
 when more than one approval is waiting). The run's `approvals` list holds each
 approval with its `decisions` and `outcome` (`approved`, `rejected`, `timed_out` or
 `cancelled`).
+
+### Run a plugin's step
+
+Installed [plugins](plugins.md) add steps of their own, like the Ansible plugin's
+**Run a playbook**. In the editor, pick **Plugin**, then the step, and fill in its
+settings:
+
+```json
+{"name": "Configure the web tier", "plugin": {
+  "name": "ansible",
+  "step": "playbook",
+  "settings": {"PLAYBOOK": "site.yml", "PROJECT_DIR": "/srv/ansible", "TAGS": "nginx,tls"}
+}}
+```
+
+| Field | What it is |
+|---|---|
+| `name` | The plugin, as **Settings > Plugins** lists it |
+| `step` | Which of the plugin's steps |
+| `settings` | The step's settings by key, as the plugin describes them. Text settings take `{{ ... }}` references, and the runbook's secrets as `{{ secrets.NAME }}`; a secret setting names one of the runbook's secrets |
+| `all_hosts` | For a step that reaches hosts through OpSkills: `true` lets it also reach the workspace's hosts that aren't in the run. Left out, it reaches only the hosts it runs for |
+
+- **The plugin's program runs on the OpSkills server,** once for each host, or once for
+  the hosts that go together when the step is made that way; then each host still gets
+  its own result. [Steps from plugins](plugins.md#steps-from-plugins) has the details.
+- **Its timeout, retries and "continue on error"** work as for a command, and so do its
+  [outputs](#step-outputs).
+- **Saving checks it:** the plugin must be installed and have the step, and the settings
+  must fit. The runbook page shows the step with the plugin's own words for it.
 
 ## Inputs
 
