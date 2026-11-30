@@ -119,3 +119,54 @@ async fn old_events_are_removed_after_the_retention_period() {
     assert!(!after.contains(&"runbook.delete".to_string()), "{after:?}");
     assert!(after.contains(&"auth.sign_in".to_string()), "recent events stay");
 }
+
+/// Every action the server records has words for it in the web app's audit log, so
+/// none shows as a raw name like `run.adhoc`.
+#[test]
+fn every_audit_action_has_a_label_in_the_web_app() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    // The image build tests the server without the web app's sources next to it.
+    let Ok(page) = std::fs::read_to_string(root.join("../ui/src/pages/AuditLog.tsx")) else { return };
+    let label = regex::Regex::new(r#"(?m)^\s+"([a-z_]+\.[a-z_]+)":"#).unwrap();
+    let labels: std::collections::BTreeSet<&str> = label.captures_iter(&page).map(|c| c.get(1).unwrap().as_str()).collect();
+    assert!(labels.len() > 50, "the labels moved? found {}", labels.len());
+
+    // Names of this shape that the same files use for something else: values a
+    // command or a notification can read.
+    let not_actions = ["host.id", "host.name", "run.id", "run.started_by", "runbook.id", "runbook.name"];
+    let name = regex::Regex::new(r#""([a-z_]+\.[a-z_]+)""#).unwrap();
+    let mut sources = Vec::new();
+    let mut folders = vec![root.join("src")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if path.file_name().is_some_and(|n| n != "tests") {
+                    folders.push(path);
+                }
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                sources.push(path);
+            }
+        }
+    }
+    let mut missing = std::collections::BTreeSet::new();
+    let mut seen = 0;
+    for path in sources {
+        let text = std::fs::read_to_string(&path).unwrap();
+        // Only the files that write to the audit log, without their unit tests.
+        let text = text.split("#[cfg(test)]").next().unwrap();
+        if !text.contains("audit::record") {
+            continue;
+        }
+        for c in name.captures_iter(text) {
+            let action = c.get(1).unwrap().as_str().to_string();
+            seen += 1;
+            if !labels.contains(action.as_str()) && !not_actions.contains(&action.as_str()) {
+                missing.insert(action);
+            }
+        }
+    }
+    assert!(seen > 80, "the audit calls moved? found {seen} names");
+    assert!(missing.is_empty(), "add these to LABELS in ui/src/pages/AuditLog.tsx: {missing:?}");
+}
+
