@@ -118,6 +118,10 @@ pub struct Secret {
     /// Who last added, replaced or changed it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_by: Option<String>,
+    /// The name is here and the value isn't yet: it came with a workspace archive that
+    /// carried no values. Whatever uses it fails, saying so, until it is given one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub needs_value: bool,
 }
 
 /// Metadata of a shared secret: server admins manage it, and the workspaces it's

@@ -56,7 +56,7 @@ const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts")
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 13;
+pub const SCHEMA_VERSION: u64 = 14;
 
 /// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
 /// server with a large history would grow into; this is plenty for what OpSkills reads
@@ -71,7 +71,7 @@ type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync), (14, "workspace archives", migrate_archives)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -261,6 +261,79 @@ fn migrate_git_sync(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()>
     Ok(())
 }
 
+/// Version 14: workspace archives. A secret can now be a name that waits for its value
+/// (it came with an archive that carried no values). Nothing stored changes, but older
+/// versions must refuse the database: they would take such a secret for one that has a
+/// value, and report a damaged vault when a run asked for it.
+fn migrate_archives(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Save runbooks and delete others (by id) in `w`. A slug must stay unique in its
+/// workspace: when one of them would share its slug with another runbook, nothing is
+/// written and the answer is that slug.
+fn write_runbooks(w: &redb::WriteTransaction, runbooks: &[Runbook], delete: &[String]) -> Result<std::result::Result<(), String>> {
+    let mut table = w.open_table(RUNBOOKS)?;
+    // Who has which slug, once these are saved.
+    let mut owner: std::collections::HashMap<(String, String), String> = std::collections::HashMap::new();
+    for item in table.iter()? {
+        let (_, v) = item?;
+        if let Ok(rb) = serde_json::from_str::<Runbook>(v.value())
+            && !runbooks.iter().any(|n| n.id == rb.id)
+            && !delete.contains(&rb.id) {
+                owner.insert((rb.workspace, rb.slug), rb.id);
+            }
+    }
+    for rb in runbooks {
+        if owner.insert((rb.workspace.clone(), rb.slug.clone()), rb.id.clone()).is_some() {
+            return Ok(Err(rb.slug.clone()));
+        }
+    }
+    for rb in runbooks {
+        table.insert(rb.id.as_str(), serde_json::to_string(rb)?.as_str())?;
+    }
+    for id in delete {
+        table.remove(id.as_str())?;
+    }
+    Ok(Ok(()))
+}
+
+/// What an archive does to the workspace it goes into.
+pub enum ArchiveWorkspace<'a> {
+    /// The archive makes the workspace: there must be none with its id yet.
+    Create(&'a Workspace),
+    /// The workspace is there, and takes the archive's tag rules and run history settings.
+    Settings { slug: &'a str, tag_rules: &'a [crate::model::TagRule], retention: Option<Retention> },
+    /// The workspace is there and stays as it is.
+    Keep { slug: &'a str },
+}
+
+/// What an archive changes of an inbound webhook that is already there.
+pub struct WebhookChange {
+    pub id: String,
+    pub enabled: bool,
+    pub inputs: std::collections::BTreeMap<String, String>,
+    pub signed: bool,
+    /// The signing secret, sealed, when the change turns signing on.
+    pub signing: Option<(String, String)>,
+}
+
+/// Everything one workspace archive brings, to be saved together or not at all.
+pub struct ArchiveChange<'a> {
+    pub workspace: ArchiveWorkspace<'a>,
+    /// Runbooks that are new or changed.
+    pub runbooks: &'a [Runbook],
+    /// Secrets to add: with their value, or as a name that waits for one.
+    pub secrets: &'a [StoredSecret],
+    /// Inventory sources that are new or changed.
+    pub sources: &'a [InventorySource],
+    /// New inbound webhooks.
+    pub webhooks: &'a [StoredWebhook],
+    pub webhook_changes: &'a [WebhookChange],
+    /// Accounts and the role each gets in the workspace.
+    pub members: &'a [(String, Role)],
+}
+
 /// The ids of runs that have output rows, in order.
 fn run_ids_with_rows(logs: &impl ReadableTable<&'static str, &'static str>) -> Result<Vec<String>> {
     let mut ids = Vec::new();
@@ -420,28 +493,117 @@ impl Store {
     /// Save some runbooks and delete others (by id), all of it or none.
     pub fn change_runbooks(&self, runbooks: &[Runbook], delete: &[String]) -> Result<std::result::Result<(), String>> {
         let w = self.db.begin_write()?;
+        if let Err(slug) = write_runbooks(&w, runbooks, delete)? {
+            return Ok(Err(slug));
+        }
+        w.commit()?;
+        Ok(Ok(()))
+    }
+
+    /// Take in a workspace archive: the workspace, its runbooks, secrets, inventory
+    /// sources, inbound webhooks and members, all of it or none. Something that changed
+    /// since the archive was worked out stops it: the answer then says what, like
+    /// "A secret named DB_PASSWORD was added", and nothing is written.
+    pub fn apply_archive(&self, change: &ArchiveChange) -> Result<std::result::Result<(), String>> {
+        let w = self.db.begin_write()?;
+        let slug = match &change.workspace {
+            ArchiveWorkspace::Create(ws) => ws.slug.as_str(),
+            ArchiveWorkspace::Settings { slug, .. } | ArchiveWorkspace::Keep { slug } => slug,
+        };
         {
-            let mut table = w.open_table(RUNBOOKS)?;
-            // Who has which slug, once these are saved.
-            let mut owner: std::collections::HashMap<(String, String), String> = std::collections::HashMap::new();
-            for item in table.iter()? {
-                let (_, v) = item?;
-                if let Ok(rb) = serde_json::from_str::<Runbook>(v.value())
-                    && !runbooks.iter().any(|n| n.id == rb.id)
-                    && !delete.contains(&rb.id) {
-                        owner.insert((rb.workspace, rb.slug), rb.id);
-                    }
+            let mut spaces = w.open_table(WORKSPACES)?;
+            let stored = spaces.get(slug)?.map(|v| v.value().to_string());
+            match (&change.workspace, stored) {
+                (ArchiveWorkspace::Create(_), Some(_)) => return Ok(Err(format!("A workspace with the id {slug} was created"))),
+                (ArchiveWorkspace::Create(ws), None) => {
+                    spaces.insert(slug, serde_json::to_string(ws)?.as_str())?;
+                }
+                (_, None) => return Ok(Err(format!("The workspace {slug} was deleted"))),
+                (ArchiveWorkspace::Settings { tag_rules, retention, .. }, Some(json)) => {
+                    // Only what the archive sets: a rename made a moment ago stays.
+                    let mut ws: Workspace = serde_json::from_str(&json)?;
+                    ws.tag_rules = tag_rules.to_vec();
+                    ws.retention = *retention;
+                    spaces.insert(slug, serde_json::to_string(&ws)?.as_str())?;
+                }
+                (ArchiveWorkspace::Keep { .. }, Some(_)) => {}
             }
-            for rb in runbooks {
-                if owner.insert((rb.workspace.clone(), rb.slug.clone()), rb.id.clone()).is_some() {
-                    return Ok(Err(rb.slug.clone()));
+        }
+        if let Err(taken) = write_runbooks(&w, change.runbooks, &[])? {
+            return Ok(Err(format!("A runbook with the slug {taken} was saved")));
+        }
+        {
+            let mut secrets = w.open_table(SECRETS)?;
+            for s in change.secrets {
+                let key = secret_key(&s.meta.workspace, &s.meta.name);
+                let waiting = match secrets.get(key.as_str())? {
+                    Some(v) => Some(serde_json::from_str::<StoredSecret>(v.value())?.meta.needs_value),
+                    None => None,
+                };
+                match waiting {
+                    // A secret with a value keeps it: an archive never replaces one.
+                    Some(false) if !s.meta.needs_value => return Ok(Err(format!("A secret named {} was added", s.meta.name))),
+                    Some(_) if s.meta.needs_value => {}
+                    _ => {
+                        secrets.insert(key.as_str(), serde_json::to_string(s)?.as_str())?;
+                    }
                 }
             }
-            for rb in runbooks {
-                table.insert(rb.id.as_str(), serde_json::to_string(rb)?.as_str())?;
+        }
+        {
+            let mut sources = w.open_table(INVENTORY_SOURCES)?;
+            let mut names: Vec<(String, String)> = Vec::new();
+            for item in sources.iter()? {
+                let (_, v) = item?;
+                if let Ok(src) = serde_json::from_str::<InventorySource>(v.value())
+                    && src.workspace == slug
+                    && !change.sources.iter().any(|n| n.id == src.id) {
+                        names.push((src.id, src.name.to_lowercase()));
+                    }
             }
-            for id in delete {
-                table.remove(id.as_str())?;
+            for src in change.sources {
+                if names.iter().any(|(_, name)| *name == src.name.to_lowercase()) {
+                    return Ok(Err(format!("An inventory source called {} was added", src.name)));
+                }
+                names.push((src.id.clone(), src.name.to_lowercase()));
+                sources.insert(src.id.as_str(), serde_json::to_string(src)?.as_str())?;
+            }
+        }
+        {
+            let mut hooks = w.open_table(WEBHOOKS)?;
+            for h in change.webhooks {
+                hooks.insert(h.hook.id.as_str(), serde_json::to_string(h)?.as_str())?;
+            }
+            for c in change.webhook_changes {
+                // A webhook deleted a moment ago stays deleted.
+                let Some(json) = hooks.get(c.id.as_str())?.map(|v| v.value().to_string()) else { continue };
+                let mut h: StoredWebhook = serde_json::from_str(&json)?;
+                h.hook.enabled = c.enabled;
+                h.hook.inputs = c.inputs.clone();
+                match (&c.signing, c.signed) {
+                    (Some((nonce, ciphertext)), true) if !h.hook.signed => {
+                        h.signing_nonce = Some(nonce.clone());
+                        h.signing_ciphertext = Some(ciphertext.clone());
+                    }
+                    (_, false) => {
+                        h.signing_nonce = None;
+                        h.signing_ciphertext = None;
+                    }
+                    _ => {}
+                }
+                // Signed only with a secret to check against.
+                h.hook.signed = c.signed && h.signing_ciphertext.is_some();
+                hooks.insert(c.id.as_str(), serde_json::to_string(&h)?.as_str())?;
+            }
+        }
+        {
+            let mut users = w.open_table(USERS)?;
+            for (name, role) in change.members {
+                // An account deleted a moment ago is not made again.
+                let Some(json) = users.get(name.as_str())?.map(|v| v.value().to_string()) else { continue };
+                let mut u: StoredUser = serde_json::from_str(&json)?;
+                u.user.workspaces.insert(slug.to_string(), *role);
+                users.insert(name.as_str(), serde_json::to_string(&u)?.as_str())?;
             }
         }
         w.commit()?;

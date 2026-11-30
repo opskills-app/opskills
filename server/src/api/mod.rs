@@ -40,6 +40,7 @@ mod history;
 mod storage;
 mod pause;
 mod git;
+mod archives;
 
 pub use hosts::{Package, packages, release_url};
 pub(crate) use runbook_files::{import_files, GitImport, ImportFile, ImportOptions, Report};
@@ -70,6 +71,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(storage::routes())
         .merge(pause::routes())
         .merge(git::routes())
+        .merge(archives::routes())
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "No such API endpoint.") })
         .layer(middleware::from_fn_with_state(state, guard))
 }
@@ -193,6 +195,7 @@ const RULES: &[Rules] = &[
     storage::ACCESS,
     pause::ACCESS,
     git::ACCESS,
+    archives::ACCESS,
 ];
 
 /// Every access rule, as `(method, route, rule)`.
@@ -369,6 +372,7 @@ async fn guard(State(st): State<Arc<AppState>>, matched: Option<MatchedPath>, mu
             Some(Access::Account) => "API tokens can't manage sign-ins. Sign in to the web app to do that.",
             Some(Access::SessionRole(..)) if route.as_deref().is_some_and(|r| r.ends_with("/approve") || r.ends_with("/reject")) => "API tokens can't approve or reject runs: a person must, signed in to the web app.",
             Some(Access::SessionRole(..)) => "API tokens can't manage workspace members. Sign in to the web app to do that.",
+            Some(Access::SessionServerAdmin) if route.as_deref().is_some_and(|r| r.ends_with("/export")) => "API tokens can't take a vault's values out: a server admin must, signed in to the web app.",
             _ => "API tokens can't manage tokens or users. Sign in to the web app to do that.",
         };
         return refuse(StatusCode::FORBIDDEN, detail);
@@ -445,6 +449,7 @@ mod tests {
             include_str!("storage.rs"),
             include_str!("pause.rs"),
             include_str!("git.rs"),
+            include_str!("archives.rs"),
         ];
         let route = regex::Regex::new(r#"\.route\("([^"]+)",\s*(.+)\)\s*$"#).unwrap();
         let method = regex::Regex::new(r"\b(get|post|put|delete|patch)\(").unwrap();

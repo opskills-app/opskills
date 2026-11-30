@@ -35,6 +35,11 @@ with other workspaces stay in those.
 A workspace's Admins can [pause new runs](maintenance.md) in it, for a change freeze or
 an incident, without touching other workspaces.
 
+A workspace can leave as one file and come back from one: its settings, runbooks,
+inventory sources, inbound webhooks, members and the names in its vault. Its Admins
+download it under **Settings > Workspace archive**; a server admin makes a new workspace
+from one with **New from an archive**. See [Workspace archives](workspace-archives.md).
+
 ## Members
 
 A workspace's Admins manage who's in it under **Settings > Members**: add an existing
@@ -100,6 +105,7 @@ belong to, or about something in one, gets `404`, as if it didn't exist.
 | `PUT /workspaces/{slug}/members/{name}` | its Admins, sessions only | Add a member or change their role: `{"role": "operator"}` |
 | `DELETE /workspaces/{slug}/members/{name}` | its Admins, sessions only | Remove a member |
 | `GET /workspaces/{slug}/audit` | its Admins | The workspace's audit events ([Audit log](audit.md)) |
+| `GET /workspaces/{slug}/export`, `POST /workspaces/{slug}/import`, `POST /workspace-archives` | its Admins; server admins for a new workspace | The workspace as an archive, and an archive taken in ([Workspace archives](workspace-archives.md#api)) |
 | `PUT /hosts/{id}/workspaces/{slug}` | Admins of the host's workspaces and of `{slug}` | Share a host with another workspace |
 | `DELETE /hosts/{id}/workspaces/{slug}` | Admins of `{slug}` | Take a host out of a workspace |
 

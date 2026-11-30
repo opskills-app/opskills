@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod api;
+pub mod archive;
 pub mod audit;
 pub mod auth;
 pub mod config;
@@ -32,6 +33,7 @@ pub mod store;
 pub mod template;
 pub mod vault;
 pub mod web;
+pub mod workspace_file;
 pub mod yaml;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

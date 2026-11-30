@@ -67,76 +67,76 @@ impl Names {
     }
 }
 
-fn text(v: &str) -> Value {
+pub(crate) fn text(v: &str) -> Value {
     Value::String(v.to_string())
 }
 
 /// A word the API writes for a choice, like `finish_then_fail` or `"25%"`.
-fn word<T: Serialize>(v: &T) -> Value {
+pub(crate) fn word<T: Serialize>(v: &T) -> Value {
     serde_norway::to_value(v).unwrap_or(Value::Null)
 }
 
 /// A mapping being written, keys in the order they are put.
 #[derive(Default)]
-struct Map(Mapping);
+pub(crate) struct Map(Mapping);
 
 impl Map {
-    fn put(&mut self, key: &str, value: Value) {
+    pub(crate) fn put(&mut self, key: &str, value: Value) {
         self.0.insert(text(key), value);
     }
-    fn text(&mut self, key: &str, v: &str) {
+    pub(crate) fn text(&mut self, key: &str, v: &str) {
         if !v.is_empty() {
             self.put(key, text(v));
         }
     }
-    fn opt_text(&mut self, key: &str, v: &Option<String>) {
+    pub(crate) fn opt_text(&mut self, key: &str, v: &Option<String>) {
         if let Some(v) = v {
             self.put(key, text(v));
         }
     }
-    fn flag(&mut self, key: &str, on: bool) {
+    pub(crate) fn flag(&mut self, key: &str, on: bool) {
         if on {
             self.put(key, Value::Bool(true));
         }
     }
     /// A switch that is on unless the file says otherwise.
-    fn off(&mut self, key: &str, on: bool) {
+    pub(crate) fn off(&mut self, key: &str, on: bool) {
         if !on {
             self.put(key, Value::Bool(false));
         }
     }
-    fn number(&mut self, key: &str, n: u64) {
+    pub(crate) fn number(&mut self, key: &str, n: u64) {
         if n != 0 {
             self.put(key, Value::Number(n.into()));
         }
     }
-    fn opt_number(&mut self, key: &str, n: Option<u64>) {
+    pub(crate) fn opt_number(&mut self, key: &str, n: Option<u64>) {
         if let Some(n) = n {
             self.put(key, Value::Number(n.into()));
         }
     }
-    fn texts(&mut self, key: &str, list: &[String]) {
+    pub(crate) fn texts(&mut self, key: &str, list: &[String]) {
         if !list.is_empty() {
             self.put(key, Value::Sequence(list.iter().map(|v| text(v)).collect()));
         }
     }
-    fn pairs(&mut self, key: &str, map: &BTreeMap<String, String>) {
+    pub(crate) fn pairs(&mut self, key: &str, map: &BTreeMap<String, String>) {
         if !map.is_empty() {
             self.put(key, Value::Mapping(map.iter().map(|(k, v)| (text(k), text(v))).collect()));
         }
     }
-    fn list(&mut self, key: &str, items: Vec<Value>) {
+    pub(crate) fn list(&mut self, key: &str, items: Vec<Value>) {
         if !items.is_empty() {
             self.put(key, Value::Sequence(items));
         }
     }
     /// A part of the runbook, when it has anything to say.
-    fn part(&mut self, key: &str, part: Map) {
+    pub(crate) fn part(&mut self, key: &str, part: Map) {
         if !part.0.is_empty() {
             self.put(key, part.done());
         }
     }
-    fn done(self) -> Value {
+    pub(crate) fn done(self) -> Value {
         Value::Mapping(self.0)
     }
 }
@@ -416,7 +416,7 @@ pub fn read(content: &str) -> Vec<Result<RunbookInput, String>> {
 
 /// What the YAML library found wrong, with the line first: `Line 6: steps[0].retries:
 /// invalid type: string "twice", expected u32.`
-fn explain(e: &serde_norway::Error) -> String {
+pub(crate) fn explain(e: &serde_norway::Error) -> String {
     let message = e.to_string();
     let end = |m: &str| if m.ends_with(['.', '!', '?']) { "" } else { "." };
     match e.location() {
@@ -428,15 +428,29 @@ fn explain(e: &serde_norway::Error) -> String {
     }
 }
 
+/// What a file names that this workspace doesn't have.
+#[derive(Debug, Default)]
+pub struct Unresolved {
+    /// What is wrong, as an import reports it.
+    pub problems: Vec<String>,
+    /// Hosts the file targets by name that aren't in the workspace. They are among the
+    /// problems too; an import that can go on without them takes them from here.
+    pub missing_hosts: Vec<String>,
+}
+
 /// Turn what a file names into what the server stores: hosts by name and called
 /// runbooks by slug become ids. Returns everything that couldn't be found.
-pub fn resolve(input: &mut RunbookInput, names: &Names) -> Vec<String> {
+pub fn resolve(input: &mut RunbookInput, names: &Names, without_missing_hosts: bool) -> Unresolved {
     let mut problems = Vec::new();
+    let mut missing_hosts = Vec::new();
     let mut hosts = Vec::new();
     for name in &input.targets.hosts {
-        match names.host_in(name.trim()) {
+        let name = name.trim();
+        match names.host_in(name) {
             Ok(id) if !hosts.contains(&id) => hosts.push(id),
             Ok(_) => {}
+            // No host of that name or id at all, as against several of one name.
+            Err(_) if without_missing_hosts && !names.hosts.iter().any(|(id, n)| n == name || id == name) => missing_hosts.push(name.to_string()),
             Err(why) => problems.push(format!("Targets: {why}")),
         }
     }
@@ -450,7 +464,7 @@ pub fn resolve(input: &mut RunbookInput, names: &Names) -> Vec<String> {
             }
         }
     }
-    problems
+    Unresolved { problems, missing_hosts }
 }
 
 /// Lines of context around each change in a diff.

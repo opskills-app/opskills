@@ -26,6 +26,8 @@ const LABELS: Record<string, string> = {
   "workspace.tag_rules": "Changed the tag rules",
   "workspace.pause": "Paused new runs in a workspace",
   "workspace.resume": "Resumed new runs in a workspace",
+  "workspace.import": "Imported a workspace archive",
+  "workspace.export": "Took a workspace out with its vault's values",
   "server.pause": "Paused new runs on the server",
   "server.resume": "Resumed new runs on the server",
   "member.add": "Added a member",

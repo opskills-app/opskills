@@ -25,11 +25,20 @@ pub fn check(store: &Store, workspace: &str, reference: &str) -> anyhow::Result<
     })
 }
 
+/// Whether `reference` names a secret of `workspace` that is there without a value: its
+/// name came with a workspace archive, and nobody has given it one yet.
+pub fn waits_for_value(store: &Store, workspace: &str, reference: &str) -> bool {
+    matches!(SecretRef::parse(reference), Ok(SecretRef::Workspace(path)) if store.secret(workspace, &path).ok().flatten().is_some_and(|s| s.meta.needs_value))
+}
+
 /// The value of `reference` for runbooks of `workspace`.
 pub fn value(store: &Store, vault: &Vault, workspace: &str, reference: &str) -> Result<String, String> {
     match SecretRef::parse(reference)? {
         SecretRef::Workspace(path) => {
             let s = store.secret(workspace, &path).map_err(|e| e.to_string())?.ok_or_else(|| format!("the vault has no secret named {path}"))?;
+            if s.meta.needs_value {
+                return Err(format!("the secret {path} has no value yet; it came with a workspace archive and needs one in the vault"));
+            }
             open(vault, &secret_binding(workspace, &path), s.nonce, s.ciphertext, reference)
         }
         SecretRef::Shared(path) => {
