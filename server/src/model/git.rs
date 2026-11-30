@@ -22,8 +22,9 @@ pub struct GitSync {
     /// presses Apply.
     #[serde(default)]
     pub automatic: bool,
-    /// Leave the schedules of runbooks that Git creates as their files have them.
-    /// Off, they arrive switched off.
+    /// Run the schedules the files have. Off, the schedules of runbooks from Git are
+    /// held off in this workspace, whatever their files say: for a workspace that
+    /// follows a repository but must not run anything by itself.
     #[serde(default)]
     pub enable_schedules: bool,
     /// What happens to a runbook whose file is no longer in the repository.

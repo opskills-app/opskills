@@ -344,8 +344,8 @@ function SettingsForm({ slug, start, onSaved, onCancel }: { slug: string; start:
         <label className="flex items-start gap-2 self-end pb-2 text-sm">
           <input type="checkbox" checked={v.enable_schedules} onChange={(e) => set({ enable_schedules: e.target.checked })} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
           <span>
-            Switch on the schedules of new runbooks
-            <span className="block text-xs text-muted">Unticked, a runbook Git creates arrives with its schedules off.</span>
+            Run the schedules the files have
+            <span className="block text-xs text-muted">Unticked, runbooks from Git have their schedules held off in this workspace, whatever their files say: for a workspace that follows a repository but must not run by itself.</span>
           </span>
         </label>
       </div>
@@ -433,6 +433,8 @@ export function GitCard() {
               <dd>{s.automatic ? "Applied by themselves, as soon as they are fetched" : "Wait for a person to apply them"}</dd>
               <dt className="text-muted">A removed file</dt>
               <dd>{s.removed === "delete" ? "Deletes its runbook" : "Turns its runbook off"}</dd>
+              <dt className="text-muted">Schedules</dt>
+              <dd>{s.enable_schedules ? "Run as the files have them" : "Held off in this workspace"}</dd>
               <dt className="text-muted">Fetched</dt>
               <dd>
                 {d.state.checked_at ? timeAgo(d.state.checked_at) : "Not yet"}, and every {Math.round(d.interval_seconds / 60)} minutes

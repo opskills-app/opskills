@@ -868,7 +868,7 @@ export interface GitSync {
   auth: GitAuth;
   /** Apply what a fetch finds by itself; off, a person applies. */
   automatic: boolean;
-  /** Leave the schedules of runbooks that Git creates as their files have them. */
+  /** Run the schedules the files have; off, they are held off in this workspace. */
   enable_schedules: boolean;
   /** What happens to a runbook whose file is gone. */
   removed: "turn_off" | "delete";

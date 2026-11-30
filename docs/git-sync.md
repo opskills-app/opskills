@@ -61,7 +61,7 @@ Under **Settings > Git**, press **Connect a repository**.
 | **Sign in with** | Nothing, a token, or an SSH key ([below](#sign-in-to-the-repository)) |
 | **When the repository changes** | **A person looks at the changes and applies them** (recommended), or **Apply by itself** |
 | **When a file is removed** | Turn its runbook off and keep it, or delete its runbook |
-| **Switch on the schedules of new runbooks** | Unticked, a runbook that Git creates arrives with its schedules off |
+| **Run the schedules the files have** | Unticked, the schedules of runbooks from Git are [held off](#schedules) in this workspace |
 
 **Save and fetch** saves the settings and fetches at once, so you see straight away
 whether the repository can be reached and what it would bring. Nothing is applied yet.
@@ -158,19 +158,28 @@ Applies made this way are in the audit log as done by `system`, through `git syn
   with the file they come from.
 - They are **read-only** here: no Edit, no Delete, and an [import](runbook-files.md) by
   hand refuses to change them. The API answers `409`. Change the file in the repository.
-- They run, are scheduled, have inbound webhooks and keep their run history like any
-  other runbook.
+- They run, have inbound webhooks and keep their run history like any other runbook.
+  Their schedules run when the settings say so ([Schedules](#schedules)).
 - **Duplicate** makes a copy that is the workspace's own.
 - Runbooks made here, without a file in the repository, stay as they are: editable, and
   untouched by Git.
 - A file with the slug of a runbook that already exists **takes that runbook over**: it
   becomes managed in Git, and the dialog says so before you apply.
-- Like every runbook that an import creates, one that Git creates arrives with its
-  **schedules switched off**, unless the settings say otherwise.
 
 The [slug](runbook-files.md#the-slug-how-a-file-finds-its-runbook) is what ties a file to
 its runbook. Renaming a file keeps the runbook; changing the slug in a file makes a new
 runbook and removes the old one's file.
+
+### Schedules
+
+A file's schedules run here only when the settings say **Run the schedules the files
+have**. Without that, the schedules of runbooks from Git are **held off** in this
+workspace, whatever their files say, at every apply and not only the first. That is for a
+workspace that follows a repository but must not run anything by itself, a test server
+next to production for example. The Git card says which it is.
+
+Turning the setting on is a change like any other: the next fetch shows each runbook
+whose schedules would switch on, and applying it switches them on.
 
 ## When a file is removed
 
@@ -261,7 +270,7 @@ All under `/workspaces/{slug}/git`, where `{slug}` is the workspace.
 | Endpoint | Role | What it does |
 |---|---|---|
 | `GET /workspaces/{slug}/git` | Viewer | The settings (secrets by name), where the sync stands (`state`: the fetched commit, the applied commit, the last error, what waits), the SSH host key fingerprints, and whether there is a webhook address |
-| `PUT /workspaces/{slug}/git/settings` | Admin | Connect, or change the settings, and fetch: `{"repository": "https://git.acme.example/ops/runbooks.git", "branch": "main", "folder": "runbooks", "auth": {"type": "token", "username": "git", "secret": "GIT_TOKEN"}, "automatic": false, "enable_schedules": false, "removed": "turn_off"}`. `auth` is `{"type": "none"}`, a token as shown, or `{"type": "ssh_key", "secret": "GIT_KEY"}`; `removed` is `turn_off` or `delete` |
+| `PUT /workspaces/{slug}/git/settings` | Admin | Connect, or change the settings, and fetch: `{"repository": "https://git.acme.example/ops/runbooks.git", "branch": "main", "folder": "runbooks", "auth": {"type": "token", "username": "git", "secret": "GIT_TOKEN"}, "automatic": false, "enable_schedules": true, "removed": "turn_off"}`. `auth` is `{"type": "none"}`, a token as shown, or `{"type": "ssh_key", "secret": "GIT_KEY"}`; `removed` is `turn_off` or `delete`; `enable_schedules` runs the schedules the files have |
 | `DELETE /workspaces/{slug}/git/settings` | Admin | Disconnect |
 | `POST /workspaces/{slug}/git/fetch` | Editor | Fetch now; answers like `GET` |
 | `GET /workspaces/{slug}/git/changes` | Editor | What applying the fetched commit would do: `{"commit": {...}, "other_files": 1, "report": {...}}`, with the same report as an [import](runbook-files.md#import-from-a-script-or-a-pipeline), plus `removed` and the actions `turn_off` and `delete` |

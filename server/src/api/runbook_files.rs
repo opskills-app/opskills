@@ -351,12 +351,21 @@ pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFi
         input.enabled = Some(input.enabled.unwrap_or(true));
         input.one_at_a_time = Some(input.one_at_a_time.unwrap_or(false));
         input.timeout_seconds = Some(input.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT));
+        if q.git.is_some() && !q.enable_schedules {
+            // A workspace that follows a repository without running its schedules: they
+            // are held off at every apply, not only the first, so that what is stored
+            // and what the file comes to stay the same and nothing switches on unseen.
+            let held = input.schedules.iter_mut().filter(|s| s.enabled).map(|s| s.enabled = false).count();
+            if held > 0 && entry.existing.is_none() {
+                entry.item.notes.push(format!("{} held off: this workspace doesn't run the schedules of runbooks from Git. Its Admins can change that under Settings > Git.", counted(held, "schedule is", "schedules are")));
+            }
+        }
         match &entry.existing {
             Some(old) => {
                 keep_schedule_ids(&mut input.schedules, &old.schedules);
                 keep_notification_ids(&mut input.notifications, &old.notifications);
             }
-            None if !q.enable_schedules => {
+            None if !q.enable_schedules && q.git.is_none() => {
                 // A copied runbook must not start running on a server nobody chose it for.
                 let on = input.schedules.iter_mut().filter(|s| s.enabled).map(|s| s.enabled = false).count();
                 if on > 0 {

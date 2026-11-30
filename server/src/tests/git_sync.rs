@@ -76,6 +76,10 @@ async fn a_workspace_takes_its_runbooks_from_git_when_a_person_applies_them() {
     let list = runbooks(&s, &c).await;
     let restart = by_slug(&list, "restart-web");
     assert_eq!((restart["git"]["file"].as_str(), restart["schedules"][0]["enabled"].as_bool()), (Some("runbooks/restart-web.yaml"), Some(false)));
+    assert_eq!(r.json()["report"]["runbooks"][1]["notes"], json!(["1 schedule is held off: this workspace doesn't run the schedules of runbooks from Git. Its Admins can change that under Settings > Git."]));
+    // Held off is where it stays: fetching the same commit again finds nothing to do.
+    let r = git(&s, &c, "POST", "/fetch", None).await;
+    assert_eq!(r.json()["state"]["pending"], json!({"created": 0, "updated": 0, "removed": 0, "refused": 0}), "{}", r.body);
     assert!(by_slug(&list, "by-hand")["git"].is_null());
     let state = git(&s, &c, "GET", "", None).await.json()["state"].clone();
     assert_eq!((state["applied"]["sha"].as_str(), state["applied_by"].as_str(), &state["pending"]), (Some(first.as_str()), Some("admin"), &json!({"created": 0, "updated": 0, "removed": 0, "refused": 0})));
@@ -121,8 +125,8 @@ async fn a_workspace_takes_its_runbooks_from_git_when_a_person_applies_them() {
     assert_eq!(r.status, StatusCode::OK, "{}", r.body);
     let list = runbooks(&s, &c).await;
     assert_eq!(by_slug(&list, "restart-web")["steps"][0]["run"], "systemctl reload nginx");
-    // The schedule that arrived off stays as the file has it now: on.
-    assert_eq!(by_slug(&list, "restart-web")["schedules"][0]["enabled"], json!(true));
+    // Its schedule is still held off: a change to the file doesn't switch it on.
+    assert_eq!(by_slug(&list, "restart-web")["schedules"][0]["enabled"], json!(false));
     // The runbook whose file is gone is off, keeps its run, and is an ordinary runbook again.
     let gone = by_slug(&list, "check-disk");
     assert_eq!((gone["enabled"].as_bool(), gone["git"].is_null()), (Some(false), true), "{gone}");
@@ -138,6 +142,15 @@ async fn a_workspace_takes_its_runbooks_from_git_when_a_person_applies_them() {
     let r = git(&s, &c, "POST", "/apply", None).await;
     assert_eq!((r.status, r.json()["report"]["unchanged"].clone()), (StatusCode::OK, json!(2)), "{}", r.body);
     assert_eq!(audit_rows(&s, &c, 100).await.len(), before);
+
+    // The Admin lets the files' schedules run: that shows as a change, and is applied like one.
+    let r = git(&s, &c, "PUT", "/settings", Some(json!({"repository": repo.url(), "folder": "runbooks", "enable_schedules": true}))).await;
+    assert_eq!(r.json()["state"]["pending"], json!({"created": 0, "updated": 1, "removed": 0, "refused": 0}), "{}", r.body);
+    let v = git(&s, &c, "GET", "/changes", None).await.json();
+    let diff = v["report"]["runbooks"].as_array().unwrap().iter().find(|r| r["slug"] == "restart-web").unwrap()["diff"].as_str().unwrap().to_string();
+    assert!(diff.contains("   - cron: \"@daily\"\n-    enabled: false\n"), "{diff}");
+    assert_eq!(git(&s, &c, "POST", "/apply", None).await.status, StatusCode::OK);
+    assert_eq!(by_slug(&runbooks(&s, &c).await, "restart-web")["schedules"][0]["enabled"], json!(true));
 
     // Disconnected, the runbooks stay and are the workspace's own again.
     assert_eq!(git(&s, &c, "DELETE", "/settings", None).await.status, StatusCode::NO_CONTENT);
