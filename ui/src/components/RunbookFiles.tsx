@@ -72,11 +72,12 @@ export function RunbookFileCard({ rb }: { rb: Runbook }) {
   );
 }
 
-const ACTIONS: Record<ImportItem["action"], { label: string; tone: string }> = {
-  create: { label: "New", tone: "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/70 dark:text-emerald-300" },
-  update: { label: "Changes", tone: "border-sky-500 bg-sky-500/15 text-sky-700 dark:border-sky-400/70 dark:text-sky-300" },
-  unchanged: { label: "No change", tone: "border-line-strong bg-surface-2 text-muted" },
-  refuse: { label: "Problem", tone: "border-rose-500 bg-rose-500/15 text-rose-700 dark:border-rose-400/70 dark:text-rose-300" },
+/** What an import would do with a runbook, and what it is called once it has been done. */
+const ACTIONS: Record<ImportItem["action"], { label: string; done: string; tone: string }> = {
+  create: { label: "New", done: "Created", tone: "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/70 dark:text-emerald-300" },
+  update: { label: "Changes", done: "Updated", tone: "border-sky-500 bg-sky-500/15 text-sky-700 dark:border-sky-400/70 dark:text-sky-300" },
+  unchanged: { label: "No change", done: "No change", tone: "border-line-strong bg-surface-2 text-muted" },
+  refuse: { label: "Problem", done: "Problem", tone: "border-rose-500 bg-rose-500/15 text-rose-700 dark:border-rose-400/70 dark:text-rose-300" },
 };
 
 /** A unified diff, with what goes in red and what comes in green. */
@@ -95,12 +96,12 @@ function Diff({ text }: { text: string }) {
   );
 }
 
-function ImportRow({ item }: { item: ImportItem }) {
+function ImportRow({ item, done }: { item: ImportItem; done: boolean }) {
   const a = ACTIONS[item.action];
   return (
     <li className="py-3" data-testid="import-item" data-action={item.action}>
       <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
-        <span className={cx("inline-flex min-w-[82px] justify-center rounded-[5px] border px-2 py-0.5 text-xs font-medium whitespace-nowrap", a.tone)}>{a.label}</span>
+        <span className={cx("inline-flex min-w-[82px] justify-center rounded-[5px] border px-2 py-0.5 text-xs font-medium whitespace-nowrap", a.tone)}>{done ? a.done : a.label}</span>
         <span className="text-sm font-medium">{item.name || item.slug || item.file || "Runbook"}</span>
         {item.slug && <span className="font-mono text-xs text-muted">{item.slug}</span>}
         {item.file && (item.name || item.slug) && <span className="ml-auto text-xs text-muted">{item.file}</span>}
@@ -117,7 +118,7 @@ function ImportRow({ item }: { item: ImportItem }) {
       ))}
       {item.diff && (
         <details className="mt-1.5">
-          <summary className="cursor-pointer text-xs font-medium text-accent">What changes</summary>
+          <summary className="cursor-pointer text-xs font-medium text-accent">{done ? "What changed" : "What changes"}</summary>
           <Diff text={item.diff} />
         </details>
       )}
@@ -286,7 +287,7 @@ export function ImportDialog({ onClose, onImported }: { onClose: () => void; onI
             {leftOut > 0 && !done && <p className="text-xs text-muted">{plural(leftOut, "other YAML file", "other YAML files")} in the folder {leftOut === 1 ? "isn't a runbook file and was" : "aren't runbook files and were"} left out.</p>}
             <ul className="scroll-thin max-h-[46vh] divide-y divide-line overflow-y-auto border-y border-line pr-1">
               {report.runbooks.map((item, i) => (
-                <ImportRow key={i} item={item} />
+                <ImportRow key={i} item={item} done={done} />
               ))}
             </ul>
             {!done && report.refused > 0 && <p className="text-sm text-ink-2">Fix what is wrong in the files and choose them again. Nothing is imported while one of them has a problem.</p>}
