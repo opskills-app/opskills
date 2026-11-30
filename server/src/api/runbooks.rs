@@ -128,6 +128,12 @@ fn check_plugin_steps(st: &AppState, input: &mut RunbookInput) -> ApiResult<()> 
             })
         })?;
         item.check_settings(&p.manifest.title, &mut plugin.settings, true).map_err(|e| bad(format!("Step {n}: {e}")))?;
+        // What differs from host to host has no one value in a step that runs once for several.
+        if item.scope == crate::model::StepScope::Group
+            && let Some((scope, name)) = plugin.settings.values().flat_map(|v| crate::template::references(v)).find(|(scope, _)| scope == "host" || scope == "steps")
+        {
+            return Err(bad(format!("Step {n}: {} runs once for several hosts, so its settings can't use {{{{ {scope}.{name} }}}}, which each host has its own value of.", item.title)));
+        }
         for (key, reference) in item.secret_settings(&plugin.settings) {
             if !input.secrets.iter().any(|s| s == reference) {
                 let label = item.settings.iter().find(|s| s.key == key).map(|s| s.label.as_str()).unwrap_or(key);

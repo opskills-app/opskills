@@ -46,11 +46,48 @@ key = "FAIL_UNTIL"
 label = "Fail until attempt"
 type = "number"
 
+[[provides.settings]]
+key = "FAIL_ON"
+label = "Fail on the host called"
+type = "text"
+
+[[provides.settings]]
+key = "SLEEP_ON"
+label = "Sleep on the host called"
+type = "text"
+
 [[provides]]
 type = "step"
 name = "sleep"
 title = "Sleep"
 args = ["sleep"]
+
+[[provides]]
+type = "step"
+name = "deploy"
+title = "Deploy together"
+scope = "group"
+args = ["deploy"]
+
+[[provides.settings]]
+key = "OK"
+label = "Ids of hosts to report as done"
+type = "text"
+
+[[provides.settings]]
+key = "FAIL"
+label = "Ids of hosts to report as failed"
+type = "text"
+
+[[provides.settings]]
+key = "EXIT"
+label = "Exit code"
+type = "number"
+
+[[provides.settings]]
+key = "NOTE"
+label = "Note"
+type = "text"
 
 [[provides]]
 type = "inventory"
@@ -84,9 +121,22 @@ case "$1" in
       echo "not yet" >&2
       exit 3
     fi
+    [ "$OPSKILLS_HOST_NAME" = "$OPSKILLS_CONFIG_FAIL_ON" ] && exit 4
+    [ "$OPSKILLS_HOST_NAME" = "$OPSKILLS_CONFIG_SLEEP_ON" ] && sleep 60
+    exit 0
     ;;
   sleep)
     sleep 60
+    ;;
+  deploy)
+    doc=$(cat)
+    n=$(printf '%s' "$doc" | grep -o '"kind":' | wc -l | tr -d ' ')
+    echo "deploying to $n at once, attempt $OPSKILLS_ATTEMPT, host variable [${OPSKILLS_HOST_NAME:-none}]"
+    echo "::host is not always a mark"
+    [ "$OPSKILLS_ATTEMPT" -gt 1 ] && exit 0
+    for id in $OPSKILLS_CONFIG_OK; do echo "::host $id ok"; done
+    for id in $OPSKILLS_CONFIG_FAIL; do echo "::host $id failed could not reach it"; done
+    exit "${OPSKILLS_CONFIG_EXIT:-0}"
     ;;
 esac
 "#;
@@ -135,10 +185,10 @@ async fn a_plugins_step_runs_on_the_server_with_its_settings() {
     // what each plugin provides.
     let viewer = user_with_role(&s, &c, "vera", "viewer").await;
     let steps = call(&s.app, "GET", "/api/v1/plugins/steps", None, Some(&viewer), false).await.json();
-    assert_eq!((steps[0]["name"].as_str(), steps[0]["steps"].as_array().map(Vec::len)), (Some("tools"), Some(2)), "{steps}");
+    assert_eq!((steps[0]["name"].as_str(), steps[0]["steps"].as_array().map(Vec::len)), (Some("tools"), Some(3)), "{steps}");
     assert_eq!((steps[0]["steps"][0]["name"].as_str(), steps[0]["steps"][0]["scope"].as_str(), steps[0]["steps"][0]["settings"][3]["type"].as_str()), (Some("greet"), Some("host"), Some("block")));
     let list = call(&s.app, "GET", "/api/v1/plugins", None, Some(&c), false).await.json();
-    assert_eq!(list["installed"][0]["provides"], json!([{"type": "step", "name": "greet", "title": "Greet someone"}, {"type": "step", "name": "sleep", "title": "Sleep"}, {"type": "inventory", "name": "hosts", "title": "Acme hosts"}]));
+    assert_eq!(list["installed"][0]["provides"], json!([{"type": "step", "name": "greet", "title": "Greet someone"}, {"type": "step", "name": "sleep", "title": "Sleep"}, {"type": "step", "name": "deploy", "title": "Deploy together"}, {"type": "inventory", "name": "hosts", "title": "Acme hosts"}]));
 
     let rb = create(
         &s,
@@ -216,7 +266,8 @@ async fn a_plugins_step_is_checked_when_the_runbook_is_saved() {
     install(&s, &c, MANIFEST).await;
     assert_eq!(add_secret(&s, &c, "API_TOKEN", "t0ken-value-99").await.status, StatusCode::CREATED);
     for (step, secrets, want) in [
-        (json!({"name": "a", "plugin": {"name": "tools", "step": "nope"}}), json!([]), "Acme tools has no step called nope. It has greet, sleep."),
+        (json!({"name": "a", "plugin": {"name": "tools", "step": "nope"}}), json!([]), "Acme tools has no step called nope. It has greet, sleep, deploy."),
+        (json!({"name": "a", "plugin": {"name": "tools", "step": "deploy", "settings": {"NOTE": "on {{ host.name }}"}}}), json!([]), "Deploy together runs once for several hosts, so its settings can't use {{ host.name }}"),
         (json!({"name": "a", "plugin": {"name": "tools", "step": "hosts"}}), json!([]), "has no step called hosts"),
         (greet(json!({})), json!([]), "Step 1: Acme tools: set Who."),
         (greet(json!({"WHO": "x", "NOPE": "1"})), json!([]), "Acme tools has no setting NOPE."),
@@ -293,4 +344,117 @@ async fn a_plugins_step_for_an_enrolled_host_runs_on_the_server() {
     assert_eq!(done["hosts"][0]["tags"], json!(["web", "eu"]), "{done}");
     assert!(lines.iter().any(|l| l == &format!("in {run}.0, home {run}.0, plugin tools")), "{lines:#?}");
     assert!(!s.dir.join(format!("work/{run}.0")).exists());
+}
+
+/// Three enrolled hosts, in the order runs take them, and a runbook body for them.
+async fn fleet(s: &TestServer, c: &str) -> Vec<String> {
+    let mut ids = Vec::new();
+    for name in ["w1", "w2", "w3"] {
+        ids.push(enroll(s, c, name, json!(["fleet"])).await.0);
+    }
+    ids
+}
+
+fn deploy(settings: Value) -> Value {
+    json!({"name": "Deploy", "plugin": {"name": "tools", "step": "deploy", "settings": settings}})
+}
+
+/// The run's steps as `host step-name status`, and how often the deploy step's program ran.
+fn outcome(done: &Value, lines: &[String]) -> (Vec<String>, Vec<String>) {
+    let steps = done["steps"].as_array().unwrap().iter().map(|s| format!("{} {} {}", s["host_name"].as_str().unwrap(), s["name"].as_str().unwrap(), s["status"].as_str().unwrap())).collect();
+    let ran = lines.iter().filter(|l| l.starts_with("deploying to")).map(|l| l.split(',').next().unwrap().to_string()).collect();
+    (steps, ran)
+}
+
+#[tokio::test]
+async fn a_step_for_a_group_runs_once_for_the_hosts_that_go_together() {
+    let s = server();
+    let c = sign_in(&s).await;
+    install(&s, &c, MANIFEST).await;
+    let ids = fleet(&s, &c).await;
+    let targets = json!({"tags": ["fleet"]});
+    let run_it = async |body: Value| {
+        let rb = create(&s, &c, body).await;
+        let run = start(&s, &c, &rb).await;
+        let done = wait_finished(&s, &c, &run).await;
+        let lines = log_lines(&s, &c, &run).await;
+        (run, done, lines)
+    };
+
+    // All at once: one run of the program for the three hosts, each with its own result.
+    let (_, done, lines) = run_it(json!({"name": "Together", "targets": targets, "rollout": {"mode": "parallel"}, "steps": [greet(json!({"WHO": "x"})), deploy(json!({}))]})).await;
+    let (steps, ran) = outcome(&done, &lines);
+    assert_eq!(done["status"], "succeeded", "{lines:#?}");
+    assert_eq!(ran, ["deploying to 3 at once"], "{lines:#?}");
+    assert!(steps.iter().all(|s| s.ends_with("succeeded")) && steps.len() == 6, "{steps:?}");
+    for want in ["Running once for w1, w2, w3. The output is here, under w1.", "Runs together with w1: the output is under w1.", "deploying to 3 at once, attempt 1, host variable [none]", "::host is not always a mark"] {
+        assert!(lines.iter().any(|l| l == want), "{want:?} not in {lines:#?}");
+    }
+    assert!(!lines.iter().any(|l| l.starts_with("::host ") && l.ends_with(" ok")));
+    assert!(done["steps"].as_array().unwrap().iter().filter(|s| s["name"] == "Deploy").all(|s| s["plugin_version"] == "1.0.0"), "{done}");
+
+    // One at a time (the default) and in batches: the program runs for each group.
+    let (_, done, lines) = run_it(json!({"name": "In turn", "targets": targets, "steps": [deploy(json!({}))]})).await;
+    assert_eq!((done["status"].as_str(), outcome(&done, &lines).1), (Some("succeeded"), vec!["deploying to 1 at once".to_string(); 3]), "{lines:#?}");
+    let (_, done, lines) = run_it(json!({"name": "Batches", "targets": targets, "rollout": {"mode": "batches", "batch_size": 2}, "steps": [deploy(json!({}))]})).await;
+    assert_eq!((done["status"].as_str(), outcome(&done, &lines).1), (Some("succeeded"), vec!["deploying to 2 at once".to_string(), "deploying to 1 at once".to_string()]), "{lines:#?}");
+    let (_, done, lines) = run_it(json!({"name": "Two at a time", "targets": targets, "rollout": {"mode": "parallel", "max_parallel": 2}, "steps": [deploy(json!({}))]})).await;
+    assert_eq!((done["status"].as_str(), outcome(&done, &lines).1), (Some("succeeded"), vec!["deploying to 2 at once".to_string(), "deploying to 1 at once".to_string()]), "{lines:#?}");
+
+    // The program says which host failed: only that host fails, with what it said, and
+    // a retry of the run is for that host alone.
+    let (run, done, lines) = run_it(json!({"name": "One fails", "targets": targets, "rollout": {"mode": "parallel"}, "steps": [deploy(json!({"FAIL": ids[1]}))]})).await;
+    assert_eq!(outcome(&done, &lines).0, ["w1 Deploy succeeded", "w2 Deploy failed", "w3 Deploy succeeded"], "{lines:#?}");
+    assert!(done["status"] == "failed" && lines.iter().any(|l| l == "could not reach it"), "{lines:#?}");
+    let again = call(&s.app, "POST", &format!("/api/v1/runs/{run}/retry"), None, Some(&c), true).await;
+    assert_eq!(again.status, StatusCode::CREATED, "{}", again.body);
+    let again = again.json()["id"].as_str().unwrap().to_string();
+    let done = wait_finished(&s, &c, &again).await;
+    let lines = log_lines(&s, &c, &again).await;
+    assert_eq!((outcome(&done, &lines).0, outcome(&done, &lines).1), (vec!["w2 Deploy failed".to_string()], vec!["deploying to 1 at once".to_string()]), "{lines:#?}");
+
+    // A failing program fails the hosts it didn't report as done.
+    let (_, done, lines) = run_it(json!({"name": "Exit 2", "targets": targets, "rollout": {"mode": "parallel", "on_host_failure": "continue"}, "steps": [deploy(json!({"OK": ids[0], "EXIT": "2"}))]})).await;
+    assert_eq!(outcome(&done, &lines).0, ["w1 Deploy succeeded", "w2 Deploy failed", "w3 Deploy failed"], "{lines:#?}");
+    assert_eq!(done["steps"][1]["exit_code"], 2);
+
+    // The step's retry is for the host that failed, alone.
+    let mut step = deploy(json!({"FAIL": ids[1]}));
+    step["retries"] = json!(1);
+    let (_, done, lines) = run_it(json!({"name": "Retries", "targets": targets, "rollout": {"mode": "parallel"}, "steps": [step]})).await;
+    assert_eq!((done["status"].as_str(), outcome(&done, &lines).1), (Some("succeeded"), vec!["deploying to 3 at once".to_string(), "deploying to 1 at once".to_string()]), "{lines:#?}");
+    assert!(lines.iter().any(|l| l == "deploying to 1 at once, attempt 2, host variable [none]"), "{lines:#?}");
+
+    // A host that fails before the step doesn't keep its group waiting.
+    let (_, done, lines) = run_it(json!({"name": "One drops out", "targets": targets, "rollout": {"mode": "parallel", "on_host_failure": "continue"}, "steps": [greet(json!({"WHO": "x", "FAIL_ON": "w2"})), deploy(json!({}))]})).await;
+    let (steps, ran) = outcome(&done, &lines);
+    assert_eq!(ran, ["deploying to 2 at once"], "{lines:#?}");
+    assert_eq!(steps, ["w1 Greet succeeded", "w1 Deploy succeeded", "w2 Greet failed", "w2 Deploy skipped", "w3 Greet succeeded", "w3 Deploy succeeded"], "{lines:#?}");
+}
+
+#[tokio::test]
+async fn a_cancel_reaches_the_hosts_waiting_for_their_group() {
+    let s = server();
+    let c = sign_in(&s).await;
+    install(&s, &c, MANIFEST).await;
+    fleet(&s, &c).await;
+    // w2 is still busy with the step before; w1 and w3 wait for it at the group's step.
+    let rb = create(&s, &c, json!({"name": "Waits", "targets": {"tags": ["fleet"]}, "rollout": {"mode": "parallel"}, "steps": [greet(json!({"WHO": "x", "SLEEP_ON": "w2"})), deploy(json!({}))]})).await;
+    let run = start(&s, &c, &rb).await;
+    let started = Instant::now();
+    // (The run's record says where each host is; its output is saved in batches.)
+    loop {
+        let r = call(&s.app, "GET", &format!("/api/v1/runs/{run}"), None, Some(&c), false).await.json();
+        if r["steps"].as_array().unwrap().iter().filter(|s| s["name"] == "Deploy" && s["status"] == "running").count() == 2 {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{r}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(call(&s.app, "POST", &format!("/api/v1/runs/{run}/cancel"), None, Some(&c), true).await.status, StatusCode::ACCEPTED);
+    let done = wait_finished(&s, &c, &run).await;
+    let lines = log_lines(&s, &c, &run).await;
+    assert_eq!(done["status"], "cancelled", "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.starts_with("deploying to")), "{lines:#?}");
+    assert_eq!(lines.iter().filter(|l| *l == "Waiting for the other hosts of this group to reach this step.").count(), 2, "{lines:#?}");
 }
