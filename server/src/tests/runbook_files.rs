@@ -273,6 +273,8 @@ async fn an_import_says_what_it_would_do_and_then_does_all_of_it_or_nothing() {
     let item = |slug: &str| report["runbooks"].as_array().unwrap().iter().find(|r| r["slug"] == slug).unwrap().clone();
     assert_eq!(item("restart-web")["file"], "restart-web.yaml");
     assert_eq!(item("restart-web")["id"], json!(existing));
+    // A runbook that doesn't exist yet has no id, and neither has one that is refused.
+    assert!(item("deploy")["id"].is_null() && item("backup")["id"].is_null(), "{report}");
     assert_eq!(
         item("restart-web")["diff"].as_str().unwrap(),
         "@@ -3,7 +3,8 @@\n name: Restart web\n steps:\n   - name: Restart\n-    run: systemctl restart nginx\n+    run: systemctl reload nginx\n+    retries: 2\n schedules:\n   - name: Nightly\n-    cron: \"0 3 * * *\"\n+    cron: \"0 4 * * *\"\n"
@@ -304,6 +306,8 @@ async fn an_import_says_what_it_would_do_and_then_does_all_of_it_or_nothing() {
     let by_slug = |slug: &str| list.as_array().unwrap().iter().find(|r| r["slug"] == slug).unwrap().clone();
     let (deploy, drain) = (by_slug("deploy"), by_slug("drain"));
     assert_eq!(deploy["steps"][0]["call"]["runbook"], drain["id"]);
+    // The import's answer names the runbooks it made.
+    assert_eq!(r.json()["runbooks"][2]["id"], deploy["id"]);
     // A new runbook's schedules arrive switched off.
     assert_eq!([&deploy["schedules"][0]["enabled"], &deploy["schedules"][1]["enabled"]], [&json!(false), &json!(false)]);
 

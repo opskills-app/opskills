@@ -94,7 +94,8 @@ struct Item {
     slug: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     name: Option<String>,
-    /// The runbook's id: the one it has, or the one it gets.
+    /// The runbook's id, when there is such a runbook: one that exists already, or one
+    /// this import has created.
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
     /// `create`, `update`, `unchanged` or `refuse`.
@@ -355,7 +356,9 @@ async fn import(
             audit::record(&st, &by, Some(&ws), "runbook.import", None, Some(summary));
         }
     }
-    report.runbooks = entries.into_iter().map(|e| e.item).collect();
+    // A runbook that would be created has no id to speak of until it is.
+    let applied = report.applied;
+    report.runbooks = entries.into_iter().map(|e| Item { id: e.item.id.filter(|_| e.existing.is_some() || (applied && e.item.action == "create")), ..e.item }).collect();
 
     if !q.check && !report.applied {
         // The answer is an error, so a script stops; it still carries the whole report.
