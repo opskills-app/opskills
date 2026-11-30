@@ -77,12 +77,13 @@ struct ImportBody {
     files: Vec<ImportFile>,
 }
 
+/// One file of an import: its name, for the report, and its text.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ImportFile {
+pub(crate) struct ImportFile {
     #[serde(default)]
-    name: String,
-    content: String,
+    pub name: String,
+    pub content: String,
 }
 
 /// What happens, or would happen, to one runbook of an import.
@@ -110,7 +111,7 @@ struct Item {
 }
 
 #[derive(Serialize)]
-struct Report {
+pub(crate) struct Report {
     check: bool,
     /// Whether the runbooks were saved. Never with `check`, and never when one is refused.
     applied: bool,
@@ -195,7 +196,40 @@ async fn import(
     } else {
         vec![ImportFile { name: String::new(), content: body }]
     };
+    let report = import_files(&st, &ws, &By::user(&user), files, &ImportOptions { check: q.check, enable_schedules: q.enable_schedules })?;
+    if !q.check && !report.applied {
+        // The answer is an error, so a script stops; it still carries the whole report.
+        let detail = format!(
+            "Nothing was imported: {} of {} {}. Fix {} and import again; either every runbook goes in or none does.",
+            report.refused,
+            report.runbooks.len(),
+            if report.refused == 1 { "runbooks has a problem" } else { "runbooks have problems" },
+            if report.refused == 1 { "it" } else { "them" },
+        );
+        let mut body = serde_json::to_value(&report).map_err(anyhow::Error::from)?;
+        if let Some(map) = body.as_object_mut() {
+            map.insert("title".into(), json!("Bad Request"));
+            map.insert("status".into(), json!(400));
+            map.insert("detail".into(), json!(detail));
+        }
+        return Ok((StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "application/problem+json")], body.to_string()).into_response());
+    }
+    Ok(axum::Json(report).into_response())
+}
 
+/// How an import is to be done.
+pub(crate) struct ImportOptions {
+    /// Say what would happen, and change nothing.
+    pub check: bool,
+    /// Leave the schedules of newly created runbooks as their files have them.
+    pub enable_schedules: bool,
+}
+
+/// Import runbook files into `ws` for `by`: read them, work out what each comes to, and
+/// unless this is a check or one of them is refused, save them all together. The report
+/// says what was done, or would be.
+pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFile>, q: &ImportOptions) -> ApiResult<Report> {
+    let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m);
     // Every document of every file, read.
     let mut read: Vec<(String, Result<RunbookInput, String>)> = Vec::new();
     for file in files {
@@ -220,7 +254,7 @@ async fn import(
         return Err(bad(format!("An import can hold at most {MAX_DOCUMENTS} runbooks; this one has more.")));
     }
 
-    let stored = of_workspace(&st, &ws)?;
+    let stored = of_workspace(st, ws)?;
     let now = now_ms();
 
     // Who each file is: the runbook that has its slug, or a new one.
@@ -259,7 +293,7 @@ async fn import(
     }
 
     // Files name hosts and each other; ids take their place.
-    let mut names = names_of(&st, &ws, &stored)?;
+    let mut names = names_of(st, ws, &stored)?;
     for e in entries.iter().filter(|e| e.existing.is_none()) {
         if let (Some(id), Some(slug)) = (&e.item.id, &e.item.slug) {
             names.runbooks.push((id.clone(), slug.clone()));
@@ -291,8 +325,8 @@ async fn import(
         if !entry.item.problems.is_empty() {
             continue;
         }
-        match checked_input(&st, &ws, input, entry.existing.as_ref()) {
-            Ok(checked) => entry.built = Some(assemble(checked, entry.existing.as_ref(), id, &ws, slug, now)),
+        match checked_input(st, ws, input, entry.existing.as_ref()) {
+            Ok(checked) => entry.built = Some(assemble(checked, entry.existing.as_ref(), id, ws, slug, now)),
             Err(e) if e.status == StatusCode::BAD_REQUEST => entry.item.problems.push(e.detail),
             Err(e) => return Err(e),
         }
@@ -340,42 +374,24 @@ async fn import(
             return Err(ApiError::new(StatusCode::CONFLICT, format!("A runbook with the slug {slug} was saved while this import ran. Nothing was imported; try again.")));
         }
         report.applied = true;
-        let by = By::user(&user);
         for entry in &entries {
             let Some(rb) = &entry.built else { continue };
             crate::schedule::arm(&st.store, entry.existing.as_ref(), rb, now);
             let detail = if entry.item.file.is_empty() { "imported".to_string() } else { format!("imported from {}", entry.item.file) };
             let action = if entry.existing.is_some() { "runbook.update" } else { "runbook.create" };
-            audit::record(&st, &by, Some(&ws), action, Some(AuditTarget::new("runbook", &rb.id, &rb.name)), Some(detail));
+            audit::record(st, by, Some(ws), action, Some(AuditTarget::new("runbook", &rb.id, &rb.name)), Some(detail));
         }
         tracing::info!(workspace = %ws, created = report.created, updated = report.updated, unchanged = report.unchanged, "runbooks imported");
         // An import that found everything as the files have it changed nothing, and the
         // audit log is about changes: a pipeline that applies on every push leaves no row.
         if !save.is_empty() {
             let summary = format!("{} created, {} updated, {} unchanged", report.created, report.updated, report.unchanged);
-            audit::record(&st, &by, Some(&ws), "runbook.import", None, Some(summary));
+            audit::record(st, by, Some(ws), "runbook.import", None, Some(summary));
         }
     }
     // A runbook that would be created has no id to speak of until it is.
     let applied = report.applied;
     report.runbooks = entries.into_iter().map(|e| Item { id: e.item.id.filter(|_| e.existing.is_some() || (applied && e.item.action == "create")), ..e.item }).collect();
 
-    if !q.check && !report.applied {
-        // The answer is an error, so a script stops; it still carries the whole report.
-        let detail = format!(
-            "Nothing was imported: {} of {} {}. Fix {} and import again; either every runbook goes in or none does.",
-            report.refused,
-            report.runbooks.len(),
-            if report.refused == 1 { "runbooks has a problem" } else { "runbooks have problems" },
-            if report.refused == 1 { "it" } else { "them" },
-        );
-        let mut body = serde_json::to_value(&report).map_err(anyhow::Error::from)?;
-        if let Some(map) = body.as_object_mut() {
-            map.insert("title".into(), json!("Bad Request"));
-            map.insert("status".into(), json!(400));
-            map.insert("detail".into(), json!(detail));
-        }
-        return Ok((StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "application/problem+json")], body.to_string()).into_response());
-    }
-    Ok(axum::Json(report).into_response())
+    Ok(report)
 }
