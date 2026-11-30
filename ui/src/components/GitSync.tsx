@@ -199,7 +199,7 @@ export function GitBanner({ onApplied }: { onApplied: () => void }) {
       <GitBranch className="mt-0.5 size-5 shrink-0 text-accent" aria-hidden="true" />
       <div className="min-w-0 flex-1 space-y-1">
         <p className="text-ink-2">
-          <span className="font-semibold text-ink">Runbooks marked Git come from a repository:</span> <span className="break-all">{where(d.settings)}</span>. Change them there; they are read-only here.
+          <span className="font-semibold text-ink">Runbooks marked Git come from a repository:</span> <span className="[overflow-wrap:anywhere]">{where(d.settings)}</span>. Change them there; they are read-only here.
         </p>
         <Standing status={d} />
         {error && <p className="text-rose-700 dark:text-rose-300">{error}</p>}
