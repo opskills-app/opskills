@@ -83,7 +83,9 @@ The slug is what a file is about:
 - An import looks for a runbook with the file's slug in the workspace. **If there is one,
   it is updated; if not, a new runbook is created.** Importing the same file twice
   changes nothing the second time.
-- A `call` step in a file names the runbook it calls by slug.
+- A `call` step in a file names the runbook it calls by slug. So does a step's
+  [condition](runbooks.md#conditions) on another runbook's state, in files and in the
+  API alike.
 
 Ids stay what they were inside one server: in addresses, in the API and on runs. A file
 never has one, which is why the same file means the same thing on every server.
@@ -218,7 +220,7 @@ last column.
 | `rollout` | `mode`, `max_parallel`, `batch_size`, `canary`, `pause_seconds`, `on_host_failure` | One host after another |
 | `inputs` | Each with `name`, and `label`, `description`, `type`, `required`, `choices`, `default`, `pattern` | None |
 | `secrets` | Names of vault secrets | None |
-| `steps` | Required. Each has a `name` and one of `run`, `copy`, `call`, `http`, `approval`; and `id`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error` | |
+| `steps` | Required. Each has a `name` and one of `run`, `copy`, `call`, `http`, `approval`, `plugin`, `end`; and `id`, `when`, `capture`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error` | |
 | `on_step_failure` | `stop` or `finish_then_fail` | `stop` |
 | `timeout_seconds` | The step timeout | 600 |
 | `run_timeout_seconds` | The longest a whole run may take | No limit |
