@@ -53,6 +53,8 @@ walks through each, with upgrades, backups and troubleshooting.
 
 ## Documentation
 
+Every document, by subject: [docs/README.md](docs/README.md). The short version:
+
 | To | Read |
 |---|---|
 | Install, upgrade, back up, put it behind HTTPS | [docs/install.md](docs/install.md) |
