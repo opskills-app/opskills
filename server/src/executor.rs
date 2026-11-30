@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -338,6 +339,18 @@ impl Executor {
         let rules = self.notifier.rules_for(&run);
         self.notifier.emit(&rules, &run, NotifyEvent::Started);
         let slow_timers = self.notifier.slow_timers(&rules, &run);
+        // The run's own limit: when it passes, the run is stopped the way a cancel stops
+        // it, and ends as failed.
+        let timed_out = Arc::new(AtomicBool::new(false));
+        let run_limit = run.run_timeout_seconds;
+        let limit_timer = run_limit.map(|secs| {
+            let (live, flag) = (live.clone(), timed_out.clone());
+            StopOnDrop(tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                flag.store(true, Ordering::SeqCst);
+                let _ = live.cancel.send(true);
+            }))
+        });
 
         let hosts = if run.hosts.is_empty() { vec![RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), ssh: None }] } else { run.hosts.clone() };
         let per_host = run.steps.len() / hosts.len();
@@ -354,6 +367,8 @@ impl Executor {
             per_host,
             permit: Mutex::new(permit),
             rules: &rules,
+            timed_out: timed_out.clone(),
+            run_limit,
         };
         for (w, wave) in waves.iter().enumerate() {
             let first = wave.hosts.start;
@@ -366,7 +381,7 @@ impl Executor {
                 }
             }
             if *cancel_rx.borrow() {
-                shared.state.lock().unwrap().halt.get_or_insert(Halt::Cancelled);
+                shared.stopped();
             }
             if !wave.label.is_empty() && shared.may_start_hosts() {
                 let names: Vec<&str> = hosts[wave.hosts.clone()].iter().map(|h| h.name.as_str()).collect();
@@ -392,6 +407,10 @@ impl Executor {
             _ if state.failed => Status::Failed,
             _ => Status::Succeeded,
         };
+        drop(limit_timer);
+        if let (true, Status::Failed, Some(limit)) = (timed_out.load(Ordering::SeqCst), run.status, run_limit) {
+            run.error = Some(format!("The run took longer than its limit of {}.", human_duration(limit)));
+        }
         run.finished_at = Some(now_ms());
         sink.flush();
         run.log_lines = sink.count;
@@ -411,7 +430,7 @@ impl Executor {
         let host = &sh.hosts[h];
         let range = h * sh.per_host..(h + 1) * sh.per_host;
         if *cancel_rx.borrow() {
-            sh.state.lock().unwrap().halt.get_or_insert(Halt::Cancelled);
+            sh.stopped();
         }
         if !sh.may_start_hosts() {
             sh.update(self, |r| range.clone().for_each(|i| r.steps[i].status = Status::Skipped));
@@ -608,9 +627,11 @@ impl Executor {
             }
             let shown: BTreeMap<String, String> = outputs.iter().map(|(k, (_, shown))| (k.clone(), shown.clone())).collect();
             handed_on.extend(outputs);
+            // Stopped because the run passed its own limit, not by a person.
+            let past_limit = result.end == End::Cancelled && !over_limit && sh.timed_out.load(Ordering::SeqCst);
             let status = match result.end {
                 End::Exited if result.exit_code == Some(0) => Status::Succeeded,
-                End::Cancelled if !over_limit => Status::Cancelled,
+                End::Cancelled if !over_limit && !past_limit => Status::Cancelled,
                 _ => Status::Failed,
             };
             sh.update(self, |r| {
@@ -629,6 +650,9 @@ impl Executor {
                 let mut s = sh.state.lock().unwrap();
                 s.failed = true;
                 s.halt.get_or_insert(Halt::Failed);
+            } else if past_limit {
+                sh.system(i, name, &format!("The run took longer than its limit of {} and was stopped.", human_duration(sh.run_limit.unwrap_or_default())));
+                sh.stopped();
             } else if result.end == End::Cancelled {
                 sh.system(i, name, "Run cancelled.");
                 sh.state.lock().unwrap().halt.get_or_insert(Halt::Cancelled);
@@ -685,6 +709,19 @@ struct Shared<'a> {
     permit: Mutex<Option<tokio::sync::OwnedSemaphorePermit>>,
     /// The run's notification rules.
     rules: &'a [crate::model::Notification],
+    /// Set when the run passed its own limit and is being stopped for it.
+    timed_out: Arc<AtomicBool>,
+    /// That limit, in seconds.
+    run_limit: Option<u64>,
+}
+
+/// A background task that ends with whatever holds this.
+struct StopOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 #[derive(Default)]
@@ -705,6 +742,18 @@ impl Shared<'_> {
 
     fn system(&self, step: usize, host: &str, text: &str) {
         self.sink.lock().unwrap().system(step, host, text);
+    }
+
+    /// The run was told to stop: nothing more starts. Stopped by a person it ends as
+    /// cancelled; stopped for passing its own limit, as failed.
+    fn stopped(&self) {
+        let mut s = self.state.lock().unwrap();
+        if self.timed_out.load(Ordering::SeqCst) {
+            s.failed = true;
+            s.halt.get_or_insert(Halt::Failed);
+        } else {
+            s.halt.get_or_insert(Halt::Cancelled);
+        }
     }
 
     /// Change the run, then save and broadcast it.

@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.26.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.27.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.26.0
+  opskills/opskills:0.27.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -41,7 +41,8 @@ walks through each, with upgrades, backups and troubleshooting.
 
 - **Runbooks:** steps that run a command, copy a file, call another runbook, send an
   HTTP request or wait for approval, with typed inputs, outputs handed from step to
-  step, retries, timeouts and rollouts across hosts.
+  step, retries, timeouts and rollouts across hosts. Or run a command once, without a
+  runbook.
 - **Hosts:** a small agent that connects out over HTTPS (`.deb` and `.rpm`), or SSH with
   pinned host keys. Inventory from a list, a URL, a program or a plugin like Amazon EC2.
 - **Automation:** schedules, webhooks, API tokens, and notifications by email or chat.
@@ -57,6 +58,7 @@ walks through each, with upgrades, backups and troubleshooting.
 | Install, upgrade, back up, put it behind HTTPS | [docs/install.md](docs/install.md) |
 | Change a setting | [docs/configuration.md](docs/configuration.md) |
 | Write runbooks: steps, inputs, schedules, webhooks, notifications | [docs/runbooks.md](docs/runbooks.md) |
+| Run a command once, without a runbook | [docs/commands.md](docs/commands.md) |
 | Add hosts with the agent, over SSH, or from an inventory | [docs/hosts.md](docs/hosts.md), [docs/ssh.md](docs/ssh.md), [docs/inventory.md](docs/inventory.md) |
 | Set up people, workspaces and single sign-on | [docs/users.md](docs/users.md), [docs/workspaces.md](docs/workspaces.md), [docs/sign-in.md](docs/sign-in.md) |
 | Keep secrets | [docs/vault.md](docs/vault.md) |

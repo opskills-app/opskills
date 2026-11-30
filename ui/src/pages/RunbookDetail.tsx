@@ -34,6 +34,7 @@ function toYaml(rb: Runbook) {
     if (rb.targets.filter?.trim()) lines.push(`  filter: ${JSON.stringify(rb.targets.filter)}`);
   }
   lines.push(`timeout_seconds: ${rb.timeout_seconds}`);
+  if (rb.run_timeout_seconds) lines.push(`run_timeout_seconds: ${rb.run_timeout_seconds}`);
   if (rb.enabled === false) lines.push("enabled: false");
   if (rb.one_at_a_time) lines.push("one_at_a_time: true");
   if (rb.on_step_failure === "finish_then_fail") lines.push("on_step_failure: finish_then_fail");
@@ -550,6 +551,12 @@ export function RunbookDetail({ id }: { id: string }) {
                 <dt className="text-muted">Step timeout</dt>
                 <dd>{duration(r.timeout_seconds * 1000)}</dd>
               </div>
+              {r.run_timeout_seconds && (
+                <div className="flex justify-between gap-4">
+                  <dt className="text-muted">Run timeout</dt>
+                  <dd>{duration(r.run_timeout_seconds * 1000)}</dd>
+                </div>
+              )}
               {r.one_at_a_time && (
                 <div className="flex justify-between gap-4">
                   <dt className="text-muted">Runs</dt>

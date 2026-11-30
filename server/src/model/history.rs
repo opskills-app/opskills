@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use super::{default_workspace, now_ms, Run, Status};
 
 /// What a run's `trigger` can be.
-pub const TRIGGERS: [&str; 6] = ["manual", "api", "schedule", "webhook", "retry", "runbook"];
+pub const TRIGGERS: [&str; 7] = ["manual", "api", "schedule", "webhook", "retry", "runbook", "adhoc"];
 
 /// Filters for `GET /runs` and `GET /runs/stats`, as given in the query string.
 #[derive(Deserialize, Default, Debug, Clone)]

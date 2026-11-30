@@ -326,6 +326,8 @@ pub const MAX_OUTPUT_VALUE: usize = 4096;
 pub const MAX_RETRIES: u32 = 10;
 pub const MAX_RETRY_DELAY: u64 = 3600;
 pub const MAX_TIMEOUT: u64 = 86_400;
+/// The longest a run's own limit can be: as long as an approval can wait.
+pub const MAX_RUN_TIMEOUT: u64 = 30 * 86_400;
 
 /// What a run does after a step fails (unless that step continues on error).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -768,6 +770,10 @@ pub struct Runbook {
     pub targets: Targets,
     /// Maximum time for each step, in seconds.
     pub timeout_seconds: u64,
+    /// The longest a whole run may take, in seconds, from its start to its end, waits
+    /// included. Longer, the run is stopped and ends as failed. No limit when left out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_timeout_seconds: Option<u64>,
     /// Off: nothing starts it, by hand, through the API, on a schedule, from a webhook
     /// or from another runbook's call.
     #[serde(default = "yes")]
@@ -816,6 +822,9 @@ pub struct RunbookInput {
     pub targets: Targets,
     #[serde(default, deserialize_with = "seconds::option::deserialize")]
     pub timeout_seconds: Option<u64>,
+    /// Seconds, or a duration like "2h". Left out, a run has no limit.
+    #[serde(default, deserialize_with = "seconds::option::deserialize")]
+    pub run_timeout_seconds: Option<u64>,
     /// Left out, a new runbook is on and may overlap, and an existing one keeps what it
     /// had: a script written before these settings can't switch a runbook back on.
     #[serde(default)]
@@ -1025,6 +1034,9 @@ impl RunbookInput {
         match self.timeout_seconds {
             Some(t) if !(1..=MAX_TIMEOUT).contains(&t) => return Err("Step timeout must be 1 second to 1 day.".into()),
             _ => {}
+        }
+        if self.run_timeout_seconds.is_some_and(|t| !(1..=MAX_RUN_TIMEOUT).contains(&t)) {
+            return Err("The run timeout must be 1 second to 30 days.".into());
         }
         Ok(self)
     }

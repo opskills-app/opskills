@@ -14,6 +14,7 @@ import { RunbookDetail } from "./pages/RunbookDetail";
 import { RunbookEditor } from "./pages/RunbookEditor";
 import { RunsPage } from "./pages/Runs";
 import { RunDetail } from "./pages/RunDetail";
+import { RunCommand } from "./pages/RunCommand";
 import { HostsPage } from "./pages/Hosts";
 import { VaultPage } from "./pages/Vault";
 import { SettingsPage } from "./pages/Settings";
@@ -249,11 +250,14 @@ function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; v
   }
 
   const [section, id, sub] = route;
+  // Running a command is part of Runs.
+  const navSection = section === "run-command" ? "runs" : section;
   let page;
   if (section === "runbooks" && id === "new") page = <RunbookEditor template={sub} />;
   else if (section === "runbooks" && id && sub === "edit") page = <RunbookEditor id={id} />;
   else if (section === "runbooks" && id) page = <RunbookDetail id={id} />;
   else if (section === "runbooks") page = <RunbooksPage />;
+  else if (section === "run-command") page = <RunCommand from={id} />;
   else if (section === "runs" && id) page = <RunDetail id={id} />;
   else if (section === "runs") page = <RunsPage />;
   else if (section === "hosts") page = <HostsPage />;
@@ -275,7 +279,7 @@ function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; v
 
         <nav className="mt-6 space-y-2">
           {nav.map((n) => {
-            const active = section === n.id;
+            const active = navSection === n.id;
             return (
               <a
                 key={n.id}
@@ -356,7 +360,7 @@ function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; v
 
         <nav className="sticky bottom-0 z-20 flex justify-around bg-surface/95 py-2 shadow-soft backdrop-blur lg:hidden">
           {nav.slice(0, 5).map((n) => (
-            <a key={n.id} href={`#/${n.id}`} className={cx("flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[10px] font-medium", section === n.id ? "text-accent" : "text-muted")}>
+            <a key={n.id} href={`#/${n.id}`} className={cx("flex flex-col items-center gap-0.5 rounded-xl px-3 py-1 text-[10px] font-medium", navSection === n.id ? "text-accent" : "text-muted")}>
               <n.icon className="size-5" strokeWidth={1.75} />
               {n.label}
             </a>

@@ -59,7 +59,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
         },
       },
     ]);
-    return [...nav, ...(canEdit ? [create] : []), ...rb.filter((i) => canRun || !i.id.startsWith("run-"))];
+    const command: Item = { id: "adhoc", label: "Run a command", hint: "Without a runbook", group: "Actions", icon: Play, run: () => go("run-command") };
+    return [...nav, ...(canEdit ? [create, command] : []), ...rb.filter((i) => canRun || !i.id.startsWith("run-"))];
   }, [runbooks, canEdit, canRun, admin]);
 
   const filtered = useMemo(() => {

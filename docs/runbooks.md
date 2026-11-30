@@ -358,6 +358,32 @@ from 0.4.0 keep it after a failed step when a retry or a later step will still r
 there. Older agents remove it after any failed step; upgrade them to keep files
 between those steps.
 
+## A limit for the whole run
+
+A step's timeout stops a step that hangs. A **run timeout** stops a whole run that takes
+too long, whatever it is doing: a slow rollout over many hosts, a retry loop, or a wait
+for an approval nobody answers.
+
+```json
+{"name": "Nightly backup", "run_timeout_seconds": "2h", "steps": [...]}
+```
+
+In the editor it is **Run timeout**, next to the step timeout: seconds, or a duration
+like `30m` or `2h`, up to 30 days. Left empty, a run has no limit.
+
+- **The clock starts when the run starts running**, not while it waits in the queue for
+  a free slot, and it keeps going through every step, every host and any wait for
+  approval.
+- **Past the limit, the run is stopped the way Cancel stops it**: the step in progress
+  is stopped along with the processes it started, later steps and hosts are skipped,
+  and a run it called is cancelled.
+- **It ends as failed**, not cancelled, with the error
+  `The run took longer than its limit of 2 hours.` A **failed** notification fires, and
+  a script that reads statuses sees a failure. The step that was stopped isn't tried
+  again.
+- The run page shows the limit in the run's summary, and the run has it as
+  `run_timeout_seconds`.
+
 ## On and off, and one run at a time
 
 Two settings under **Runs** in the editor decide whether a runbook may start:

@@ -74,6 +74,12 @@ pub struct Run {
     pub started_at: Option<u64>,
     pub finished_at: Option<u64>,
     pub timeout_seconds: u64,
+    /// The runbook's limit for the whole run when it started, in seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_timeout_seconds: Option<u64>,
+    /// Set for a run of a command typed in, without a runbook.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adhoc: Option<Adhoc>,
     #[serde(default)]
     pub secrets: Vec<String>,
     /// Input values the run started with; secret ones are masked.
@@ -127,6 +133,18 @@ pub struct Run {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<Approval>,
 }
+
+/// What an ad hoc run was asked to do that a run doesn't otherwise keep: enough to run the
+/// command again on the hosts that didn't finish, or to save it as a runbook.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Adhoc {
+    /// The hosts it was aimed at, as given.
+    #[serde(default)]
+    pub targets: Targets,
+}
+
+/// The trigger of a run of a command typed in.
+pub const ADHOC_TRIGGER: &str = "adhoc";
 
 /// An approval a run asked for at an approval step.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -281,6 +299,8 @@ impl Run {
             started_at: None,
             finished_at: None,
             timeout_seconds: runbook.timeout_seconds,
+            run_timeout_seconds: runbook.run_timeout_seconds,
+            adhoc: None,
             secrets: runbook.secrets.iter().map(|r| resolve_secret_ref(r, inputs)).collect(),
             steps: hosts
                 .iter()
