@@ -40,7 +40,9 @@ and "continue on error", its output is in the run with secrets hidden, and it ca
 values to later steps. What differs:
 
 - **The plugin's program runs on the OpSkills server,** as the user OpSkills runs as,
-  whichever hosts the runbook targets. It is run once for each host of the run, or, for
+  whichever hosts the runbook targets; or on a host you pick, see
+  [Running a plugin on a host](#running-a-plugin-on-a-host). It is run once for each
+  host of the run, or, for
   steps made that way (Ansible's), **once for the hosts that go together**: all of the
   run's hosts when the rollout is "all at once", each batch when it runs in batches, one
   host at a time otherwise. In a run with such a step, "N at a time" means the hosts go
@@ -65,7 +67,30 @@ values to later steps. What differs:
   balancer. Enrolled hosts need an agent of 0.32.0 or later for this; an older one is
   named, with what to do.
 
-In a runbook's file or the API, such a step reads:
+### Running a plugin on a host
+
+A step's **Run the plugin on** says where the plugin's program runs: the OpSkills server,
+or one of the workspace's hosts with the agent. The hosts the step is *for* stay the
+runbook's targets; this is only where the program itself runs. It is how Ansible runs
+without installing Ansible on the OpSkills server: pick a host that has it.
+
+- **OpSkills sends the plugin to that host** the first time, to `~/.opskills/plugins` of
+  the agent's user (root), and finds it there afterwards; an updated plugin is sent
+  again and replaces the old one. The host must be the same kind of machine as the
+  OpSkills server (both amd64, or both arm64), since the plugin installed on the server
+  is what gets sent, and its agent must be 0.33.0 or later. A run says so when either
+  isn't the case.
+- **The program runs there as a step would:** as root, through the agent, in a folder of
+  its own that is removed afterwards, with its settings (and the secrets they name) in
+  its environment. Paths in the settings are paths on that host.
+- **A plugin that reaches hosts still does it through OpSkills.** From that host it calls
+  the OpSkills server at the address the host's agent uses, with the step's token, so
+  the host needs no way of its own to the other hosts.
+- **Choosing a host gives no new power:** an Editor can already run commands as root on
+  every host of the workspace.
+
+In a runbook's file or the API, such a step reads (with `"on": "<host id>"` to run the
+plugin on a host; in a file the host goes by its name):
 
 ```json
 {"name": "Deploy", "plugin": {"name": "ansible", "step": "playbook",

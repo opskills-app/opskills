@@ -251,6 +251,14 @@ host reached over SSH, or with the same code here for the server itself. An agen
 before 0.32 would run a call as a step, so the server never sends it one: the call fails
 saying which host's agent to upgrade.
 
+**A plugin's program on a host (0.33).** A step can name an enrolled host to run its
+plugin on. The executor asks the host with a call whether it has that build
+(`~/.opskills/plugins/<name>@<version>-<digest>`), sends the plugin's folder as a
+`.tar.gz` on a call's input if not, then runs the program as a step with `stdin` (the
+step's document), which agents from 0.33 give to a step's command. Agents from 0.33 also
+put `OPSKILLS_AGENT_SERVER`, the server's address as they know it, in every step's
+environment; the program uses it to call the bridge.
+
 Hosts are online while their agent is polling or was in touch in the last minute.
 Removing a host deletes its credential; the agent's next request gets 401 and the
 agent exits with code 78, which the systemd unit does not restart.

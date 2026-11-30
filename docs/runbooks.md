@@ -220,10 +220,11 @@ settings:
 | `step` | Which of the plugin's steps |
 | `settings` | The step's settings by key, as the plugin describes them. Text settings take `{{ ... }}` references, and the runbook's secrets as `{{ secrets.NAME }}`; a secret setting names one of the runbook's secrets |
 | `all_hosts` | For a step that reaches hosts through OpSkills: `true` lets it also reach the workspace's hosts that aren't in the run. Left out, it reaches only the hosts it runs for |
+| `on` | The id of a host with the agent to run the plugin's program on (**Run the plugin on** in the editor). Left out, it runs on the OpSkills server. See [Running a plugin on a host](plugins.md#running-a-plugin-on-a-host) |
 
-- **The plugin's program runs on the OpSkills server,** once for each host, or once for
-  the hosts that go together when the step is made that way; then each host still gets
-  its own result. [Steps from plugins](plugins.md#steps-from-plugins) has the details.
+- **The plugin's program runs on the OpSkills server,** or on a host with the agent that
+  the step names, once for each host, or once for the hosts that go together when the
+  step is made that way; then each host still gets its own result. [Steps from plugins](plugins.md#steps-from-plugins) has the details.
 - **Its timeout, retries and "continue on error"** work as for a command, and so do its
   [outputs](#step-outputs).
 - **Saving checks it:** the plugin must be installed and have the step, and the settings
