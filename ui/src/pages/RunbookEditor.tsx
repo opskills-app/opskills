@@ -741,6 +741,7 @@ function asKind(step: Step, k: StepKind): Partial<Step> {
 }
 
 const smallField = "h-10 w-full rounded-lg bg-surface px-3 text-sm outline-none focus:ring-2 focus:ring-accent";
+const monoField = "h-10 w-full rounded-lg bg-surface px-3 font-mono text-[13px] outline-none focus:ring-2 focus:ring-accent";
 
 /** How a runbook's state reads after "is" or "is not". */
 const stateWords: Record<(typeof RUNBOOK_STATES)[number], string> = {
@@ -771,64 +772,73 @@ function WhenFields({ step, index, runbooks, onChange }: { step: Step; index: nu
             const aboutRunbook = c.runbook !== undefined;
             const takesTo = c.op !== "empty" && c.op !== "not_empty";
             return (
-              <div key={k} className={cx("grid grid-cols-[minmax(0,1fr)_36px] gap-2 sm:grid-cols-[170px_minmax(0,1fr)_36px] sm:items-center", k > 0 && "border-t border-line pt-3")}>
-                <select
-                  aria-label={`Step ${n} condition ${k + 1} compares`}
-                  value={aboutRunbook ? "runbook" : "value"}
-                  onChange={(e) => set(k, e.target.value === "runbook" ? { value: undefined, runbook: "", op: "equals", to: "succeeded" } : { runbook: undefined, value: "", op: "equals", to: "" })}
-                  className={`col-span-2 sm:col-span-1 ${smallField}`}
-                >
-                  <option value="value">A value</option>
-                  <option value="runbook">Another runbook</option>
-                </select>
-                {aboutRunbook ? (
-                  <select aria-label={`Step ${n} condition ${k + 1} runbook`} value={c.runbook} onChange={(e) => set(k, { runbook: e.target.value })} className={smallField}>
-                    <option value="">Choose a runbook</option>
-                    {c.runbook && !runbooks.some((r) => r.slug === c.runbook) && <option value={c.runbook}>{c.runbook}</option>}
-                    {runbooks.map((r) => (
-                      <option key={r.id} value={r.slug}>
-                        {r.name}
+              <div key={k} className={cx("space-y-2", k > 0 && "border-t border-line pt-3")}>
+                <div className="grid grid-cols-[minmax(0,1fr)_36px] gap-2 sm:grid-cols-[112px_minmax(0,1fr)_36px] sm:items-center">
+                  <select
+                    aria-label={`Step ${n} condition ${k + 1} compares`}
+                    value={aboutRunbook ? "runbook" : "value"}
+                    onChange={(e) => set(k, e.target.value === "runbook" ? { value: undefined, runbook: "", op: "equals", to: "succeeded" } : { runbook: undefined, value: "", op: "equals", to: "" })}
+                    className={smallField}
+                  >
+                    <option value="value">Value</option>
+                    <option value="runbook">Runbook</option>
+                  </select>
+                  {aboutRunbook ? (
+                    <select
+                      aria-label={`Step ${n} condition ${k + 1} runbook`}
+                      value={c.runbook}
+                      onChange={(e) => set(k, { runbook: e.target.value })}
+                      className={`order-3 col-span-2 sm:order-none sm:col-span-1 ${smallField}`}
+                    >
+                      <option value="">Choose a runbook</option>
+                      {c.runbook && !runbooks.some((r) => r.slug === c.runbook) && <option value={c.runbook}>{c.runbook}</option>}
+                      {runbooks.map((r) => (
+                        <option key={r.id} value={r.slug}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      aria-label={`Step ${n} condition ${k + 1} value`}
+                      value={c.value ?? ""}
+                      onChange={(e) => set(k, { value: e.target.value })}
+                      placeholder="{{ inputs.env }}"
+                      spellCheck={false}
+                      className={`order-3 col-span-2 sm:order-none sm:col-span-1 ${monoField}`}
+                    />
+                  )}
+                  <button type="button" onClick={() => onChange({ when: rows.filter((_, j) => j !== k) })} className="justify-self-end rounded-lg p-2 text-muted hover:text-rose-600" aria-label={`Remove condition ${k + 1} of step ${n}`}>
+                    <X className="size-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[170px_minmax(0,1fr)] sm:pr-11">
+                  <select aria-label={`Step ${n} condition ${k + 1} comparison`} value={c.op} onChange={(e) => set(k, { op: e.target.value as Condition["op"] })} className={smallField}>
+                    {CONDITION_OPS.filter((o) => !aboutRunbook || o.id === "equals" || o.id === "not_equals").map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.words}
                       </option>
                     ))}
                   </select>
-                ) : (
-                  <input
-                    aria-label={`Step ${n} condition ${k + 1} value`}
-                    value={c.value ?? ""}
-                    onChange={(e) => set(k, { value: e.target.value })}
-                    placeholder="{{ inputs.env }}"
-                    spellCheck={false}
-                    className={`font-mono ${smallField}`}
-                  />
-                )}
-                <button type="button" onClick={() => onChange({ when: rows.filter((_, j) => j !== k) })} className="justify-self-end rounded-lg p-2 text-muted hover:text-rose-600" aria-label={`Remove condition ${k + 1} of step ${n}`}>
-                  <X className="size-4" />
-                </button>
-                <select aria-label={`Step ${n} condition ${k + 1} comparison`} value={c.op} onChange={(e) => set(k, { op: e.target.value as Condition["op"] })} className={`col-span-2 sm:col-span-1 ${smallField}`}>
-                  {CONDITION_OPS.filter((o) => !aboutRunbook || o.id === "equals" || o.id === "not_equals").map((o) => (
-                    <option key={o.id} value={o.id}>
-                      {o.words}
-                    </option>
-                  ))}
-                </select>
-                {aboutRunbook ? (
-                  <select aria-label={`Step ${n} condition ${k + 1} state`} value={c.to ?? "succeeded"} onChange={(e) => set(k, { to: e.target.value })} className={`col-span-2 sm:col-span-1 ${smallField}`}>
-                    {RUNBOOK_STATES.map((state) => (
-                      <option key={state} value={state}>
-                        {stateWords[state]}
-                      </option>
-                    ))}
-                  </select>
-                ) : takesTo ? (
-                  <input
-                    aria-label={`Step ${n} condition ${k + 1} compared with`}
-                    value={c.to ?? ""}
-                    onChange={(e) => set(k, { to: e.target.value })}
-                    placeholder={c.op === "matches" || c.op === "not_matches" ? "^2\\.\\d+" : c.op === "greater_than" || c.op === "less_than" ? "10" : "prod"}
-                    spellCheck={false}
-                    className={`col-span-2 font-mono sm:col-span-1 ${smallField}`}
-                  />
-                ) : null}
+                  {aboutRunbook ? (
+                    <select aria-label={`Step ${n} condition ${k + 1} state`} value={c.to ?? "succeeded"} onChange={(e) => set(k, { to: e.target.value })} className={smallField}>
+                      {RUNBOOK_STATES.map((state) => (
+                        <option key={state} value={state}>
+                          {stateWords[state]}
+                        </option>
+                      ))}
+                    </select>
+                  ) : takesTo ? (
+                    <input
+                      aria-label={`Step ${n} condition ${k + 1} compared with`}
+                      value={c.to ?? ""}
+                      onChange={(e) => set(k, { to: e.target.value })}
+                      placeholder={c.op === "matches" || c.op === "not_matches" ? "^2\\.\\d+" : c.op === "greater_than" || c.op === "less_than" ? "10" : "prod"}
+                      spellCheck={false}
+                      className={monoField}
+                    />
+                  ) : null}
+                </div>
               </div>
             );
           })}
@@ -878,7 +888,7 @@ function CaptureFields({ step, index, onChange }: { step: Step; index: number; o
                   onChange={(e) => set(k, { name: e.target.value.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) })}
                   placeholder="version"
                   spellCheck={false}
-                  className={`font-mono ${smallField}`}
+                  className={monoField}
                 />
                 <select
                   aria-label={`Step ${n} capture ${k + 1} from`}
@@ -898,7 +908,7 @@ function CaptureFields({ step, index, onChange }: { step: Step; index: number; o
                   onChange={(e) => set(k, fromJson ? { json: e.target.value } : { regex: e.target.value })}
                   placeholder={fromJson ? "items.0.id" : "nginx/(\\d+\\.\\d+\\.\\d+)"}
                   spellCheck={false}
-                  className={`order-4 col-span-2 font-mono sm:order-none sm:col-span-3 ${smallField}`}
+                  className={`order-4 col-span-2 sm:order-none sm:col-span-3 ${monoField}`}
                 />
                 <label className="order-5 col-span-2 flex items-center gap-2 text-xs text-ink-2 sm:order-none sm:col-span-3">
                   <input type="checkbox" checked={!!c.shared} onChange={(e) => set(k, { shared: e.target.checked })} className="size-4 accent-accent" />
