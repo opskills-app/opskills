@@ -19,8 +19,33 @@ pub struct Config {
     pub audit: Audit,
     pub email: Email,
     pub ssh: Ssh,
+    pub git: Git,
     pub plugins: Plugins,
     pub metrics: Metrics,
+}
+
+/// The Git program a workspace's runbooks are fetched with.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Git {
+    /// The Git client.
+    pub client: String,
+    /// Seconds one fetch may take.
+    pub timeout_seconds: u64,
+    /// Allow repositories on this machine's own disk (`file://` and paths). Off: only
+    /// `https://` and SSH, so a workspace's Admin can't point Git at the server's files.
+    pub allow_local: bool,
+    /// A file of certificate authorities to trust for `https://` repositories, for a
+    /// Git server with a certificate from your own authority. Empty: the system's.
+    pub ca_file: Option<String>,
+    /// The program Git runs to get a token; empty means this opskills binary.
+    pub askpass: String,
+}
+
+impl Default for Git {
+    fn default() -> Self {
+        Self { client: "git".into(), timeout_seconds: 120, allow_local: false, ca_file: None, askpass: String::new() }
+    }
 }
 
 /// Prometheus metrics at `/metrics`. Off by default; when on, a scrape must send the
@@ -298,6 +323,18 @@ fn apply_env(cfg: &mut Config, get: impl Fn(&str) -> Option<String>) -> Result<(
     }
     if let Some(v) = get("OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS") {
         cfg.ssh.connect_timeout_seconds = v.parse().context("OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS must be a whole number")?;
+    }
+    if let Some(v) = get("OPSKILLS_GIT__CLIENT") {
+        cfg.git.client = v;
+    }
+    if let Some(v) = get("OPSKILLS_GIT__TIMEOUT_SECONDS") {
+        cfg.git.timeout_seconds = v.parse().context("OPSKILLS_GIT__TIMEOUT_SECONDS must be a whole number")?;
+    }
+    if let Some(v) = get("OPSKILLS_GIT__CA_FILE") {
+        cfg.git.ca_file = some(v);
+    }
+    if let Some(v) = get("OPSKILLS_GIT__ALLOW_LOCAL") {
+        cfg.git.allow_local = v.parse().context("OPSKILLS_GIT__ALLOW_LOCAL must be true or false")?;
     }
     if let Some(v) = get("OPSKILLS_PLUGINS__CATALOG_URL") {
         cfg.plugins.catalog_url = v;

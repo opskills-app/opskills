@@ -12,6 +12,7 @@ pub mod firststart;
 pub mod history;
 pub mod metrics;
 pub mod http_step;
+pub mod git;
 pub mod hub;
 pub mod inventory;
 pub mod ssh;

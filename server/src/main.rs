@@ -36,6 +36,10 @@ fn main() -> ExitCode {
     if opskills::ssh::askpass_mode() {
         return ExitCode::SUCCESS;
     }
+    // Run by Git as its askpass program, for a repository that takes a token.
+    if opskills::git::askpass_mode() {
+        return ExitCode::SUCCESS;
+    }
     // Installed as opskills-agent, the same binary is the agent for enrolled hosts.
     let invoked_as = std::env::args_os().next().map(PathBuf::from);
     if invoked_as.as_deref().and_then(|p| p.file_name()).is_some_and(|n| n == "opskills-agent") {
