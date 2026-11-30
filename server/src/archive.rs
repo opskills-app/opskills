@@ -164,7 +164,12 @@ struct SecretValues {
     secrets: BTreeMap<String, String>,
 }
 
+/// One key at a time: making one takes tens of megabytes for a second or so, and a file
+/// that comes in may ask for more. Requests that arrive together wait their turn.
+static STRETCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn key_from(passphrase: &str, salt: &[u8], (memory_kib, iterations, parallelism): (u32, u32, u32)) -> Result<[u8; 32], String> {
+    let _one_at_a_time = STRETCHING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let params = argon2::Params::new(memory_kib, iterations, parallelism, Some(32)).map_err(|e| format!("its key settings can't be used ({e})"))?;
     let mut key = [0u8; 32];
     argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params)

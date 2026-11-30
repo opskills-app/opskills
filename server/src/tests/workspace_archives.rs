@@ -626,3 +626,61 @@ async fn one_problem_stops_the_whole_archive() {
     let events = audit(&s, &c).await;
     assert!(events.iter().any(|(a, n, d)| a == "secret.update" && n == "new/TOKEN" && d == "given its value"), "{events:?}");
 }
+
+/// The store saves an archive in one write. Whatever changed between the working out
+/// and the write stops all of it, and says what.
+#[tokio::test]
+async fn what_changed_meanwhile_stops_the_whole_write() {
+    use crate::model::{InventorySource, Runbook, Secret, StoredSecret, Workspace};
+    use crate::store::{ArchiveChange, ArchiveWorkspace};
+    let s = server();
+    let c = sign_in(&s).await;
+    let store = &s.state.store;
+    ok(&s, &c, "POST", "/api/v1/workspaces", json!({"slug": "ops", "name": "Ops"})).await;
+    let ws = Workspace { slug: "ops".into(), name: "Ops again".into(), description: String::new(), created_at: 1, tag_rules: vec![], retention: None };
+    let runbook: Runbook =
+        serde_json::from_value(json!({"id": "r1", "workspace": "ops", "slug": "hello", "name": "Hello", "description": "", "tags": [], "steps": [{"name": "a", "run": "true"}], "timeout_seconds": 600, "created_at": 1, "updated_at": 1})).unwrap();
+    let secret = |name: &str, waiting: bool| StoredSecret {
+        meta: Secret { name: name.into(), workspace: "ops".into(), kind: "other".into(), description: String::new(), created_at: 1, updated_at: 1, updated_by: None, needs_value: waiting },
+        nonce: String::new(),
+        ciphertext: String::new(),
+    };
+    let source: InventorySource =
+        serde_json::from_value(json!({"id": "s1", "workspace": "ops", "name": "fleet", "type": "static", "hosts": [], "interval_seconds": 300, "enabled": false, "created_at": 1, "updated_at": 1})).unwrap();
+    let runbooks = [runbook];
+    let write = |workspace: ArchiveWorkspace, secrets: &[StoredSecret], sources: &[InventorySource]| {
+        store.apply_archive(&ArchiveChange { workspace, runbooks: &runbooks, secrets, sources, webhooks: &[], webhook_changes: &[], members: &[("nobody".to_string(), crate::model::Role::Admin)] }).unwrap()
+    };
+    let nothing_written = || assert!(store.runbook("r1").unwrap().is_none(), "the runbook of a refused write was saved");
+    let keep = || ArchiveWorkspace::Keep { slug: "ops" };
+
+    // The workspace an archive was to make is there by now, or the one it was for is gone.
+    assert_eq!(write(ArchiveWorkspace::Create(&ws), &[], &[]), Err("A workspace with the id ops was created".to_string()));
+    nothing_written();
+    assert_eq!(get(&s, &c, "/api/v1/workspaces/ops").await["workspace"]["name"], "Ops");
+    assert_eq!(write(ArchiveWorkspace::Keep { slug: "gone" }, &[], &[]), Err("The workspace gone was deleted".to_string()));
+    nothing_written();
+
+    // A secret of that name was added with a value: the archive's value does not replace it.
+    ok(&s, &c, "POST", "/api/v1/secrets?workspace=ops", json!({"name": "TOKEN", "value": "set-by-hand-1"})).await;
+    assert_eq!(write(keep(), &[secret("TOKEN", false)], &[]), Err("A secret named TOKEN was added".to_string()));
+    nothing_written();
+    // An inventory source of that name was added.
+    ok(&s, &c, "POST", "/api/v1/inventory/sources?workspace=ops", json!({"name": "Fleet", "type": "static", "hosts": [], "enabled": false})).await;
+    assert_eq!(write(keep(), &[], std::slice::from_ref(&source)), Err("An inventory source called fleet was added".to_string()));
+    nothing_written();
+
+    // A name alone for a secret that is there changes nothing about it, and an account
+    // that is gone is not made again: the rest is written.
+    assert_eq!(write(keep(), &[secret("TOKEN", true), secret("NEW", true)], &[]), Ok(()));
+    assert!(store.runbook("r1").unwrap().is_some());
+    assert_eq!(crate::secret_refs::value(store, &s.state.vault, "ops", "TOKEN").unwrap(), "set-by-hand-1");
+    assert!(store.secret("ops", "NEW").unwrap().unwrap().meta.needs_value);
+    assert!(store.user("nobody").unwrap().is_none());
+
+    // And a runbook that took the slug meanwhile.
+    let taken: Runbook = Runbook { id: "r2".into(), ..runbooks[0].clone() };
+    let change = ArchiveChange { workspace: keep(), runbooks: std::slice::from_ref(&taken), secrets: &[secret("LATER", true)], sources: &[], webhooks: &[], webhook_changes: &[], members: &[] };
+    assert_eq!(store.apply_archive(&change).unwrap(), Err("A runbook with the slug hello was saved".to_string()));
+    assert!(store.secret("ops", "LATER").unwrap().is_none(), "the secret of a refused write was saved");
+}
