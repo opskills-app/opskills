@@ -5,7 +5,12 @@ import { Button, Card, cx, ErrorNote, Modal } from "./ui";
 
 /** Hand the browser a text file to save. */
 export function saveTextFile(name: string, text: string) {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/yaml" }));
+  saveFile(name, new Blob([text], { type: "application/yaml" }));
+}
+
+/** Hand the browser a file to save. */
+export function saveFile(name: string, blob: Blob) {
+  const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
   a.download = name;
@@ -83,7 +88,7 @@ const ACTIONS: Record<ImportItem["action"], { label: string; done: string; tone:
 };
 
 /** A unified diff, with what goes in red and what comes in green. */
-function Diff({ text }: { text: string }) {
+export function Diff({ text }: { text: string }) {
   return (
     <pre className="scroll-thin mt-2 max-h-72 overflow-auto rounded-xl bg-term py-3 font-mono text-[12px] leading-relaxed text-term-ink">
       {text

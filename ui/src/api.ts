@@ -501,6 +501,8 @@ export interface Secret {
   updated_by?: string;
   /** Managed by server admins; usable here as `shared/<path>`. */
   shared: boolean;
+  /** Its name came with a workspace archive and it has no value yet. */
+  needs_value?: boolean;
   used_by: { id: string; name: string }[];
 }
 
@@ -856,6 +858,84 @@ export interface ImportReport {
   runbooks: ImportItem[];
 }
 
+/** What happens, or would happen, to one thing a workspace archive brings. */
+export interface ArchivePart {
+  /** A source's or a webhook's name, an account, a secret's full name. */
+  name: string;
+  /** The archive's file it is in, when it has one of its own. */
+  file?: string;
+  /** For a webhook: the slug of the runbook it starts. */
+  runbook?: string;
+  /** For a member: the role the archive gives. */
+  role?: Role;
+  action: "create" | "update" | "unchanged" | "refuse" | "add" | "change" | "skip" | "fill" | "missing";
+  /** For a secret: it is, or will be, a name without a value. */
+  needs_value?: boolean;
+  problems: string[];
+  notes: string[];
+  diff?: string;
+  /** For a webhook the import made: the end of its address, given this once. */
+  token?: string;
+  signing_secret?: string;
+}
+
+/** What an archive would do, or did, part by part. */
+export interface ArchiveReport {
+  check: boolean;
+  applied: boolean;
+  /** What the archive says about itself. */
+  archive: {
+    workspace: string;
+    name: string;
+    version: string;
+    exported_at: string;
+    contains: { runbooks: number; inventory_sources: number; webhooks: number; members: number; secrets: number; secret_values: boolean };
+    /** Whether it carries the vault's values, and whether the passphrase given opened them. */
+    secret_values: boolean;
+    secret_values_opened: boolean;
+  };
+  workspace: { slug: string; name: string; action: "create" | "update" | "unchanged" | "refuse"; problems: string[]; notes: string[]; diff?: string };
+  runbooks: ImportReport;
+  inventory_sources: ArchivePart[];
+  webhooks: ArchivePart[];
+  members: ArchivePart[];
+  secrets: ArchivePart[];
+  /** Shared secrets the workspace uses that this server doesn't have for it. */
+  shared_secrets: ArchivePart[];
+  /** How many things have a problem; with any, nothing is imported. */
+  refused: number;
+}
+
+/** Where an archive goes: into a workspace that is there, or into a new one. */
+export type ArchiveTarget = { into: string } | { slug: string; name: string };
+
+/** A file's bytes as base64, in pieces small enough for any browser. */
+function base64(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+/** A request whose answer is a file to save. */
+async function requestFile(method: string, path: string, body?: unknown): Promise<{ name: string; blob: Blob }> {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  if (method !== "GET") headers["X-OpSkills-Request"] = "1";
+  const res = await fetch(`/api/v1${path}`, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  if (!res.ok) {
+    let detail = res.statusText || "Request failed";
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  const name = /filename="([^"]+)"/.exec(res.headers.get("Content-Disposition") ?? "")?.[1] ?? "workspace.tar.gz";
+  return { name, blob: await res.blob() };
+}
+
 /** How OpSkills signs in to a workspace's Git repository; the secret is a vault name. */
 export type GitAuth = { type: "none" } | { type: "token"; username: string; secret: string } | { type: "ssh_key"; secret: string };
 
@@ -1050,6 +1130,37 @@ export const api = {
   /** Make the address the Git host calls; shown this once. */
   gitHook: (slug: string) => request<{ path: string }>("POST", `/workspaces/${encodeURIComponent(slug)}/git/hook`),
   removeGitHook: (slug: string) => request<void>("DELETE", `/workspaces/${encodeURIComponent(slug)}/git/hook`),
+  /** The workspace as an archive: without the vault's values, or with them, encrypted with a passphrase (server admins). */
+  exportWorkspace: (slug: string, passphrase?: string) =>
+    passphrase === undefined ? requestFile("GET", `/workspaces/${encodeURIComponent(slug)}/export`) : requestFile("POST", `/workspaces/${encodeURIComponent(slug)}/export`, { passphrase }),
+  /** Check an archive, which changes nothing, or take it in: all of it or none. */
+  importArchive: async (target: ArchiveTarget, file: ArrayBuffer, opts: { check: boolean; enableSchedules: boolean; members: boolean; passphrase?: string }) => {
+    const query = new URLSearchParams({ check: String(opts.check), enable_schedules: String(opts.enableSchedules), members: String(opts.members) });
+    if ("slug" in target) {
+      if (target.slug.trim()) query.set("slug", target.slug.trim());
+      if (target.name.trim()) query.set("name", target.name.trim());
+    }
+    const path = "into" in target ? `/workspaces/${encodeURIComponent(target.into)}/import` : "/workspace-archives";
+    // With a passphrase the archive goes as JSON, so that the passphrase is in no address.
+    const withPassphrase = opts.passphrase !== undefined && opts.passphrase !== "";
+    const res = await fetch(`/api/v1${path}?${query}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-OpSkills-Request": "1", "Content-Type": withPassphrase ? "application/json" : "application/gzip" },
+      body: withPassphrase ? JSON.stringify({ archive: base64(new Uint8Array(file)), passphrase: opts.passphrase }) : file,
+    });
+    if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    if (!res.ok) {
+      let detail = res.statusText || "Import failed";
+      try {
+        detail = (await res.json()).detail ?? detail;
+      } catch {
+        /* not JSON */
+      }
+      throw new ApiError(res.status, detail);
+    }
+    return (await res.json()) as ArchiveReport;
+  },
   /** Check files, which changes nothing, or take them in: all of them or none. */
   importRunbooks: (files: { name: string; content: string }[], opts: { check: boolean; enableSchedules: boolean }) =>
     request<ImportReport>("POST", `/runbooks/import?check=${opts.check}&enable_schedules=${opts.enableSchedules}`, { files }),

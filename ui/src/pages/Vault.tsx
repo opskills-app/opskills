@@ -259,7 +259,9 @@ function EditSecret({ target, mode, workspaces, onClose, onSaved }: { target: Ta
     }
   }
 
-  const title = mode === "replace" ? `Replace the value of ${s.name}` : mode === "move" ? `Move ${s.name}` : `Edit ${s.name}`;
+  // A secret whose name came with a workspace archive has no value to replace yet.
+  const waiting = !target.shared && target.s.needs_value === true;
+  const title = mode === "replace" ? (waiting ? `Give ${s.name} a value` : `Replace the value of ${s.name}`) : mode === "move" ? `Move ${s.name}` : `Edit ${s.name}`;
   const blocked = mode === "move" && inUse;
   return (
     <Modal
@@ -271,7 +273,7 @@ function EditSecret({ target, mode, workspaces, onClose, onSaved }: { target: Ta
             Cancel
           </Button>
           <Button variant="primary" type="submit" form="edit-secret" disabled={busy || blocked || (mode === "replace" && value.length < 4) || (mode === "move" && (!name || joinPath(folder, name) === s.name))}>
-            {busy ? "Saving..." : mode === "replace" ? "Replace value" : mode === "move" ? "Move" : "Save"}
+            {busy ? "Saving..." : mode === "replace" ? (waiting ? "Save value" : "Replace value") : mode === "move" ? "Move" : "Save"}
           </Button>
         </>
       }
@@ -281,10 +283,12 @@ function EditSecret({ target, mode, workspaces, onClose, onSaved }: { target: Ta
         {mode === "replace" && (
           <div>
             <label className="text-sm font-medium" htmlFor="secret-value">
-              New value
+              {waiting ? "Value" : "New value"}
             </label>
             <ValueInput kind={s.kind} value={value} onChange={setValue} autoFocus />
-            <p className="mt-1.5 text-xs text-muted">The old value is overwritten. Runs that start from now on use the new value.</p>
+            <p className="mt-1.5 text-xs text-muted">
+              {waiting ? "It came with a workspace archive, by name only. Whatever uses it fails, saying so, until it has a value." : "The old value is overwritten. Runs that start from now on use the new value."}
+            </p>
           </div>
         )}
         {mode === "move" &&
@@ -330,11 +334,11 @@ function Updated({ at, by }: { at: number; by?: string }) {
   );
 }
 
-function Actions({ name, onEdit, onDelete }: { name: string; onEdit?: (m: Mode) => void; onDelete?: () => void }) {
+function Actions({ name, onEdit, onDelete, needsValue }: { name: string; onEdit?: (m: Mode) => void; onDelete?: () => void; needsValue?: boolean }) {
   if (!onEdit) return <span />;
   return (
     <span className="flex justify-end gap-1">
-      <Button size="sm" variant="ghost" onClick={() => onEdit("replace")} aria-label={`Replace the value of ${name}`} title="Replace value">
+      <Button size="sm" variant="ghost" onClick={() => onEdit("replace")} aria-label={`Replace the value of ${name}`} title={needsValue ? "Give it a value" : "Replace value"}>
         <RefreshCw className="size-3.5" />
       </Button>
       <Button size="sm" variant="ghost" onClick={() => onEdit("details")} aria-label={`Edit ${name}`} title="Edit details">
@@ -382,11 +386,13 @@ function UsedBy({ used, email }: { used: { id: string; name: string; workspace?:
   );
 }
 
-function SecretRow({ title, subtitle, kind, shared, middle, at, by, onEdit, onDelete, name }: {
+function SecretRow({ title, subtitle, kind, shared, needsValue, middle, at, by, onEdit, onDelete, name }: {
   title: string;
   subtitle: string;
   kind: SecretKind;
   shared?: boolean;
+  /** Its name came with a workspace archive; it has no value yet. */
+  needsValue?: boolean;
   middle: ReactNode;
   at: number;
   by?: string;
@@ -395,11 +401,24 @@ function SecretRow({ title, subtitle, kind, shared, middle, at, by, onEdit, onDe
   onDelete?: () => void;
 }) {
   return (
-    <li className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 border-b border-line py-4 text-sm last:border-0 ${cols}`}>
+    <li data-testid="secret-row" data-needs-value={needsValue ? "true" : undefined} className={`grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 border-b border-line py-4 text-sm last:border-0 ${cols}`}>
       <span className="flex min-w-0 items-center gap-3">
         <SecretIcon kind={kind} shared={shared} />
         <span className="min-w-0">
-          <span className="block truncate font-mono text-[13px] font-medium">{title}</span>
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-mono text-[13px] font-medium">{title}</span>
+            {needsValue && (
+              <button
+                type="button"
+                disabled={!onEdit}
+                onClick={() => onEdit?.("replace")}
+                aria-label={`Give ${name} a value`}
+                className="shrink-0 rounded-[5px] border border-amber-500 bg-amber-500/15 px-1.5 py-px text-[11px] font-medium whitespace-nowrap text-amber-700 hover:bg-amber-500/25 dark:border-amber-400/70 dark:text-amber-300"
+              >
+                Give it a value
+              </button>
+            )}
+          </span>
           <span className="block truncate text-xs text-muted">{subtitle}</span>
         </span>
       </span>
@@ -410,7 +429,7 @@ function SecretRow({ title, subtitle, kind, shared, middle, at, by, onEdit, onDe
       </span>
       <span className="hidden min-w-0 truncate lg:block">{middle}</span>
       <Updated at={at} by={by} />
-      <Actions name={name} onEdit={onEdit} onDelete={onDelete} />
+      <Actions name={name} onEdit={onEdit} onDelete={onDelete} needsValue={needsValue} />
     </li>
   );
 }
@@ -460,6 +479,7 @@ function WorkspaceSecrets({ secrets, loading, folder, setFolder, onAdd, onEdit, 
       title={title}
       subtitle={s.description || "No description"}
       kind={s.kind}
+      needsValue={s.needs_value}
       middle={<UsedBy used={s.used_by} />}
       at={s.updated_at}
       by={s.updated_by}
@@ -609,6 +629,7 @@ export function VaultPage() {
 
   const own = (secrets.data ?? []).filter((s) => !s.shared);
   const available = (secrets.data ?? []).filter((s) => s.shared);
+  const waiting = own.filter((s) => s.needs_value);
   const reload = () => {
     secrets.reload();
     if (admin) shared.reload();
@@ -676,6 +697,12 @@ export function VaultPage() {
       {error && <ErrorNote>{error}</ErrorNote>}
       {secrets.error && <ErrorNote>{secrets.error}</ErrorNote>}
       {shared.error && <ErrorNote>{shared.error}</ErrorNote>}
+      {tab === "workspace" && waiting.length > 0 && (
+        <p role="note" data-testid="vault-waiting" className="rounded-xl border border-amber-500/60 bg-amber-500/10 px-4 py-3 text-sm text-ink-2">
+          <b>{waiting.length === 1 ? "1 secret needs a value" : `${waiting.length} secrets need a value`}:</b> <span className="font-mono text-[13px]">{waiting.map((s) => s.name).join(", ")}</span>.{" "}
+          {waiting.length === 1 ? "It" : "They"} came with a workspace archive, by name only. Whatever uses {waiting.length === 1 ? "it" : "them"} fails, saying so, until {waiting.length === 1 ? "it has" : "they have"} one.
+        </p>
+      )}
 
       {tab === "workspace" ? (
         <WorkspaceSecrets

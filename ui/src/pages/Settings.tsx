@@ -1,5 +1,5 @@
-import { useState, type FormEvent } from "react";
-import { Check, KeyRound, Layers, Link2Off, LogIn, Mail, Pencil, Plus, RotateCcw, Send, Trash2, UserPlus, X } from "lucide-react";
+import { Fragment, useState, type FormEvent } from "react";
+import { Check, FileArchive, KeyRound, Layers, Link2Off, LogIn, Mail, Pencil, Plus, RotateCcw, Send, Trash2, UserPlus, X } from "lucide-react";
 import { CopyButton } from "../components/CopyButton";
 import { api, ROLES, SHARED_PREFIX, useData, type ApiToken, type EmailSettings, type OidcSettings, type Role, type S3Settings, type SignInSettings, type User } from "../api";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, useCan, useIsServerAdmin, useMe, useSession, useWorkspace } from "../session";
@@ -9,6 +9,7 @@ import { size, timeAgo } from "../format";
 import { describeRetention, RetentionForm } from "../components/Retention";
 import { GitCard } from "../components/GitSync";
 import { PauseCard } from "../components/Pause";
+import { ArchiveCard, ArchiveImportDialog } from "../components/WorkspaceArchive";
 import { Avatar, Button, Card, CardHeader, cx, ErrorNote, Modal, PageHeader } from "../components/ui";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
@@ -835,6 +836,7 @@ function WorkspacesCard() {
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [fromArchive, setFromArchive] = useState(false);
 
   async function create(e: FormEvent) {
     e.preventDefault();
@@ -868,7 +870,24 @@ function WorkspacesCard() {
 
   return (
     <Card className="mb-4">
-      <CardHeader title="Workspaces" hint="Separate runbooks, runs, vault and hosts, each with its own members" />
+      <CardHeader
+        title="Workspaces"
+        hint="Separate runbooks, runs, vault and hosts, each with its own members"
+        action={
+          <Button type="button" onClick={() => setFromArchive(true)}>
+            <FileArchive className="size-4" /> New from an archive
+          </Button>
+        }
+      />
+      {fromArchive && (
+        <ArchiveImportDialog
+          onClose={() => setFromArchive(false)}
+          onImported={() => {
+            spaces.reload();
+            session?.reload();
+          }}
+        />
+      )}
       {(error || spaces.error) && (
         <div className="px-6 pb-4 sm:px-8">
           <ErrorNote>{error ?? spaces.error}</ErrorNote>
@@ -1368,16 +1387,21 @@ function AllTokensCard() {
 
 export function SettingsPage() {
   const serverAdmin = useIsServerAdmin();
+  const [imports, setImports] = useState(0);
   return (
     <>
       <PageHeader title="Settings" subtitle={serverAdmin ? "Your account and tokens, this workspace, and the server's users, workspaces, sign-in, email and plugins." : "Your account and tokens, and this workspace."} />
       <AccountCard />
       <ApiTokensCard />
-      <ThisWorkspaceCard />
-      <PauseCard scope="workspace" />
-      <GitCard />
-      <RunHistoryCard />
-      <MembersCard />
+      {/* An archive that came in changed what these show: they are made again. */}
+      <Fragment key={imports}>
+        <ThisWorkspaceCard />
+        <PauseCard scope="workspace" />
+        <GitCard />
+        <RunHistoryCard />
+        <MembersCard />
+      </Fragment>
+      <ArchiveCard onImported={() => setImports((n) => n + 1)} />
       <RolesCard />
       {serverAdmin && (
         <>
