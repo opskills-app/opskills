@@ -41,6 +41,24 @@ pub struct Job {
     /// remove the folder after any failed step.
     #[serde(default)]
     pub keep_on_failure: bool,
+    /// Bytes for the command's standard input, base64. Agents from 0.32.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stdin: Option<String>,
+    /// A call, not a step: run the command in the agent's home folder and send back
+    /// what it wrote as it wrote it, with the result, instead of as output lines.
+    /// Agents from before 0.32 don't know this, so the server never sends it to them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub raw: bool,
+}
+
+/// The first agent version that can answer a call (`Job::raw`).
+pub const CALLS_SINCE: (u64, u64, u64) = (0, 32, 0);
+
+/// What a command wrote, as it wrote it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RawOutput {
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -98,6 +116,8 @@ pub enum AgentMsg {
     /// The agent checked in about the step without new output.
     Heartbeat,
     Output(Vec<OutLine>),
+    /// What a call's command wrote; comes just before `Finished`.
+    Raw(RawOutput),
     Finished(JobEnd),
 }
 
@@ -194,10 +214,15 @@ impl Hub {
         Some(slot.cancel.load(Ordering::SeqCst))
     }
 
-    pub fn finish(&self, host_id: &str, job_id: &str, end: JobEnd) -> bool {
+    pub fn finish(&self, host_id: &str, job_id: &str, end: JobEnd, raw: Option<RawOutput>) -> bool {
         self.touch(host_id);
         match self.slot_for(host_id, job_id) {
-            Some(slot) => slot.tx.send(AgentMsg::Finished(end)).is_ok(),
+            Some(slot) => {
+                if let Some(raw) = raw {
+                    let _ = slot.tx.send(AgentMsg::Raw(raw));
+                }
+                slot.tx.send(AgentMsg::Finished(end)).is_ok()
+            }
             None => false,
         }
     }

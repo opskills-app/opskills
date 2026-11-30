@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::stream::{self, StreamExt};
-use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::{Semaphore, broadcast, mpsc, watch};
 
@@ -26,7 +26,8 @@ use crate::model::NotifyEvent;
 use crate::notify::Notifier;
 use crate::hub::{AgentMsg, CONTACT_TIMEOUT, End, Hub, Job, JobEnd, PICKUP_TIMEOUT};
 use crate::model::{
-    Approval, ApprovalOutcome, ApprovalStep, CallStep, CopyStep, Decision, FailurePolicy, HttpStep, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, MAX_OUTPUT_VALUE, MAX_STEP_OUTPUTS, Run, RunHost, Runbook, Status, StepResult,
+    Approval, ApprovalOutcome, ApprovalStep, CallStep, CopyStep, Decision, FailurePolicy, HttpStep, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, MAX_OUTPUT_VALUE, MAX_STEP_OUTPUTS, PluginStep, Run, RunHost, Runbook, SettingKind,
+    Status, StepResult,
     now_ms, resolve_inputs,
 };
 use crate::store::Store;
@@ -136,6 +137,14 @@ impl RunValues {
 
     /// Environment a step on `host` gets besides the base environment.
     fn env(&self, run: &Run, host: &RunHost) -> Vec<(String, String)> {
+        let mut env = self.plain_env(run, host);
+        env.extend(self.secrets.iter().cloned());
+        env
+    }
+
+    /// The same without the runbook's secrets: what a plugin's step gets. A plugin sees
+    /// only the secrets its settings name.
+    fn plain_env(&self, run: &Run, host: &RunHost) -> Vec<(String, String)> {
         let mut env = vec![
             ("OPSKILLS_RUNBOOK_ID".to_string(), run.runbook_id.clone()),
             ("OPSKILLS_RUNBOOK_NAME".to_string(), run.runbook_name.clone()),
@@ -144,7 +153,6 @@ impl RunValues {
             ("OPSKILLS_HOST_NAME".to_string(), host.name.clone()),
         ];
         env.extend(self.inputs.iter().map(|i| (i.env_name(), i.value.clone())));
-        env.extend(self.secrets.iter().cloned());
         env
     }
 
@@ -188,17 +196,35 @@ pub struct Executor {
     notifier: Arc<Notifier>,
     ssh: crate::config::Ssh,
     metrics: Arc<crate::metrics::Metrics>,
+    /// Where installed plugins are, for the steps they provide.
+    plugin_dirs: crate::plugins::PluginDirs,
+    /// Gives a plugin's step its way to the hosts, when the plugin asks for one.
+    bridge: Arc<crate::bridge::Bridge>,
 }
 
 impl Executor {
     #[allow(clippy::too_many_arguments)]
-    pub fn new(store: Arc<Store>, hub: Arc<Hub>, vault: Arc<Vault>, notifier: Arc<Notifier>, work_root: PathBuf, max_concurrent: usize, ssh: crate::config::Ssh, metrics: Arc<crate::metrics::Metrics>, pauses: Arc<crate::pause::Pauses>) -> Arc<Self> {
+    pub fn new(
+        store: Arc<Store>,
+        hub: Arc<Hub>,
+        vault: Arc<Vault>,
+        notifier: Arc<Notifier>,
+        work_root: PathBuf,
+        max_concurrent: usize,
+        ssh: crate::config::Ssh,
+        metrics: Arc<crate::metrics::Metrics>,
+        pauses: Arc<crate::pause::Pauses>,
+        plugin_dirs: crate::plugins::PluginDirs,
+        bridge: Arc<crate::bridge::Bridge>,
+    ) -> Arc<Self> {
         Arc::new(Executor {
             store,
             hub,
             vault,
             work_root,
             ssh,
+            plugin_dirs,
+            bridge,
             limit: Arc::new(Semaphore::new(max_concurrent.max(1))),
             slots: max_concurrent.max(1),
             pauses,
@@ -388,8 +414,9 @@ impl Executor {
             }))
         });
 
-        let hosts = if run.hosts.is_empty() { vec![RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), ssh: None }] } else { run.hosts.clone() };
+        let hosts = if run.hosts.is_empty() { vec![RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), tags: vec![], ssh: None }] } else { run.hosts.clone() };
         let per_host = run.steps.len() / hosts.len();
+        let group_steps = self.group_steps(&run.steps[..per_host]);
         let waves = run.rollout.waves(hosts.len());
         let pause = run.rollout.pause_seconds;
         let shared = Shared {
@@ -423,12 +450,22 @@ impl Executor {
                 let names: Vec<&str> = hosts[wave.hosts.clone()].iter().map(|h| h.name.as_str()).collect();
                 shared.system(step0, name0, &format!("{}: {}", wave.label, names.join(", ")));
             }
-            // Hosts of a wave run concurrently, at most `concurrency` at a time, all in this task.
-            stream::iter(wave.hosts.clone())
-                .map(|h| self.run_host(&shared, h, cancel_rx.clone()))
-                .buffer_unordered(wave.concurrency.max(1))
-                .collect::<Vec<()>>()
-                .await;
+            if group_steps.is_empty() {
+                // Hosts of a wave run concurrently, at most `concurrency` at a time, all in this task.
+                stream::iter(wave.hosts.clone())
+                    .map(|h| self.run_host(&shared, h, cancel_rx.clone(), None))
+                    .buffer_unordered(wave.concurrency.max(1))
+                    .collect::<Vec<()>>()
+                    .await;
+            } else {
+                // A step that runs once for several hosts needs to know which: the hosts
+                // go in groups of `concurrency`, and a group's hosts meet at that step.
+                let members: Vec<usize> = wave.hosts.clone().collect();
+                for group in members.chunks(wave.concurrency.max(1)) {
+                    let meet = Meet::new(group, &group_steps);
+                    futures_util::future::join_all(group.iter().map(|h| self.run_host(&shared, *h, cancel_rx.clone(), Some(&meet)))).await;
+                }
+            }
         }
 
         let Shared { run, sink, state, .. } = shared;
@@ -462,9 +499,12 @@ impl Executor {
 
     /// Run every step of host `h`, one after another, unless the run already stopped
     /// starting hosts. Updates the shared run as it goes.
-    async fn run_host(self: &Arc<Self>, sh: &Shared<'_>, h: usize, mut cancel_rx: watch::Receiver<bool>) {
+    async fn run_host(self: &Arc<Self>, sh: &Shared<'_>, h: usize, mut cancel_rx: watch::Receiver<bool>, meet: Option<&Meet>) {
         let host = &sh.hosts[h];
         let range = h * sh.per_host..(h + 1) * sh.per_host;
+        // Whatever happens to this host, the others of its group must not wait for it at
+        // a step it never reaches.
+        let _leaving = meet.map(|m| Leaving { meet: m, host: h });
         if *cancel_rx.borrow() {
             sh.stopped();
         }
@@ -481,6 +521,9 @@ impl Executor {
         let name = host.name.as_str();
         let local = host.id == LOCAL_HOST_ID;
         let workdir = self.work_root.join(&run_id);
+        // Where a plugin's steps for this host work, on this server: the run's own folder
+        // for the server itself, one beside it for any other host.
+        let plugin_home = if local { workdir.clone() } else { self.work_root.join(format!("{run_id}.{h}")) };
         // The JSON answers of this host's HTTP steps, by step id, for `json.<path>` outputs.
         let mut answers: BTreeMap<String, serde_json::Value> = BTreeMap::new();
         // Every output set on this host, later steps winning: what a call step's caller gets.
@@ -513,6 +556,9 @@ impl Executor {
         for i in range.clone() {
             if host_done || sh.state.lock().unwrap().halt.is_some() {
                 sh.update(self, |r| r.steps[i].status = Status::Skipped);
+                if let Some(m) = meet {
+                    m.wont_come(i - range.start, h);
+                }
                 continue;
             }
             let number = i - range.start + 1;
@@ -555,6 +601,9 @@ impl Executor {
                 // Only what the last attempt set counts.
                 sh.sink.lock().unwrap().clear_outputs(i);
                 if let Some(msg) = &missing {
+                    if let Some(m) = meet {
+                        m.wont_come(number - 1, h);
+                    }
                     break JobEnd::not_run(msg.clone());
                 }
                 let result = if let Some(approval) = &step.approval {
@@ -563,6 +612,17 @@ impl Executor {
                     let (end, json) = self.http_step(sh, i, name, http, &template_values, timeout, &mut cancel_rx).await;
                     answer = json;
                     end
+                } else if let Some(plugin) = &step.plugin {
+                    let p = PluginRun { number, attempt, host, hosts: vec![host], home: &plugin_home, step: &step, plugin, values: &template_values, timeout };
+                    // The first attempt of a step that runs once for a group is made with
+                    // the group; a retry is for this host alone.
+                    match meet.and_then(|m| m.points.get(&(number - 1))).filter(|_| attempt == 1) {
+                        Some(point) => self.group_step(sh, meet.expect("has a point"), point, h, i, p, &mut cancel_rx).await,
+                        None => {
+                            let (end, marks) = self.plugin_step(sh, i, p, &mut cancel_rx).await;
+                            host_end(&end, marks.get(&host.id))
+                        }
+                    }
                 } else if let Some(call) = &step.call {
                     let parent = sh.run.lock().unwrap().clone();
                     match self.start_call(&parent, i, host, call, &template_values) {
@@ -626,6 +686,8 @@ impl Executor {
                                 timeout_seconds: timeout.as_secs(),
                                 last: last_on_host,
                                 keep_on_failure: attempt < tries || more_after_failure,
+                                stdin: None,
+                                raw: false,
                             };
                             self.run_remote(&host.id, name, job, timeout, &mut cancel_rx, &sh.sink, i).await
                         }
@@ -708,6 +770,8 @@ impl Executor {
         }
         if local {
             let _ = std::fs::remove_dir_all(&workdir);
+        } else if plugin_home.exists() {
+            let _ = std::fs::remove_dir_all(&plugin_home);
         }
         // A called run has one host: what it set goes back to the calling step.
         if sh.live.called {
@@ -832,39 +896,10 @@ impl Executor {
         }
     }
 
-    /// Keep how a connection to `host` went, for the Hosts page. A changed key is audited
-    /// once, while `keys` are still the pinned ones.
+    /// Keep how a connection to `host` went, for the Hosts page.
     fn ssh_contact(&self, sh: &Shared<'_>, host: &RunHost, contact: &crate::ssh::Contact, keys: &[String]) {
-        use crate::ssh::Contact;
-        if *contact == Contact::Stopped {
-            return;
-        }
         let ws = sh.run.lock().unwrap().workspace.clone();
-        let mut first_change = false;
-        let _ = self.store.update_ssh_host(&host.id, |s| match contact {
-            Contact::Ran => {
-                s.last_ok = Some(now_ms());
-                s.last_error = None;
-            }
-            Contact::Failed(why) => s.last_error = Some(why.clone()),
-            Contact::KeyChanged if s.keys == keys => {
-                first_change = s.key_changed_at.is_none();
-                s.key_changed_at.get_or_insert(now_ms());
-                s.last_error = Some("The host key changed since it was pinned.".into());
-            }
-            Contact::KeyChanged | Contact::Stopped => {}
-        });
-        if first_change {
-            let fps: Vec<String> = keys.iter().filter_map(|k| crate::model::fingerprint(k)).collect();
-            crate::audit::record_in(
-                &self.store,
-                &crate::audit::By::system("SSH"),
-                Some(&ws),
-                "host.ssh_key_changed",
-                Some(crate::model::AuditTarget::new("host", &host.id, &host.name)),
-                Some(format!("pinned {}", fps.join(", "))),
-            );
-        }
+        crate::ssh::record_contact(&self.store, &ws, &host.id, &host.name, contact, keys);
     }
 
     /// Start the run a call step asks for, on the calling step's host.
@@ -890,6 +925,238 @@ impl Executor {
             (Started::Run(run), Some(live)) => Ok((*run, live)),
             _ => Err(format!("Could not start \"{}\".", rb.name)),
         }
+    }
+
+    /// The steps among a host's `steps` that a plugin runs once for a group of hosts, by
+    /// their place among them. A plugin that isn't there counts for nothing here: its step
+    /// says so when a host reaches it.
+    fn group_steps(&self, steps: &[StepResult]) -> Vec<usize> {
+        if !steps.iter().any(|s| s.plugin.is_some()) {
+            return vec![];
+        }
+        let installed = crate::plugins::installed_in(&self.store, &self.plugin_dirs).unwrap_or_default();
+        steps
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| {
+                s.plugin.as_ref().is_some_and(|p| installed.iter().find(|i| i.manifest.name == p.name).and_then(|i| i.manifest.step(&p.step)).is_some_and(|item| item.scope == crate::model::StepScope::Group))
+            })
+            .map(|(k, _)| k)
+            .collect()
+    }
+
+    /// A plugin's step that runs once for a group of hosts. Each host of the group waits
+    /// here until every one of them has come, or won't; then one of them runs the step
+    /// for all, and each gets its own result.
+    #[allow(clippy::too_many_arguments)]
+    async fn group_step(&self, sh: &Shared<'_>, meet: &Meet, point: &Point, h: usize, i: usize, p: PluginRun<'_>, cancel_rx: &mut watch::Receiver<bool>) -> JobEnd {
+        let name = sh.hosts[h].name.as_str();
+        let mut changed = point.changed.subscribe();
+        point.state.lock().unwrap().arrived.push(h);
+        point.changed.send_modify(|n| *n += 1);
+        let mut said = false;
+        loop {
+            enum Next {
+                Lead(Vec<usize>),
+                Done(JobEnd),
+                Wait,
+            }
+            let next = {
+                let mut st = point.state.lock().unwrap();
+                if let Some(results) = &st.results {
+                    Next::Done(results.get(&h).cloned().unwrap_or_else(|| JobEnd::not_run("The step ran without this host.")))
+                } else if !st.started && st.arrived.len() + st.gone.len() >= meet.hosts.len() {
+                    st.started = true;
+                    Next::Lead(st.arrived.clone())
+                } else {
+                    Next::Wait
+                }
+            };
+            match next {
+                Next::Done(end) => return end,
+                Next::Lead(mut members) => {
+                    members.sort_unstable();
+                    let hosts: Vec<&RunHost> = members.iter().map(|&m| &sh.hosts[m]).collect();
+                    // The output goes under the group's first host, whichever host runs it.
+                    let place = |m: usize| m * sh.per_host + (p.number - 1);
+                    let first = &sh.hosts[members[0]];
+                    if members.len() > 1 {
+                        let names: Vec<&str> = hosts.iter().map(|x| x.name.as_str()).collect();
+                        sh.system(place(members[0]), &first.name, &format!("Running once for {}. The output is here, under {}.", names.join(", "), first.name));
+                        for &m in &members[1..] {
+                            sh.system(place(m), &sh.hosts[m].name, &format!("Runs together with {}: the output is under {}.", first.name, first.name));
+                        }
+                    }
+                    // It works in the first host's folder, which that host removes when it is done.
+                    let run_id = sh.run.lock().unwrap().id.clone();
+                    let home = if first.id == LOCAL_HOST_ID { self.work_root.join(&run_id) } else { self.work_root.join(format!("{run_id}.{}", members[0])) };
+                    // Stopped while the group gathered: nothing runs.
+                    let (end, marks) = if sh.state.lock().unwrap().halt.is_some() {
+                        (JobEnd { end: End::Cancelled, exit_code: None, error: None }, HashMap::new())
+                    } else {
+                        self.plugin_step(sh, place(members[0]), PluginRun { host: first, hosts, home: &home, ..p }, cancel_rx).await
+                    };
+                    sh.update(self, |r| {
+                        let version = r.steps[place(members[0])].plugin_version.clone();
+                        for &m in &members[1..] {
+                            r.steps[place(m)].plugin_version = version.clone();
+                        }
+                    });
+                    let results: HashMap<usize, JobEnd> = members.iter().map(|&m| (m, host_end(&end, marks.get(&sh.hosts[m].id)))).collect();
+                    let mine = results[&h].clone();
+                    point.state.lock().unwrap().results = Some(results);
+                    point.changed.send_modify(|n| *n += 1);
+                    return mine;
+                }
+                Next::Wait => {
+                    if !said {
+                        said = true;
+                        sh.system(i, name, "Waiting for the other hosts of this group to reach this step.");
+                    }
+                    tokio::select! {
+                        _ = changed.changed() => {}
+                        _ = wait_cancel(cancel_rx) => {
+                            // Before it started this host steps out; once it runs, the
+                            // host that runs it stops it and everyone gets that result.
+                            let stepped_out = {
+                                let mut st = point.state.lock().unwrap();
+                                if !st.started {
+                                    st.arrived.retain(|x| *x != h);
+                                    st.gone.push(h);
+                                }
+                                !st.started
+                            };
+                            if stepped_out {
+                                point.changed.send_modify(|n| *n += 1);
+                                return JobEnd { end: End::Cancelled, exit_code: None, error: None };
+                            }
+                            let _ = changed.changed().await;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A step a plugin provides: the plugin's program runs on this server, once for the
+    /// hosts the step runs for (one, or a group). It gets its settings as
+    /// `OPSKILLS_CONFIG_<KEY>` variables and, on its input, a JSON document with the run,
+    /// the step, the hosts and the same settings. Its output is the step's output,
+    /// `::output` lines included, and its exit code decides how the step ends; with
+    /// `::host <id> ok` and `::host <id> failed <why>` lines it says how single hosts
+    /// fared, which come back by host id.
+    async fn plugin_step(&self, sh: &Shared<'_>, i: usize, p: PluginRun<'_>, cancel_rx: &mut watch::Receiver<bool>) -> (JobEnd, HashMap<String, HostMark>) {
+        let mut marks: HashMap<String, HostMark> = HashMap::new();
+        let end = self.plugin_process(sh, i, p, cancel_rx, &mut marks).await;
+        (end, marks)
+    }
+
+    async fn plugin_process(&self, sh: &Shared<'_>, i: usize, p: PluginRun<'_>, cancel_rx: &mut watch::Receiver<bool>, marks: &mut HashMap<String, HostMark>) -> JobEnd {
+        let PluginRun { number, attempt, host, hosts, home, step, plugin, values, timeout } = p;
+        let name = host.name.as_str();
+        let installed = match crate::plugins::installed_in(&self.store, &self.plugin_dirs) {
+            Ok(all) => all.into_iter().find(|p| p.manifest.name == plugin.name),
+            Err(e) => return JobEnd::not_run(format!("Could not read the installed plugins: {e}")),
+        };
+        let Some(installed) = installed else {
+            return JobEnd::not_run(format!("The plugin {} isn't installed. A server admin can install it in Settings > Plugins.", plugin.name));
+        };
+        let manifest = &installed.manifest;
+        let Some(item) = manifest.step(&plugin.step) else {
+            return JobEnd::not_run(format!("{} {} has no step called {}. Edit this step.", manifest.title, manifest.version, plugin.step));
+        };
+        let grouped = item.scope == crate::model::StepScope::Group;
+        // The plugin may have been updated since the runbook was saved.
+        let mut settings = plugin.settings.clone();
+        if let Err(why) = item.check_settings(&manifest.title, &mut settings, true) {
+            return JobEnd::not_run(format!("{why} Edit this step."));
+        }
+        // The runbook's secrets, by the variable names its commands know them by.
+        let mut values = values.clone();
+        values.extend(sh.values.secrets.iter().map(|(name, value)| (format!("secrets.{name}"), value.clone())));
+        let mut filled: BTreeMap<String, String> = BTreeMap::new();
+        for s in &item.settings {
+            let value = match (s.kind, settings.get(&s.key)) {
+                (SettingKind::Secret, Some(reference)) => match sh.values.secret_refs.iter().find(|(r, _)| r == reference) {
+                    Some((_, v)) => Some(v.clone()),
+                    None => return JobEnd::not_run(format!("{}: the secret {reference} is not one of this runbook's secrets. Add it to the runbook.", s.label)),
+                },
+                (kind, Some(v)) if crate::model::Provides::takes_references(kind) => Some(template::expand_plain(v, &values)),
+                (_, Some(v)) => Some(v.clone()),
+                (_, None) => s.default.clone(),
+            };
+            if let Some(v) = value {
+                filled.insert(s.key.clone(), v);
+            }
+        }
+        if let Err(err) = std::fs::create_dir_all(home) {
+            return JobEnd::not_run(format!("Could not create the working directory: {err}"));
+        }
+        let (run_doc, mut env) = {
+            let r = sh.run.lock().unwrap();
+            let doc = serde_json::json!({ "id": r.id, "workspace": r.workspace, "runbook_id": r.runbook_id, "runbook_name": r.runbook_name, "started_by": r.started_by });
+            let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| manifest.allows_env(k)).collect();
+            env.push(("PATH".into(), std::env::var("PATH").unwrap_or_else(|_| SAFE_PATH.into())));
+            env.push(("HOME".into(), home.display().to_string()));
+            env.push(("LANG".into(), "C.UTF-8".into()));
+            env.push(("OPSKILLS_RUN_ID".into(), r.id.clone()));
+            env.push(("OPSKILLS_WORKSPACE".into(), r.workspace.clone()));
+            // A step for a group has its hosts in the document, not in the environment.
+            env.extend(sh.values.plain_env(&r, host).into_iter().filter(|(k, _)| !grouped || !k.starts_with("OPSKILLS_HOST_")));
+            (doc, env)
+        };
+        // A plugin that reaches hosts through OpSkills gets a token for them, good while
+        // this step runs: for the hosts the step runs for, or for every host of the
+        // workspace when the step says so.
+        let mut reach: Vec<RunHost> = hosts.iter().map(|h| (*h).clone()).collect();
+        let mut _granted = None;
+        if item.bridge {
+            let (run_id, workspace) = (run_doc["id"].as_str().unwrap_or_default().to_string(), run_doc["workspace"].as_str().unwrap_or_default().to_string());
+            if plugin.all_hosts {
+                match self.bridge.workspace_hosts(&workspace) {
+                    Ok(all) => reach.extend(all.into_iter().filter(|h| !hosts.iter().any(|mine| mine.id == h.id))),
+                    Err(e) => return JobEnd::not_run(format!("Could not list the workspace's hosts: {e}")),
+                }
+            }
+            let granted = self.bridge.grant(&run_id, &workspace, reach.clone());
+            sh.sink.lock().unwrap().add_mask(&granted.token);
+            env.push(("OPSKILLS_BRIDGE_URL".into(), self.bridge.url()));
+            env.push(("OPSKILLS_BRIDGE_TOKEN".into(), granted.token.clone()));
+            _granted = Some(granted);
+        }
+        env.push(("OPSKILLS_STEP".into(), number.to_string()));
+        env.push(("OPSKILLS_STEP_ID".into(), step.id.clone()));
+        env.push(("OPSKILLS_ATTEMPT".into(), attempt.to_string()));
+        env.push(("OPSKILLS_PLUGIN_DIR".into(), installed.dir.display().to_string()));
+        env.extend(filled.iter().map(|(k, v)| (format!("OPSKILLS_CONFIG_{k}"), v.clone())));
+        let mut document = serde_json::json!({
+            "format": 1,
+            "run": run_doc,
+            "step": { "id": step.id, "name": step.name, "number": number, "attempt": attempt, "plugin": plugin.name, "provides": plugin.step },
+            "hosts": hosts.iter().map(|h| host_document(h)).collect::<Vec<_>>(),
+            "settings": filled,
+        });
+        if item.bridge {
+            // Every host its token covers: the step's own, and more when the step says so.
+            document["reach"] = reach.iter().map(host_document).collect::<Vec<_>>().into();
+        }
+        sh.update(self, |r| r.steps[i].plugin_version = Some(manifest.version.clone()));
+        sh.system(i, name, &format!("{}: {} ({} {}).", manifest.title, item.title, manifest.name, manifest.version));
+        let mut cmd = Command::new(installed.executable());
+        cmd.args(&item.args).current_dir(home).env_clear().envs(env);
+        let input = serde_json::to_vec(&document).unwrap_or_default();
+        run_process(cmd, Some(input), timeout, cancel_rx, |stream, line| {
+            // How one host of a group fared: for OpSkills, not for the output.
+            if grouped
+                && stream == "stdout"
+                && let Some(mark) = line.strip_prefix(HOST_MARK).and_then(HostMark::read)
+            {
+                marks.insert(mark.0, mark.1);
+                return;
+            }
+            sh.sink.lock().unwrap().push(i, name, stream, &line)
+        })
+        .await
     }
 
     /// An HTTP step: this server sends the request, once for the host the step runs for.
@@ -1160,6 +1427,7 @@ impl Executor {
                         }
                     }
                     Some(AgentMsg::Finished(end)) => break end,
+                    Some(AgentMsg::Raw(_)) => {}
                     Some(AgentMsg::Heartbeat) => {
                         contact = Instant::now();
                         acked.get_or_insert(contact);
@@ -1193,6 +1461,134 @@ impl Executor {
         self.hub.release(&job_id);
         end
     }
+}
+
+/// The hosts that go together in a run with a step a plugin runs once for a group, and
+/// the places where they meet: those steps, by their place among a host's steps.
+struct Meet {
+    hosts: Vec<usize>,
+    points: HashMap<usize, Point>,
+}
+
+/// One such step for one group of hosts.
+struct Point {
+    state: Mutex<PointState>,
+    /// Counts up whenever the state changes, to wake the hosts waiting here.
+    changed: watch::Sender<u64>,
+}
+
+#[derive(Default)]
+struct PointState {
+    /// Hosts waiting here for the step to run.
+    arrived: Vec<usize>,
+    /// Hosts of the group that won't come: they failed, were skipped or stepped out.
+    gone: Vec<usize>,
+    /// One of the hosts is running the step for those that arrived.
+    started: bool,
+    /// How the step ended for each of them.
+    results: Option<HashMap<usize, JobEnd>>,
+}
+
+impl Meet {
+    fn new(hosts: &[usize], steps: &[usize]) -> Self {
+        Meet { hosts: hosts.to_vec(), points: steps.iter().map(|k| (*k, Point { state: Mutex::default(), changed: watch::channel(0).0 })).collect() }
+    }
+
+    /// Host `h` won't reach the step at place `k`.
+    fn wont_come(&self, k: usize, h: usize) {
+        let Some(point) = self.points.get(&k) else { return };
+        {
+            let mut st = point.state.lock().unwrap();
+            if st.arrived.contains(&h) || st.gone.contains(&h) {
+                return;
+            }
+            st.gone.push(h);
+        }
+        point.changed.send_modify(|n| *n += 1);
+    }
+}
+
+/// Tells a host's group, when the host is done, that it won't come to any step it
+/// hasn't reached.
+struct Leaving<'a> {
+    meet: &'a Meet,
+    host: usize,
+}
+
+impl Drop for Leaving<'_> {
+    fn drop(&mut self) {
+        for k in self.meet.points.keys() {
+            self.meet.wont_come(*k, self.host);
+        }
+    }
+}
+
+/// A line that starts with this, from a step a plugin runs for a group, says how one
+/// host fared.
+const HOST_MARK: &str = "::host ";
+
+/// What a plugin said about one host of its group.
+#[derive(Clone, Debug, PartialEq)]
+enum HostMark {
+    Ok,
+    Failed(String),
+}
+
+impl HostMark {
+    /// `<host id> ok` or `<host id> failed [why]`, as (host id, mark).
+    fn read(rest: &str) -> Option<(String, HostMark)> {
+        let mut parts = rest.trim().splitn(3, ' ');
+        let (id, word, why) = (parts.next()?, parts.next()?, parts.next().unwrap_or("").trim());
+        match word {
+            "ok" if why.is_empty() => Some((id.to_string(), HostMark::Ok)),
+            "failed" => Some((id.to_string(), HostMark::Failed(why.to_string()))),
+            _ => None,
+        }
+    }
+}
+
+/// How a plugin's step ended for one host: what the plugin said about it wins over the
+/// program's exit code, when the program ran to its end.
+fn host_end(end: &JobEnd, mark: Option<&HostMark>) -> JobEnd {
+    match (end.end, mark) {
+        (End::Exited, Some(HostMark::Ok)) => JobEnd { end: End::Exited, exit_code: Some(0), error: None },
+        (End::Exited, Some(HostMark::Failed(why))) => JobEnd::not_run(if why.is_empty() { "The step failed on this host.".to_string() } else { why.clone() }),
+        _ => end.clone(),
+    }
+}
+
+/// What one run of a plugin's step is for.
+struct PluginRun<'a> {
+    /// The step's number on its host, from 1, and which attempt this is.
+    number: usize,
+    attempt: u32,
+    /// The host whose output the step's output goes under.
+    host: &'a RunHost,
+    /// Every host the step runs for.
+    hosts: Vec<&'a RunHost>,
+    /// The folder on this server the plugin works in.
+    home: &'a std::path::Path,
+    step: &'a StepResult,
+    plugin: &'a PluginStep,
+    values: &'a BTreeMap<String, String>,
+    timeout: Duration,
+}
+
+/// A host as a plugin's step gets it: how OpSkills reaches it, never its credentials.
+fn host_document(host: &RunHost) -> serde_json::Value {
+    let mut doc = serde_json::json!({
+        "id": host.id,
+        "name": host.name,
+        "kind": if host.id == LOCAL_HOST_ID { "server" } else if host.ssh.is_some() { "ssh" } else { "agent" },
+        "tags": host.tags,
+        "attributes": host.attributes,
+    });
+    if let Some(ssh) = &host.ssh {
+        doc["address"] = ssh.address.clone().into();
+        doc["port"] = ssh.port.into();
+        doc["user"] = ssh.user.clone().into();
+    }
+    doc
 }
 
 /// The shell script for a copy step, and the environment variable holding the file's
@@ -1250,6 +1646,9 @@ fn step_texts(step: &StepResult) -> Vec<&str> {
         out.push(&http.url);
         out.extend(http.headers.values().map(String::as_str));
         out.extend(http.body.as_deref());
+    }
+    if let Some(plugin) = &step.plugin {
+        out.extend(plugin.settings.values().map(String::as_str));
     }
     out
 }
@@ -1531,22 +1930,26 @@ pub async fn run_command(
     mut emit: impl FnMut(&'static str, String),
 ) -> JobEnd {
     let mut cmd = Command::new("/bin/sh");
-    cmd.arg("-c")
-        .arg(command)
-        .current_dir(workdir)
-        .env_clear()
-        .envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .kill_on_drop(true);
+    cmd.arg("-c").arg(command).current_dir(workdir).env_clear().envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    run_process(cmd, None, timeout, cancel_rx, &mut emit).await
+}
 
+/// Run `cmd` in a process group of its own, with `input` on its standard input, until it
+/// ends, its timeout passes or the run is cancelled; then nothing of it is left running.
+pub async fn run_process(mut cmd: Command, input: Option<Vec<u8>>, timeout: Duration, cancel_rx: &mut watch::Receiver<bool>, mut emit: impl FnMut(&'static str, String)) -> JobEnd {
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::piped()).process_group(0).kill_on_drop(true);
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(err) => return JobEnd::not_run(format!("Could not start the step: {err}")),
     };
     let pgid = child.id().map(|p| p as i32);
+    // A program that never reads its input must not hold the step up.
+    let writer = input.zip(child.stdin.take()).map(|(data, mut stdin)| {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&data).await;
+            let _ = stdin.shutdown().await;
+        })
+    });
     let (tx, mut rx) = mpsc::channel::<(&'static str, String)>(1024);
     let readers = [
         child.stdout.take().map(|o| tokio::spawn(read_lines(o, "stdout", tx.clone()))),
@@ -1592,12 +1995,146 @@ pub async fn run_command(
         }
     };
     let _ = tokio::time::timeout(Duration::from_secs(2), drain).await;
-    for r in readers.into_iter().flatten() {
+    for r in readers.into_iter().flatten().chain(writer) {
         r.abort();
     }
 
     let exit_code = status.map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)));
     JobEnd { end, exit_code, error: None }
+}
+
+/// Run `cmd` with `input` on its standard input and give back what it wrote, as it wrote
+/// it, up to `limit` bytes for each stream: more than that fails the command. With
+/// `own_group` it runs in a process group of its own and nothing of it is left running.
+pub async fn run_raw(mut cmd: Command, input: Vec<u8>, timeout: Duration, cancel_rx: &mut watch::Receiver<bool>, limit: usize, own_group: bool) -> (JobEnd, crate::hub::RawOutput) {
+    use tokio::io::AsyncReadExt;
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    if own_group {
+        cmd.process_group(0);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(err) => return (JobEnd::not_run(format!("Could not start the command: {err}")), Default::default()),
+    };
+    let pgid = if own_group { child.id().map(|p| p as i32) } else { None };
+    // If whoever waits for this goes away, so does everything the command started.
+    struct KillGroup(Option<i32>);
+    impl Drop for KillGroup {
+        fn drop(&mut self) {
+            signal_group(self.0, libc::SIGKILL);
+        }
+    }
+    let _kill = KillGroup(pgid);
+    let writer = child.stdin.take().map(|mut stdin| {
+        tokio::spawn(async move {
+            let _ = stdin.write_all(&input).await;
+            let _ = stdin.shutdown().await;
+        })
+    });
+    // What was read so far stays here even if a reader has to be stopped.
+    type Capture = Arc<Mutex<(Vec<u8>, bool)>>;
+    fn capture(reader: Option<impl AsyncRead + Unpin + Send + 'static>, limit: usize) -> (Capture, Option<tokio::task::JoinHandle<()>>) {
+        let kept: Capture = Arc::default();
+        let into = kept.clone();
+        let task = reader.map(|mut r| {
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 64 * 1024];
+                loop {
+                    match r.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let mut k = into.lock().unwrap();
+                            let room = limit.saturating_sub(k.0.len());
+                            k.0.extend_from_slice(&buf[..n.min(room)]);
+                            // Past the limit the rest is read and dropped, so the command isn't held up.
+                            k.1 |= n > room;
+                        }
+                    }
+                }
+            })
+        });
+        (kept, task)
+    }
+    let (out, out_task) = capture(child.stdout.take(), limit);
+    let (err, err_task) = capture(child.stderr.take(), limit);
+
+    let deadline = tokio::time::sleep(timeout);
+    tokio::pin!(deadline);
+    let mut kill_at: Option<tokio::time::Instant> = None;
+    let mut end = End::Exited;
+    let status = loop {
+        let kill_timer = async {
+            match kill_at {
+                Some(at) => tokio::time::sleep_until(at).await,
+                None => std::future::pending().await,
+            }
+        };
+        let mut stop = false;
+        tokio::select! {
+            status = child.wait() => break status.ok(),
+            _ = &mut deadline, if kill_at.is_none() => { end = End::TimedOut; stop = true; }
+            _ = wait_cancel(cancel_rx), if kill_at.is_none() => { end = End::Cancelled; stop = true; }
+            _ = kill_timer => {
+                signal_group(pgid, libc::SIGKILL);
+                let _ = child.start_kill();
+                kill_at = Some(tokio::time::Instant::now() + Duration::from_secs(3600));
+            }
+        }
+        if stop {
+            match pgid {
+                Some(_) => signal_group(pgid, libc::SIGTERM),
+                None => {
+                    let _ = child.start_kill();
+                }
+            }
+            kill_at = Some(tokio::time::Instant::now() + KILL_GRACE);
+        }
+    };
+    signal_group(pgid, libc::SIGKILL);
+    for task in [out_task, err_task].into_iter().flatten() {
+        let stopper = task.abort_handle();
+        if tokio::time::timeout(Duration::from_secs(2), task).await.is_err() {
+            stopper.abort();
+        }
+    }
+    if let Some(w) = writer {
+        w.abort();
+    }
+    let (stdout, out_over) = std::mem::take(&mut *out.lock().unwrap());
+    let (stderr, err_over) = std::mem::take(&mut *err.lock().unwrap());
+    if end == End::Exited && (out_over || err_over) {
+        return (JobEnd::not_run(format!("The command wrote more than {} MB, which is more than a call can bring back.", limit / (1024 * 1024))), Default::default());
+    }
+    let exit_code = status.map(|s| s.code().unwrap_or_else(|| 128 + s.signal().unwrap_or(0)));
+    (JobEnd { end, exit_code, error: None }, crate::hub::RawOutput { stdout, stderr })
+}
+
+/// The home folder of the user this process runs as: where calls run their commands.
+pub fn home_dir() -> PathBuf {
+    if let Some(home) = std::env::var_os("HOME").map(PathBuf::from).filter(|h| h.is_dir()) {
+        return home;
+    }
+    // A service started by systemd as root has no HOME in its environment.
+    let mut buf = vec![0 as libc::c_char; 4096];
+    let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
+    let mut found: *mut libc::passwd = std::ptr::null_mut();
+    // SAFETY: the buffers are valid for their lengths, and `found` points into them only while they live.
+    let dir = unsafe {
+        if libc::getpwuid_r(libc::geteuid(), &mut pw, buf.as_mut_ptr(), buf.len(), &mut found) == 0 && !found.is_null() && !pw.pw_dir.is_null() {
+            Some(PathBuf::from(std::ffi::CStr::from_ptr(pw.pw_dir).to_string_lossy().into_owned()))
+        } else {
+            None
+        }
+    };
+    dir.filter(|d| d.is_dir()).unwrap_or_else(|| PathBuf::from("/"))
+}
+
+/// The command a call runs where it lands: in the home folder, with a plain environment.
+pub fn call_command(command: &str, env: &[(String, String)]) -> Command {
+    let home = home_dir();
+    let mut cmd = Command::new("/bin/sh");
+    cmd.arg("-c").arg(command).current_dir(&home).env_clear().env("PATH", SAFE_PATH).env("HOME", &home).env("LANG", "C.UTF-8").envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    cmd
 }
 
 fn signal_group(pgid: Option<i32>, signal: i32) {

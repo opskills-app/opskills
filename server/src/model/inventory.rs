@@ -190,6 +190,9 @@ pub enum SourceKind {
     /// settings hold vault references.
     Plugin {
         plugin: String,
+        /// Which of the plugin's inventory sources; left out when it has only one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
         #[serde(default)]
         settings: BTreeMap<String, String>,
     },
@@ -256,9 +259,13 @@ impl SourceKind {
                 }
             }
             // Checked against the plugin's manifest by the API, which has it.
-            SourceKind::Plugin { plugin, settings } => {
+            SourceKind::Plugin { plugin, source, settings } => {
                 *plugin = plugin.trim().to_string();
                 super::validate_plugin_name(plugin)?;
+                *source = source.take().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+                if let Some(s) = source {
+                    super::validate_plugin_name(s)?;
+                }
                 if settings.len() > 50 {
                     return Err("At most 50 settings.".into());
                 }
@@ -309,7 +316,7 @@ pub fn check_source_fields(v: &serde_json::Value) -> Result<(), String> {
         Some("static") => &["hosts"],
         Some("url") => &["url", "header", "secret"],
         Some("program") => &["command", "args", "config", "secrets"],
-        Some("plugin") => &["plugin", "settings"],
+        Some("plugin") => &["plugin", "source", "settings"],
         Some(other) => return Err(format!("{other:?} is not a source type. Use static, url, program or plugin.")),
         None => return Err("Give the source's type: static, url, program or plugin.".into()),
     };

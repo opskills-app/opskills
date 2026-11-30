@@ -42,6 +42,11 @@ pub struct StepResult {
     pub approval: Option<ApprovalStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginStep>,
+    /// The version of the plugin that ran the step.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin_version: Option<String>,
     /// The run a call step started (its latest attempt).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child_run_id: Option<String>,
@@ -250,6 +255,7 @@ impl Run {
                     id: s.host_id.clone(),
                     name: s.host_name.clone(),
                     attributes: earlier.map(|h| h.attributes.clone()).unwrap_or_default(),
+                    tags: earlier.map(|h| h.tags.clone()).unwrap_or_default(),
                     ssh: earlier.and_then(|h| h.ssh.clone()),
                 });
             }
@@ -273,6 +279,9 @@ pub struct RunHost {
     /// The host's attributes when the run started, for `{{ host.attr.<key> }}`.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub attributes: BTreeMap<String, String>,
+    /// The host's tags when the run started, for plugin steps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// Set for a host reached over SSH instead of the agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ssh: Option<SshTarget>,
@@ -324,6 +333,8 @@ impl Run {
                         call: s.call.clone(),
                         approval: s.approval.clone(),
                         http: s.http.clone(),
+                        plugin: s.plugin.clone(),
+                        plugin_version: None,
                         child_run_id: None,
                         outputs: BTreeMap::new(),
                     })

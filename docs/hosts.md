@@ -50,8 +50,8 @@ the right address in the commands it shows.
    `amd64` they look like this:
 
    ```bash
-   curl -fLO https://opskills.example.com/downloads/opskills-agent_0.31.0_amd64.deb
-   sudo apt install ./opskills-agent_0.31.0_amd64.deb
+   curl -fLO https://opskills.example.com/downloads/opskills-agent_0.32.0_amd64.deb
+   sudo apt install ./opskills-agent_0.32.0_amd64.deb
    sudo opskills-agent enroll --server https://opskills.example.com --token <token> --tags web,prod
    sudo systemctl enable --now opskills-agent
    ```
@@ -59,8 +59,8 @@ the right address in the commands it shows.
    And for RHEL, Rocky, Alma or Fedora on `x86_64`:
 
    ```bash
-   curl -fLO https://opskills.example.com/downloads/opskills-agent-0.31.0-1.x86_64.rpm
-   sudo dnf install ./opskills-agent-0.31.0-1.x86_64.rpm
+   curl -fLO https://opskills.example.com/downloads/opskills-agent-0.32.0-1.x86_64.rpm
+   sudo dnf install ./opskills-agent-0.32.0-1.x86_64.rpm
    sudo opskills-agent enroll --server https://opskills.example.com --token <token> --tags web,prod
    sudo systemctl enable --now opskills-agent
    ```
@@ -205,6 +205,7 @@ step, the step fails after 30 seconds with "Lost contact with the agent".
 | Restart the agent | `sudo systemctl restart opskills-agent` |
 | Rename, retag or set attributes | **Hosts**, then the pencil icon |
 | Upgrade the agent | Install the new package the same way; the service restarts on the new version |
+| Use a plugin's steps that reach hosts, like Ansible's | The host's agent must be 0.32.0 or later. A run that meets an older one names the host and says to upgrade it |
 | Enroll with another server | `sudo opskills-agent enroll --server ... --token ... --force` |
 
 ## Remove a host

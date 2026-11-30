@@ -54,6 +54,19 @@ fn root(st: &AppState) -> PathBuf {
     st.cfg.data.dir.join("plugins")
 }
 
+/// Where plugins live: the folder OpSkills installs into, and the `plugins.dir` folder.
+#[derive(Clone, Debug, Default)]
+pub struct PluginDirs {
+    pub root: PathBuf,
+    pub folder: Option<PathBuf>,
+}
+
+impl PluginDirs {
+    pub fn of(cfg: &crate::config::Config) -> Self {
+        PluginDirs { root: cfg.data.dir.join("plugins"), folder: cfg.plugins.dir.clone() }
+    }
+}
+
 fn read_manifest(dir: &Path) -> Result<PluginManifest, String> {
     let text = std::fs::read_to_string(dir.join(MANIFEST_FILE)).map_err(|e| format!("{}: {e}", dir.join(MANIFEST_FILE).display()))?;
     PluginManifest::parse(&text)
@@ -62,16 +75,21 @@ fn read_manifest(dir: &Path) -> Result<PluginManifest, String> {
 /// Every plugin OpSkills can run: those it installed, then those in `plugins.dir` (an
 /// installed one wins a name). A broken one is logged and left out.
 pub fn installed(st: &AppState) -> anyhow::Result<Vec<Installed>> {
+    installed_in(&st.store, &PluginDirs::of(&st.cfg))
+}
+
+/// [`installed`], for code that has the store and the folders but no server state.
+pub fn installed_in(store: &crate::store::Store, dirs: &PluginDirs) -> anyhow::Result<Vec<Installed>> {
     let mut out: Vec<Installed> = Vec::new();
-    for (name, rec) in st.store.plugin_records()? {
-        let dir = root(st).join(&name).join(&rec.version);
+    for (name, rec) in store.plugin_records()? {
+        let dir = dirs.root.join(&name).join(&rec.version);
         match read_manifest(&dir) {
             Ok(m) if m.name == name => out.push(Installed { manifest: m, dir, origin: rec.origin, record: Some(rec) }),
             Ok(_) => tracing::warn!(plugin = %name, "an installed plugin's manifest has another name"),
             Err(e) => tracing::warn!(plugin = %name, error = %e, "an installed plugin can't be read"),
         }
     }
-    if let Some(dir) = &st.cfg.plugins.dir
+    if let Some(dir) = &dirs.folder
         && let Ok(entries) = std::fs::read_dir(dir)
     {
         let mut found: Vec<PathBuf> = entries.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.join(MANIFEST_FILE).is_file()).collect();
@@ -92,15 +110,30 @@ pub fn find(st: &AppState, name: &str) -> anyhow::Result<Option<Installed>> {
     Ok(installed(st)?.into_iter().find(|p| p.manifest.name == name))
 }
 
-/// Inventory sources that use plugin `name`, as `(workspace, source name)`.
-pub fn used_by(st: &AppState, name: &str) -> anyhow::Result<Vec<(String, String)>> {
-    Ok(st
+/// Something that uses a plugin: an inventory source, or a runbook with one of its steps.
+pub struct PluginUse {
+    pub workspace: String,
+    pub name: String,
+    pub runbook: bool,
+}
+
+/// The inventory sources and runbooks that use plugin `name`.
+pub fn used_by(st: &AppState, name: &str) -> anyhow::Result<Vec<PluginUse>> {
+    let mut out: Vec<PluginUse> = st
         .store
         .inventory_sources()?
         .into_iter()
         .filter(|s| matches!(&s.kind, SourceKind::Plugin { plugin, .. } if plugin == name))
-        .map(|s| (s.workspace, s.name))
-        .collect())
+        .map(|s| PluginUse { workspace: s.workspace, name: s.name, runbook: false })
+        .collect();
+    out.extend(
+        st.store
+            .runbooks()?
+            .into_iter()
+            .filter(|rb| rb.steps.iter().any(|s| s.plugin.as_ref().is_some_and(|p| p.name == name)))
+            .map(|rb| PluginUse { workspace: rb.workspace, name: rb.name, runbook: true }),
+    );
+    Ok(out)
 }
 
 fn http(redirects: u32, timeout: Duration) -> ureq::Agent {
@@ -363,12 +396,14 @@ pub fn install_upload(st: &AppState, archive: &[u8], allow_custom: bool, by: &By
     }
 }
 
-/// Remove an installed plugin. Refused while sources use it.
+/// Remove an installed plugin. Refused while sources or runbooks use it.
 pub fn remove(st: &AppState, name: &str, by: &By) -> Result<(), String> {
     let users = used_by(st, name).map_err(|e| e.to_string())?;
-    if !users.is_empty() {
-        let list: Vec<String> = users.iter().map(|(w, s)| format!("{s} ({w})")).collect();
-        return Err(format!("Inventory sources use it: {}. Remove or change them first.", list.join(", ")));
+    for (runbook, what) in [(false, "Inventory sources use"), (true, "Runbooks have steps of")] {
+        let list: Vec<String> = users.iter().filter(|u| u.runbook == runbook).map(|u| format!("{} ({})", u.name, u.workspace)).collect();
+        if !list.is_empty() {
+            return Err(format!("{what} it: {}. Remove or change them first.", list.join(", ")));
+        }
     }
     let mut records = st.store.plugin_records().map_err(|e| e.to_string())?;
     let Some(rec) = records.remove(name) else {
@@ -386,12 +421,12 @@ pub fn remove(st: &AppState, name: &str, by: &By) -> Result<(), String> {
 /// Environment variables for a plugin, and the secret values among them.
 pub type PluginEnv = (Vec<(String, String)>, Vec<String>);
 
-pub fn run_env(st: &AppState, p: &Installed, workspace: &str, source: &str, settings: &BTreeMap<String, String>) -> Result<PluginEnv, String> {
+pub fn run_env(st: &AppState, p: &Installed, item: &crate::model::Provides, workspace: &str, source: &str, settings: &BTreeMap<String, String>) -> Result<PluginEnv, String> {
     let mut env: Vec<(String, String)> = std::env::vars().filter(|(k, _)| p.manifest.allows_env(k)).collect();
     env.push(("OPSKILLS_WORKSPACE".into(), workspace.into()));
     env.push(("OPSKILLS_SOURCE".into(), source.into()));
     let mut hidden = Vec::new();
-    for s in &p.manifest.settings {
+    for s in &item.settings {
         let given = settings.get(&s.key).cloned();
         let value = match (s.kind, given) {
             (crate::model::SettingKind::Secret, Some(reference)) => {

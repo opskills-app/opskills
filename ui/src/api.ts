@@ -76,10 +76,22 @@ export interface HttpStep {
 
 export const HTTP_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"];
 
-export type StepKind = "run" | "copy" | "call" | "http" | "approval";
+/** A step an installed plugin provides: the plugin's program does the work, on the OpSkills server. */
+export interface PluginStep {
+  /** The plugin, like `ansible`. */
+  name: string;
+  /** Which of its steps, like `playbook`. */
+  step: string;
+  /** Its settings by key. A secret setting names one of the runbook's secrets. */
+  settings?: Record<string, string>;
+  /** For a step that reaches hosts through OpSkills: every host of the workspace, not only the step's. */
+  all_hosts?: boolean;
+}
 
-export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep; http?: HttpStep }): StepKind {
-  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : s.http ? "http" : "run";
+export type StepKind = "run" | "copy" | "call" | "http" | "approval" | "plugin";
+
+export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep; http?: HttpStep; plugin?: PluginStep }): StepKind {
+  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : s.http ? "http" : s.plugin ? "plugin" : "run";
 }
 
 /** The id later steps read a step's outputs by: its own, or one made from its name. */
@@ -103,6 +115,7 @@ export interface Step {
   call?: CallStep;
   approval?: ApprovalStep;
   http?: HttpStep;
+  plugin?: PluginStep;
   /** Overrides the runbook's step timeout. The API also accepts strings like "10m". */
   timeout_seconds?: number | string | null;
   /** Further tries after a failure, 0 to 10. */
@@ -398,17 +411,30 @@ export type SourceKind =
   | { type: "static"; hosts: SourceHost[] }
   | { type: "url"; url: string; header?: string | null; secret?: string | null }
   | { type: "program"; command: string; args?: string[]; config?: Record<string, string>; secrets?: string[] }
-  | { type: "plugin"; plugin: string; settings?: Record<string, string> };
+  | { type: "plugin"; plugin: string; source?: string | null; settings?: Record<string, string> };
 
 /** A setting a plugin asks for, from its manifest. */
 export interface PluginSettingDef {
   key: string;
   label: string;
-  type: "text" | "number" | "boolean" | "choice" | "list" | "secret";
+  type: "text" | "number" | "boolean" | "choice" | "list" | "secret" | "block";
   required?: boolean;
   default?: string;
   choices?: string[];
   help?: string;
+}
+
+/** One thing a plugin provides: an inventory source or a runbook step. */
+export interface Provided {
+  type: "inventory" | "step";
+  name: string;
+  title: string;
+  description?: string;
+  /** For a step: once for each host, or once for the hosts that go together. */
+  scope?: "host" | "group";
+  /** For a step: it runs commands on its hosts through OpSkills. */
+  bridge?: boolean;
+  settings: PluginSettingDef[];
 }
 
 /** An installed plugin a source can use. */
@@ -419,6 +445,17 @@ export interface AvailablePlugin {
   description: string;
   homepage?: string | null;
   settings: PluginSettingDef[];
+  provides: Provided[];
+}
+
+/** An installed plugin with the steps it provides. */
+export interface StepPlugin {
+  name: string;
+  title: string;
+  version: string;
+  description: string;
+  homepage?: string | null;
+  steps: Provided[];
 }
 
 export interface InstalledPlugin {
@@ -432,7 +469,9 @@ export interface InstalledPlugin {
   origin: "official" | "custom" | "folder";
   installed_at: number | null;
   installed_by: string | null;
-  used_by: { workspace: string; source: string }[];
+  /** The inventory sources and runbooks that use it. */
+  used_by: { workspace: string; source?: string; runbook?: string }[];
+  provides: { type: "inventory" | "step"; name: string; title: string }[];
   /** A newer catalog version that runs on this server. */
   update: string | null;
 }
@@ -549,6 +588,9 @@ export interface StepResult {
   call?: CallStep;
   approval?: ApprovalStep;
   http?: HttpStep;
+  plugin?: PluginStep;
+  /** The version of the plugin that ran the step. */
+  plugin_version?: string;
   /** The run a call step started. */
   child_run_id?: string;
   /** The step's id, for `{{ steps.<id>.outputs.<name> }}`. */
@@ -1242,6 +1284,7 @@ export const api = {
   acceptSshKeys: (id: string, fingerprints: string[]) => request<{ pinned: string[] }>("POST", `/hosts/${encodeURIComponent(id)}/ssh/accept`, { fingerprints }),
   plugins: (refresh = false) => request<PluginsOverview>("GET", refresh ? "/plugins?refresh=true" : "/plugins"),
   availablePlugins: () => request<AvailablePlugin[]>("GET", "/plugins/available"),
+  stepPlugins: () => request<StepPlugin[]>("GET", "/plugins/steps"),
   installPlugin: (name: string, version?: string) => request<{ name: string; title: string; version: string; origin: string }>("POST", "/plugins/install", { name, version }),
   removePlugin: (name: string) => request<void>("DELETE", `/plugins/${encodeURIComponent(name)}`),
   uploadPlugin: async (file: File, custom: boolean) => {

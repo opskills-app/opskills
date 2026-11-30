@@ -89,7 +89,9 @@ See [Vault](vault.md).
   against keys the inventory source gives), and a changed key is refused until an Admin
   accepts it. See [Hosts over SSH](ssh.md).
 - Plugins come from a signed catalog; OpSkills checks the signature and each download.
-  See [Plugins](plugins.md).
+  A plugin's step that reaches hosts does it through OpSkills, with a token that covers
+  its run's hosts and ends with the step; it never gets an SSH key or an agent's
+  credential. See [Plugins](plugins.md).
 
 ## The web app
 

@@ -128,7 +128,12 @@ export function PluginsCard() {
                         {p.description}
                         {p.installed_at ? ` Installed ${timeAgo(p.installed_at)} by ${p.installed_by}.` : ""}
                       </span>
-                      <span className="mt-0.5 block text-xs text-muted">{p.used_by.length ? `Used by ${p.used_by.map((u) => `${u.source} (${u.workspace})`).join(", ")}` : "Not used by a source yet"}</span>
+                      {(p.provides ?? []).length > 1 && (
+                        <span className="mt-0.5 block text-xs text-muted">
+                          Provides {(p.provides ?? []).map((i) => `${i.title} (${i.type === "step" ? "step" : "inventory source"})`).join(", ")}
+                        </span>
+                      )}
+                      <span className="mt-0.5 block text-xs text-muted">{p.used_by.length ? `Used by ${p.used_by.map((u) => `${u.runbook ? `the runbook ${u.runbook}` : u.source} (${u.workspace})`).join(", ")}` : "Not used yet"}</span>
                     </span>
                     <span className="col-span-2 flex items-center justify-end gap-1 sm:col-span-1">
                       {p.update && (

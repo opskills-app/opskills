@@ -319,11 +319,23 @@ fn started(s: crate::executor::Started) -> ApiResult<Run> {
     }
 }
 
+/// Every host of `workspace` a run could reach now: with an agent, or over SSH.
+pub fn reachable_hosts(st: &AppState, workspace: &str) -> anyhow::Result<Vec<RunHost>> {
+    Ok(crate::inventory::workspace_hosts(st, workspace)?
+        .into_iter()
+        .filter_map(|h| match h.reach {
+            crate::inventory::Reach::Agent => Some(RunHost { id: h.host.id, name: h.host.name, attributes: h.host.attributes, tags: h.host.tags, ssh: None }),
+            crate::inventory::Reach::Ssh => Some(RunHost { id: h.host.id, name: h.host.name, attributes: h.host.attributes, tags: h.host.tags, ssh: h.ssh }),
+            crate::inventory::Reach::Listed => None,
+        })
+        .collect())
+}
+
 /// The hosts a run of `rb` goes to, in order: the server first if targeted, then the
 /// workspace's hosts by its targets, with their attributes. Targeted hosts nothing can
 /// reach yet (listed only by an inventory source) are left out and named.
 fn run_hosts(st: &AppState, rb: &Runbook) -> ApiResult<(Vec<RunHost>, Vec<String>)> {
-    let local = RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), ssh: None };
+    let local = RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), tags: vec![], ssh: None };
     if rb.targets.is_server() {
         return Ok((vec![local], vec![]));
     }
@@ -336,8 +348,8 @@ fn run_hosts(st: &AppState, rb: &Runbook) -> ApiResult<(Vec<RunHost>, Vec<String
     for h in crate::inventory::workspace_hosts(st, &rb.workspace)? {
         if rb.targets.includes(&h.host) {
             match h.reach {
-                crate::inventory::Reach::Agent => out.push(RunHost { id: h.host.id, name: h.host.name, attributes: h.host.attributes, ssh: None }),
-                crate::inventory::Reach::Ssh => out.push(RunHost { id: h.host.id, name: h.host.name, attributes: h.host.attributes, ssh: h.ssh }),
+                crate::inventory::Reach::Agent => out.push(RunHost { id: h.host.id, name: h.host.name, attributes: h.host.attributes, tags: h.host.tags, ssh: None }),
+                crate::inventory::Reach::Ssh => out.push(RunHost { id: h.host.id, name: h.host.name, attributes: h.host.attributes, tags: h.host.tags, ssh: h.ssh }),
                 crate::inventory::Reach::Listed => skipped.push(h.host.name),
             }
         }

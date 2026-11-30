@@ -18,6 +18,36 @@ const kinds: { id: Kind; label: string; icon: typeof Globe; detail: string }[] =
   { id: "plugin", label: "Plugin", icon: PackageCheck, detail: "An installed plugin, like Amazon EC2." },
 ];
 
+/** What a plugin source can be: one inventory source of an installed plugin. */
+interface PluginChoice {
+  /** The plugin's name, or `plugin/source` when the plugin has several inventory sources. */
+  key: string;
+  plugin: string;
+  source?: string;
+  title: string;
+  version: string;
+  description: string;
+  homepage?: string | null;
+  settings: PluginSettingDef[];
+}
+
+function pluginChoices(plugins: AvailablePlugin[]): PluginChoice[] {
+  return plugins.flatMap((p) => {
+    const sources = (p.provides ?? []).filter((i) => i.type === "inventory");
+    return sources.map((i) => ({
+      key: sources.length > 1 ? `${p.name}/${i.name}` : p.name,
+      plugin: p.name,
+      source: sources.length > 1 ? i.name : undefined,
+      // A plugin that is one inventory source goes by its own name.
+      title: (p.provides ?? []).length === 1 ? p.title : i.title,
+      version: p.version,
+      description: i.description || p.description,
+      homepage: p.homepage,
+      settings: i.settings,
+    }));
+  });
+}
+
 /** One field of a plugin's settings form. */
 function PluginField({ def, value, onChange }: { def: PluginSettingDef; value: string; onChange: (v: string) => void }) {
   const id = `plugin-${def.key}`;
@@ -96,11 +126,15 @@ const exampleHosts = JSON.stringify(
   2,
 );
 
-function SourceEditor({ source, plugins, onClose, onSaved }: { source: InventorySource | null; plugins: AvailablePlugin[]; onClose: () => void; onSaved: () => void }) {
+function SourceEditor({ source, plugins: installed, onClose, onSaved }: { source: InventorySource | null; plugins: AvailablePlugin[]; onClose: () => void; onSaved: () => void }) {
+  const plugins = pluginChoices(installed);
+  // The source's own plugin source, however it was written down.
+  const saved = source?.type === "plugin" ? source : null;
+  const savedKey = saved ? (plugins.find((p) => p.plugin === saved.plugin && (!saved.source || !p.source || p.source === saved.source))?.key ?? saved.plugin) : null;
   const serverAdmin = useIsServerAdmin();
-  const [plugin, setPlugin] = useState(source?.type === "plugin" ? source.plugin : (plugins[0]?.name ?? ""));
+  const [plugin, setPlugin] = useState(savedKey ?? plugins[0]?.key ?? "");
   const [pluginSettings, setPluginSettings] = useState<Record<string, string>>(source?.type === "plugin" ? (source.settings ?? {}) : {});
-  const chosen = plugins.find((p) => p.name === plugin);
+  const chosen = plugins.find((p) => p.key === plugin);
   const [kind, setKind] = useState<Kind>(source?.type ?? "static");
   const [name, setName] = useState(source?.name ?? "");
   const [interval, setInterval] = useState(String(source?.interval_seconds ?? 300));
@@ -140,7 +174,8 @@ function SourceEditor({ source, plugins, onClose, onSaved }: { source: Inventory
     if (kind === "url") return { ...common, type: "url", url: url.trim(), header: header.trim() || null, secret: secret.trim() || null };
     if (kind === "plugin") {
       if (!plugin) throw new Error("Choose a plugin. Server admins install them in Settings > Plugins.");
-      return { ...common, type: "plugin", plugin, settings: Object.fromEntries(Object.entries(pluginSettings).filter(([, v]) => v.trim() !== "")) };
+      const settings = Object.fromEntries(Object.entries(pluginSettings).filter(([, v]) => v.trim() !== ""));
+      return { ...common, type: "plugin", plugin: chosen?.plugin ?? saved?.plugin ?? plugin, ...(chosen?.source ? { source: chosen.source } : saved?.source ? { source: saved.source } : {}), settings };
     }
     return {
       ...common,
@@ -266,7 +301,7 @@ function SourceEditor({ source, plugins, onClose, onSaved }: { source: Inventory
         {kind === "plugin" && (
           <>
             {plugins.length === 0 ? (
-              <p className="rounded-xl border border-dashed border-line-strong px-4 py-4 text-sm text-muted">No plugins are installed. A server admin can install them, like Amazon EC2, in Settings &gt; Plugins.</p>
+              <p className="rounded-xl border border-dashed border-line-strong px-4 py-4 text-sm text-muted">No installed plugin lists hosts. A server admin can install one, like Amazon EC2, in Settings &gt; Plugins.</p>
             ) : (
               <div>
                 <label className={label} htmlFor="src-plugin">
@@ -274,7 +309,7 @@ function SourceEditor({ source, plugins, onClose, onSaved }: { source: Inventory
                 </label>
                 <select id="src-plugin" value={plugin} disabled={!!source} onChange={(e) => setPlugin(e.target.value)} className={`mt-2 ${field}`}>
                   {plugins.map((p) => (
-                    <option key={p.name} value={p.name}>
+                    <option key={p.key} value={p.key}>
                       {p.title} {p.version}
                     </option>
                   ))}

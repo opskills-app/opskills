@@ -81,7 +81,7 @@ Paths are under `/api/v1`. Rows link to the guide with the details.
 | `POST /inventory/sources/{id}/refresh` | Refresh a source now; `{"accept_empty": true}` takes an empty list |
 | `PUT /workspaces/{slug}/tag-rules` | Replace the workspace's tag rules |
 | `POST /hosts/{id}/ssh/test`, `GET /hosts/{id}/ssh/keys`, `POST /hosts/{id}/ssh/accept` | Hosts over SSH: test the connection, see and accept host keys (Admin); see [Hosts over SSH](ssh.md#api) |
-| `GET /plugins`, `POST /plugins/install`, `POST /plugins/upload`, `DELETE /plugins/{name}` | Plugins and the official catalog (server admins); `GET /plugins/available` for a workspace's Admins. See [Plugins](plugins.md#api) |
+| `GET /plugins`, `POST /plugins/install`, `POST /plugins/upload`, `DELETE /plugins/{name}` | Plugins and the official catalog (server admins); `GET /plugins/available` for a workspace's Admins; `GET /plugins/steps`, the steps plugins provide, for anyone who can read runbooks. See [Plugins](plugins.md#api) |
 | `GET /hosts/packages` | Agent packages for this version |
 
 A few paths are at the server's root, not under `/api/v1`, and need no sign-in:
@@ -95,3 +95,5 @@ A few paths are at the server's root, not under `/api/v1`, and need no sign-in:
 
 Agents use their own endpoints under `/api/v1/agent/` with a per-host credential;
 see [notes/02-architecture.md](../notes/02-architecture.md).
+A plugin's step that reaches hosts calls `POST /api/v1/bridge/exec` with the token
+OpSkills gives it while it runs; see [Plugins](plugins.md#your-own-plugins).

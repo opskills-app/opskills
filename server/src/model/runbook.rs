@@ -267,6 +267,47 @@ impl HttpStep {
     }
 }
 
+/// A step an installed plugin provides: the plugin's program does the work, on the
+/// OpSkills server, with these settings.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginStep {
+    /// The plugin's name, like `ansible`.
+    pub name: String,
+    /// Which of the plugin's steps, like `playbook`.
+    pub step: String,
+    /// The step's settings by key, as the plugin's manifest describes them. Text values
+    /// can hold `{{ ... }}` references; a secret setting names one of the runbook's secrets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, String>,
+    /// For a step that reaches hosts through OpSkills: let it reach every host of the
+    /// workspace, not only the hosts it runs for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_hosts: bool,
+}
+
+impl PluginStep {
+    /// What can be checked without the plugin: the names, and that every reference in a
+    /// value is one the step can use. The API checks the settings against the plugin's
+    /// manifest, which it has.
+    fn validate(&mut self, known: &Known) -> Result<(), String> {
+        self.name = self.name.trim().to_string();
+        self.step = self.step.trim().to_string();
+        validate_plugin_name(&self.name)?;
+        validate_plugin_name(&self.step).map_err(|_| format!("{:?} is not the name of a plugin's step.", self.step))?;
+        if self.settings.len() > 50 {
+            return Err("a plugin step takes at most 50 settings.".into());
+        }
+        for (key, value) in &self.settings {
+            if value.chars().count() > MAX_BLOCK_VALUE || value.contains('\0') {
+                return Err(format!("the setting {key} is too long or has characters it can't take."));
+            }
+            template::check_known(value, known).map_err(|e| format!("{key}: {e}"))?;
+        }
+        Ok(())
+    }
+}
+
 /// An address an HTTP step can call.
 pub fn check_http_url(url: &str) -> Result<(), String> {
     let rest = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://")).ok_or("the URL must start with https:// or http://.")?;
@@ -295,6 +336,8 @@ pub struct Step {
     pub approval: Option<ApprovalStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub http: Option<HttpStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginStep>,
     /// Overrides the runbook's step timeout. Accepts seconds or a duration like "10m".
     #[serde(default, deserialize_with = "seconds::option::deserialize")]
     pub timeout_seconds: Option<u64>,
@@ -1077,9 +1120,9 @@ impl RunbookInput {
             }
             let known = Known { inputs: &input_names, steps: Some(&earlier), secrets: None };
             let has_command = !step.run.trim().is_empty();
-            let kinds = usize::from(has_command) + usize::from(step.copy.is_some()) + usize::from(step.call.is_some()) + usize::from(step.approval.is_some()) + usize::from(step.http.is_some());
+            let kinds = usize::from(has_command) + usize::from(step.copy.is_some()) + usize::from(step.call.is_some()) + usize::from(step.approval.is_some()) + usize::from(step.http.is_some()) + usize::from(step.plugin.is_some());
             if kinds > 1 {
-                return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, send an HTTP request, or wait for approval."));
+                return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, send an HTTP request, wait for approval, or run a plugin's step."));
             }
             if let Some(approval) = step.approval.as_mut() {
                 if step.retries > 0 || step.continue_on_error || step.timeout_seconds.is_some() {
@@ -1088,6 +1131,8 @@ impl RunbookInput {
                 approval.validate(&known).map_err(|e| format!("Step {n}: {e}"))?;
             } else if let Some(http) = step.http.as_mut() {
                 http.validate(&Known { secrets: Some(&secret_names), ..known }).map_err(|e| format!("Step {n}: {e}"))?;
+            } else if let Some(plugin) = step.plugin.as_mut() {
+                plugin.validate(&Known { secrets: Some(&secret_names), ..known }).map_err(|e| format!("Step {n}: {e}"))?;
             } else if let Some(copy) = step.copy.as_mut() {
                 copy.validate(&self.secrets, &known).map_err(|e| format!("Step {n}: {e}"))?;
             } else if let Some(call) = step.call.as_mut() {

@@ -54,6 +54,7 @@ line. One binary serves the API and the web app, and runs as the agent when inst
 | `model/` | Domain types and their validation, one file per domain; `mod.rs` re-exports them all as `crate::model::*` |
 | `store.rs`, `vault.rs` | The database and the encrypted vault |
 | `executor.rs`, `hub.rs`, `agent.rs` | Running steps on the server, handing jobs to agents, and the agent itself |
+| `plugins.rs`, `bridge.rs` | Installed plugins and their catalog; the calls a plugin's step makes to the hosts of its run |
 | `schedule.rs`, `notify.rs`, `template.rs`, `filter.rs` | Schedules, notifications, `{{ }}` templates, host filters |
 | `web.rs`, `auth.rs`, `config.rs`, `firststart.rs` | HTTP server and static files, sign-in, configuration, first start |
 | `tests/` | End-to-end tests through the router with a real store and executor, one file per feature; shared helpers in `mod.rs` |
@@ -239,6 +240,16 @@ The agent runs each step with the same code the server uses for local steps
 (`executor::run_command`): `/bin/sh -c`, a cleared environment, its own process
 group, timeouts. Work folders are `/var/lib/opskills-agent/work/<run id>`,
 removed after the run's last step on that host or after a failing step.
+
+**Calls (0.32).** A job can also be a call: `raw: true`, with `stdin` (base64) for the
+command's input. The agent then runs the command in its own home folder instead of a
+run's work folder, sends no output lines (only the check-ins), and reports what the
+command wrote, as bytes, in the finish request (`stdout`, `stderr`, base64). Calls are
+what `bridge.rs` sends for a plugin's step that reaches hosts (`POST /bridge/exec`, with
+the token the step got for its run's hosts): through the agent, with `ssh::call` for a
+host reached over SSH, or with the same code here for the server itself. An agent from
+before 0.32 would run a call as a step, so the server never sends it one: the call fails
+saying which host's agent to upgrade.
 
 Hosts are online while their agent is polling or was in touch in the last minute.
 Removing a host deletes its credential; the agent's next request gets 401 and the

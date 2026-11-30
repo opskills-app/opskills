@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, FileText, Globe, Hand, KeyRound, Plus, Save, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, FileText, Globe, Hand, KeyRound, Plus, Puzzle, Save, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow } from "lucide-react";
 import {
   api,
   defaultRollout,
@@ -18,12 +18,15 @@ import {
   type HttpStep,
   type InputDef,
   type InputKind,
+  type PluginSettingDef,
+  type PluginStep,
   type Rollout,
   type Runbook,
   type RunbookInput,
   type Schedule,
   type Step,
   type StepKind,
+  type StepPlugin,
   type Targets,
 } from "../api";
 import { Button, Card, cx, ErrorNote, PageHeader, StatusDot } from "../components/ui";
@@ -714,6 +717,7 @@ const kindsOfStep: { id: StepKind; label: string; icon: typeof Terminal }[] = [
   { id: "call", label: "Call a runbook", icon: Workflow },
   { id: "http", label: "HTTP request", icon: Globe },
   { id: "approval", label: "Wait for approval", icon: Hand },
+  { id: "plugin", label: "Plugin", icon: Puzzle },
 ];
 
 /** The change that makes `step` a step of kind `k`, keeping what it had of that kind. */
@@ -723,7 +727,175 @@ function asKind(step: Step, k: StepKind): Partial<Step> {
     call: k === "call" ? (step.call ?? { runbook: "", inputs: {} }) : undefined,
     http: k === "http" ? (step.http ?? { method: "GET", url: "" }) : undefined,
     approval: k === "approval" ? (step.approval ?? { message: "", required: 1 }) : undefined,
+    plugin: k === "plugin" ? (step.plugin ?? { name: "", step: "", settings: {} }) : undefined,
   };
+}
+
+/** One setting of a plugin's step. A secret setting is one of the runbook's secrets. */
+function PluginSettingField({ def, id, value, secrets, onChange, onPickSecret }: { def: PluginSettingDef; id: string; value: string; secrets: string[]; onChange: (v: string) => void; onPickSecret: (name: string) => void }) {
+  const mark = def.required && !def.default ? <span className="text-rose-600"> *</span> : null;
+  if (def.type === "boolean") {
+    return (
+      <label className="flex items-start gap-3 text-sm sm:col-span-2">
+        <input type="checkbox" checked={(value || def.default) === "true"} onChange={(e) => onChange(e.target.checked ? "true" : "")} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+        <span>
+          {def.label}
+          {def.help && <span className="block text-xs text-muted">{def.help}</span>}
+        </span>
+      </label>
+    );
+  }
+  const wide = def.type === "block" || def.type === "text";
+  return (
+    <div className={wide ? "sm:col-span-2" : undefined}>
+      <label className={smallLabel} htmlFor={id}>
+        {def.label}
+        {mark}
+      </label>
+      {def.type === "block" ? (
+        <textarea
+          id={id}
+          value={value}
+          onChange={(e) => onChange(e.target.value)}
+          rows={Math.min(20, Math.max(4, value.split("\n").length + 1))}
+          spellCheck={false}
+          className="mt-1.5 w-full resize-y rounded-xl bg-term px-4 py-3 font-mono text-[13px] leading-relaxed text-term-ink outline-none placeholder:text-white/30 focus:ring-2 focus:ring-accent"
+        />
+      ) : def.type === "choice" ? (
+        <select id={id} value={value || def.default || ""} onChange={(e) => onChange(e.target.value)} className={`mt-1.5 ${field} bg-surface`}>
+          {!def.default && <option value="">Choose...</option>}
+          {(def.choices ?? []).map((c) => (
+            <option key={c} value={c}>
+              {c}
+            </option>
+          ))}
+        </select>
+      ) : def.type === "secret" ? (
+        <select
+          id={id}
+          value={value}
+          onChange={(e) => {
+            onChange(e.target.value);
+            if (e.target.value) onPickSecret(e.target.value);
+          }}
+          className={`mt-1.5 font-mono ${field} bg-surface`}
+        >
+          <option value="">{def.required ? "Choose a secret" : "None"}</option>
+          {secrets.map((n) => (
+            <option key={n} value={n}>
+              {n}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input id={id} value={value} onChange={(e) => onChange(e.target.value)} placeholder={def.default ? `Default: ${def.default}` : def.type === "list" ? "comma separated" : ""} spellCheck={false} className={`mt-1.5 ${field} bg-surface`} />
+      )}
+      {(def.help || def.type === "secret") && (
+        <p className="mt-1.5 text-xs text-muted">
+          {def.help}
+          {def.type === "secret" && " A vault secret: it is added to this runbook's secrets, and the plugin gets its value."}
+        </p>
+      )}
+    </div>
+  );
+}
+
+/** A plugin's step: which one, its settings, and how far it may reach. */
+function PluginFields({
+  plugin,
+  index,
+  plugins,
+  loading,
+  vaultNames,
+  onChange,
+  onPickSecret,
+}: {
+  plugin: PluginStep;
+  index: number;
+  plugins: StepPlugin[];
+  loading: boolean;
+  vaultNames: string[];
+  onChange: (p: PluginStep) => void;
+  onPickSecret: (name: string) => void;
+}) {
+  const [more, setMore] = useState(false);
+  const owner = plugins.find((p) => p.name === plugin.name);
+  const item = owner?.steps.find((s) => s.name === plugin.step);
+  const settings = plugin.settings ?? {};
+  const chosen = plugin.name ? `${plugin.name}/${plugin.step}` : "";
+  if (!loading && plugins.length === 0 && !plugin.name) {
+    return <p className="mt-4 rounded-xl border border-dashed border-line-strong px-4 py-4 text-sm text-muted">No installed plugin has steps. A server admin can install plugins, like Ansible, in Settings &gt; Plugins.</p>;
+  }
+  // The settings to fill in first: the required ones and those that had a value when the
+  // step was opened. The rest wait under "More settings". A setting stays where it is
+  // while it is typed in.
+  const [filled] = useState(() => new Set(Object.keys(settings).filter((k) => settings[k] !== "")));
+  const first = (item?.settings ?? []).filter((d) => d.required || filled.has(d.key));
+  const rest = (item?.settings ?? []).filter((d) => !first.includes(d));
+  const fieldFor = (d: PluginSettingDef) => (
+    <PluginSettingField key={d.key} def={d} id={`plugin-${index}-${d.key}`} value={settings[d.key] ?? ""} secrets={vaultNames} onChange={(v) => onChange({ ...plugin, settings: { ...settings, [d.key]: v } })} onPickSecret={onPickSecret} />
+  );
+  return (
+    <div className="mt-4 space-y-4">
+      <div>
+        <label className={smallLabel} htmlFor={`plugin-step-${index}`}>
+          Step
+        </label>
+        <select
+          id={`plugin-step-${index}`}
+          required
+          value={chosen}
+          onChange={(e) => {
+            const [name, step] = e.target.value.split("/");
+            onChange({ name: name ?? "", step: step ?? "", settings: {} });
+          }}
+          className={`mt-1.5 ${field}`}
+        >
+          <option value="">Choose a plugin's step</option>
+          {plugins.map((p) => (
+            <optgroup key={p.name} label={p.title}>
+              {p.steps.map((s) => (
+                <option key={s.name} value={`${p.name}/${s.name}`}>
+                  {p.title}: {s.title}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+          {plugin.name && !item && <option value={chosen}>{chosen} (not installed)</option>}
+        </select>
+        {item && (
+          <p className="mt-1.5 text-xs text-muted">
+            {item.description} {item.scope === "group" ? "It runs once for the hosts that go together in the rollout: all of them when they run all at once, each batch, or one host at a time." : "It runs once for each host."} The plugin's program runs
+            on the OpSkills server.
+          </p>
+        )}
+        {plugin.name && !item && !loading && <ErrorNote>{owner ? `${owner.title} has no step called ${plugin.step}.` : `The plugin ${plugin.name} isn't installed. A server admin can install it in Settings > Plugins.`}</ErrorNote>}
+      </div>
+      {item && (first.length > 0 || rest.length > 0 || item.bridge) && (
+        <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-2/60 p-4 sm:grid-cols-2">
+          {first.map(fieldFor)}
+          {item.bridge && (
+            <label className="flex items-start gap-3 text-sm sm:col-span-2">
+              <input type="checkbox" checked={!!plugin.all_hosts} onChange={(e) => onChange({ ...plugin, all_hosts: e.target.checked || undefined })} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+              <span>
+                Reach every host of the workspace
+                <span className="block text-xs text-muted">The step still runs for this runbook's hosts, but it can also reach the workspace's other hosts, for example to hand a task to a load balancer. Off, it reaches only the hosts it runs for.</span>
+              </span>
+            </label>
+          )}
+          {rest.length > 0 && (
+            <div className="sm:col-span-2">
+              <button type="button" onClick={() => setMore((m) => !m)} aria-expanded={more} className="flex items-center gap-1.5 text-xs font-medium text-muted hover:text-ink">
+                <ChevronDown className={cx("size-3.5 transition-transform", more && "rotate-180")} /> More settings ({rest.length})
+              </button>
+            </div>
+          )}
+          {more && rest.map(fieldFor)}
+          <p className="text-xs text-muted sm:col-span-2">Text settings can use this runbook's values, like {"{{ inputs.x }}"}, and its secrets as {"{{ secrets.NAME }}"}.</p>
+        </div>
+      )}
+    </div>
+  );
 }
 
 /** How a later step reads one of this step's outputs. */
@@ -1096,17 +1268,25 @@ function cleanStep(step: Step): Step {
       .map(Number);
     if (expect.length) http.expect = expect;
     if (h.follow_redirects) http.follow_redirects = true;
-    return { ...s, run: "", copy: undefined, call: undefined, approval: undefined, http };
+    return { ...s, run: "", copy: undefined, call: undefined, approval: undefined, plugin: undefined, http };
+  }
+  if (kind === "plugin") {
+    const p = s.plugin!;
+    const settings = Object.fromEntries(Object.entries(p.settings ?? {}).filter(([, v]) => v.trim() !== ""));
+    const plugin: PluginStep = { name: p.name, step: p.step };
+    if (Object.keys(settings).length) plugin.settings = settings;
+    if (p.all_hosts) plugin.all_hosts = true;
+    return { ...s, run: "", copy: undefined, call: undefined, approval: undefined, http: undefined, plugin };
   }
   if (kind === "copy") {
     const c = s.copy!;
     const copy: CopyStep = c.secret !== undefined ? { to: c.to, secret: c.secret } : { to: c.to, content: c.content ?? "" };
     if (c.mode?.trim()) copy.mode = c.mode.trim();
-    return { ...s, run: "", call: undefined, approval: undefined, http: undefined, copy };
+    return { ...s, run: "", call: undefined, approval: undefined, http: undefined, plugin: undefined, copy };
   }
   if (kind === "call") {
     const inputs = Object.fromEntries(Object.entries(s.call!.inputs).filter(([, v]) => v !== ""));
-    return { ...s, run: "", copy: undefined, approval: undefined, http: undefined, call: { runbook: s.call!.runbook, inputs } };
+    return { ...s, run: "", copy: undefined, approval: undefined, http: undefined, plugin: undefined, call: { runbook: s.call!.runbook, inputs } };
   }
   if (kind === "approval") {
     const a = s.approval!;
@@ -1118,7 +1298,7 @@ function cleanStep(step: Step): Step {
     // Approval steps don't retry, continue on error or take a step timeout.
     return { name: s.name, run: "", approval };
   }
-  return { ...s, copy: undefined, call: undefined, approval: undefined, http: undefined };
+  return { ...s, copy: undefined, call: undefined, approval: undefined, http: undefined, plugin: undefined };
 }
 
 export function RunbookEditor({ id, template }: { id?: string; template?: string }) {
@@ -1133,6 +1313,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const vault = useData(() => api.secrets(), []);
+  const stepPlugins = useData(() => api.stepPlugins(), []);
   const others = useData(() => api.runbooks(), []);
   const [workspaceOf, setWorkspaceOf] = useState<string>();
   useFollowWorkspace(workspaceOf);
@@ -1358,6 +1539,27 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                   onChange={(copy) => setStep(i, { copy })}
                   onPickSecret={(name) => setInput((s) => (s.secrets.includes(name) ? s : { ...s, secrets: [...s.secrets, name] }))}
                 />
+              )}
+              {step.plugin && (
+                <PluginFields
+                  key={`${step.plugin.name}/${step.plugin.step}`}
+                  plugin={step.plugin}
+                  index={i}
+                  plugins={stepPlugins.data ?? []}
+                  loading={stepPlugins.loading}
+                  vaultNames={[...new Set([...(vault.data ?? []).map((s) => s.name), ...input.secrets])]}
+                  onChange={(plugin) => setStep(i, { plugin })}
+                  onPickSecret={(name) => setInput((s) => (s.secrets.includes(name) ? s : { ...s, secrets: [...s.secrets, name] }))}
+                />
+              )}
+              {step.plugin && (
+                <OutputHint step={step} index={i}>
+                  {(ref) => (
+                    <>
+                      A value the plugin hands on is read by later steps like any step's, as <code className={mono}>{ref("name")}</code>.
+                    </>
+                  )}
+                </OutputHint>
               )}
               {step.call && <CallFields call={step.call} index={i} runbooks={(others.data ?? []).filter((r) => r.id !== id)} onChange={(call) => setStep(i, { call })} />}
               {step.call && (

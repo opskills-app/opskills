@@ -490,7 +490,7 @@ export function RunDetail({ id }: { id: string }) {
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{s.name}</span>
                         <span className="block truncate font-mono text-[11px] text-muted">
-                          {s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.http ? `${s.http.method} ${s.http.url}` : s.run.split("\n")[0]}
+                          {s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.http ? `${s.http.method} ${s.http.url}` : s.plugin ? `${s.plugin.name}: ${s.plugin.step}${s.plugin_version ? ` (${s.plugin_version})` : ""}` : s.run.split("\n")[0]}
                         </span>
                       </span>
                       <span className="text-right text-xs text-muted tabular-nums">
