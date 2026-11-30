@@ -74,7 +74,7 @@ export function PluginsCard() {
     <Card className="mb-4">
       <CardHeader
         title="Plugins"
-        hint="Programs that add to OpSkills, like inventory sources for cloud providers. They run on this server, so only server admins install them; workspace Admins then use them in inventory sources."
+        hint="Programs that add to OpSkills: inventory sources, like one for a cloud provider, and steps for runbooks, like Ansible. Only server admins install them; workspace Admins then use them in inventory sources, and Editors in runbook steps."
         action={
           <span className="flex gap-2">
             <Button onClick={() => fileInput.current?.click()} disabled={busy !== null} title="Install a plugin file (.tar.gz), for servers without internet access or your own plugins">
