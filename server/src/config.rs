@@ -161,6 +161,9 @@ pub struct Audit {
 pub struct Runs {
     /// How many runs may execute at the same time; others wait in the queue.
     pub max_concurrent: usize,
+    /// On a stop signal, how long to wait for the runs that are going before stopping,
+    /// in seconds. Nothing new starts meanwhile. 0 stops at once.
+    pub stop_wait_seconds: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -191,7 +194,7 @@ impl Default for Audit {
 
 impl Default for Runs {
     fn default() -> Self {
-        Self { max_concurrent: 4 }
+        Self { max_concurrent: 4, stop_wait_seconds: 0 }
     }
 }
 
@@ -265,6 +268,9 @@ fn apply_env(cfg: &mut Config, get: impl Fn(&str) -> Option<String>) -> Result<(
     if let Some(v) = get("OPSKILLS_RUNS__MAX_CONCURRENT") {
         cfg.runs.max_concurrent = v.parse().context("OPSKILLS_RUNS__MAX_CONCURRENT must be a whole number")?;
     }
+    if let Some(v) = get("OPSKILLS_RUNS__STOP_WAIT_SECONDS") {
+        cfg.runs.stop_wait_seconds = v.parse().context("OPSKILLS_RUNS__STOP_WAIT_SECONDS must be a whole number of seconds")?;
+    }
     let some = |v: String| Some(v).filter(|s| !s.is_empty());
     if let Some(v) = get("OPSKILLS_EMAIL__SMTP_HOST") {
         cfg.email.smtp_host = some(v);
@@ -337,6 +343,7 @@ pub(crate) fn validate(cfg: &Config) -> Result<()> {
     );
     anyhow::ensure!((1..=720).contains(&cfg.auth.session_hours), "auth.session_hours must be 1 to 720");
     anyhow::ensure!((1..=64).contains(&cfg.runs.max_concurrent), "runs.max_concurrent must be 1 to 64");
+    anyhow::ensure!(cfg.runs.stop_wait_seconds <= 86_400, "runs.stop_wait_seconds must be at most 86400 (one day)");
     anyhow::ensure!(
         (1..=MAX_AUDIT_RETENTION_DAYS).contains(&cfg.audit.retention_days),
         "audit.retention_days must be 1 to {MAX_AUDIT_RETENTION_DAYS}"

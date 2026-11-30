@@ -78,6 +78,7 @@ async fn start_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
 /// in memory for the run), pick the hosts and hand it to the executor. Used by the
 /// API, schedules and webhooks.
 pub fn start_runbook(st: &AppState, rb: &Runbook, given: &serde_json::Map<String, serde_json::Value>, by: &By, trigger: &str) -> ApiResult<Run> {
+    check_not_paused(st, &rb.workspace)?;
     check_on(rb)?;
     let values = st.executor.prepare(rb, given).map_err(|e| match e {
         StartError::BadInput(m) => ApiError::new(StatusCode::BAD_REQUEST, m),
@@ -199,6 +200,7 @@ fn command_summary(command: &str) -> String {
 /// Run a command now, without a runbook: on the hosts given, as a run like any other.
 async fn run_adhoc(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Extension(InWorkspace(ws)): Extension<InWorkspace>, body: String) -> ApiResult<Response> {
     let input: AdhocInput = serde_json::from_str(&body).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid request: {e}")))?;
+    check_not_paused(&st, &ws)?;
     let rb = adhoc_runbook(&st, &ws, input)?;
     let values = st.executor.prepare(&rb, &serde_json::Map::new()).map_err(|e| match e {
         StartError::BadInput(m) => ApiError::new(StatusCode::BAD_REQUEST, m),
@@ -216,6 +218,78 @@ async fn run_adhoc(State(st): State<Arc<AppState>>, Extension(user): Extension<C
     let detail = format!("on {} host{}: {}", run.hosts.len(), if run.hosts.len() == 1 { "" } else { "s" }, command_summary(&rb.steps[0].run));
     audit::record(&st, &by, Some(&ws), "run.adhoc", Some(AuditTarget::new("run", &run.id, &rb.name)), Some(detail));
     Ok((StatusCode::CREATED, Json(run)).into_response())
+}
+
+/// Nothing new starts while new runs are paused for the server or the workspace, or
+/// while the server is stopping. Runs already going are not asked.
+fn check_not_paused(st: &AppState, workspace: &str) -> ApiResult<()> {
+    match st.pauses.blocking(workspace) {
+        Some(why) => Err(ApiError::new(StatusCode::SERVICE_UNAVAILABLE, why.message())),
+        None => Ok(()),
+    }
+}
+
+/// What the last stop left unfinished. A run that was queued and had not begun is
+/// queued again, as it was; every other one ends as failed. Returns how many of each.
+pub fn recover_interrupted(st: &Arc<AppState>) -> anyhow::Result<(usize, usize)> {
+    // At a start nothing is going yet; a run this server has going is never touched.
+    let going = st.executor.active_runs();
+    let mut runs = st.store.interrupted_runs()?;
+    runs.retain(|run| !going.contains(&run.id));
+    // In the order they were started, so they queue as they did.
+    runs.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    let (mut requeued, mut failed) = (0, 0);
+    for run in runs {
+        match values_again(st, &run) {
+            Ok(values) => {
+                tracing::info!(run_id = %run.id, runbook = %run.runbook_name, "a run queued before the last stop waits again");
+                st.executor.start(run, values, false)?;
+                requeued += 1;
+            }
+            Err(why) => {
+                st.store.fail_interrupted_run(run, &why)?;
+                failed += 1;
+            }
+        }
+    }
+    Ok((requeued, failed))
+}
+
+/// What a run left queued needs to start after all, or why it can't: a run holds its
+/// secrets and input values only in memory, so they are read again from its runbook.
+fn values_again(st: &AppState, run: &Run) -> Result<crate::executor::RunValues, String> {
+    if run.status != Status::Queued || run.started_at.is_some() || run.parent.is_some() {
+        return Err("The server stopped while this run was in progress.".into());
+    }
+    const BEFORE: &str = "The server stopped before this run started";
+    let rb = match &run.adhoc {
+        Some(adhoc) => adhoc_runbook(
+            st,
+            &run.workspace,
+            AdhocInput {
+                command: run.steps.first().map(|s| s.run.clone()).unwrap_or_default(),
+                name: run.runbook_name.clone(),
+                targets: adhoc.targets.clone(),
+                timeout_seconds: Some(run.timeout_seconds),
+                run_timeout_seconds: run.run_timeout_seconds,
+                rollout: run.rollout,
+                secrets: run.secrets.clone(),
+            },
+        )
+        .map_err(|e| format!("{BEFORE}, and it can't start now: {}", e.detail()))?,
+        None => {
+            let rb = st.store.runbook(&run.runbook_id).map_err(|e| format!("{BEFORE}, and its runbook couldn't be read: {e}"))?.ok_or_else(|| format!("{BEFORE}, and its runbook was deleted since."))?;
+            if rb.updated_at > run.created_at {
+                return Err(format!("{BEFORE}, and its runbook was changed since. Start it again."));
+            }
+            rb
+        }
+    };
+    if rb.inputs.iter().any(|d| d.kind == crate::model::InputKind::Secret) {
+        return Err(format!("{BEFORE}, and the values of secret inputs are not kept. Start it again."));
+    }
+    let given = run.inputs.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
+    st.executor.prepare(&rb, &given).map_err(|e| format!("{BEFORE}, and it can't start now: {e}"))
 }
 
 /// A runbook that's turned off starts nothing.
@@ -396,6 +470,7 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
     if !earlier.status.is_finished() {
         return Err(conflict("This run is still going. Retry it after it ends."));
     }
+    check_not_paused(&st, &earlier.workspace)?;
     let rb = match &earlier.adhoc {
         // An ad hoc run is its own definition, and running it again takes the role
         // running it the first time took.

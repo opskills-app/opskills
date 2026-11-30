@@ -7,6 +7,7 @@ import { MIN_PASSWORD } from "./ChangePassword";
 import { PluginsCard } from "./Plugins";
 import { size, timeAgo } from "../format";
 import { describeRetention, RetentionForm } from "../components/Retention";
+import { PauseCard } from "../components/Pause";
 import { Avatar, Button, Card, CardHeader, cx, ErrorNote, Modal, PageHeader } from "../components/ui";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
@@ -1372,11 +1373,13 @@ export function SettingsPage() {
       <AccountCard />
       <ApiTokensCard />
       <ThisWorkspaceCard />
+      <PauseCard scope="workspace" />
       <RunHistoryCard />
       <MembersCard />
       <RolesCard />
       {serverAdmin && (
         <>
+          <PauseCard scope="server" />
           <WorkspacesCard />
           <UsersCard />
           <AllTokensCard />

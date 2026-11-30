@@ -11,6 +11,10 @@ Group=opskills
 ExecStart=/usr/bin/opskills serve --config /etc/opskills/opskills.toml
 Restart=on-failure
 RestartSec=2s
+# A stop tells only the server. With runs.stop_wait_seconds it then waits for the runs
+# that are going, so their commands must not be stopped along with it. What is left
+# when the server has exited is ended. Raise TimeoutStopSec above the wait.
+KillMode=mixed
 UMask=0077
 
 # Sandboxing. These limits also apply to the commands runbooks run.

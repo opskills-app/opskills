@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.27.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.28.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.27.0
+  opskills/opskills:0.28.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -48,8 +48,8 @@ walks through each, with upgrades, backups and troubleshooting.
 - **Automation:** schedules, webhooks, API tokens, and notifications by email or chat.
 - **Teams:** workspaces, users with roles, single sign-on with your identity provider,
   an audit log and an encrypted vault.
-- **Operations:** live output with search, run history, Prometheus metrics, and output
-  in S3-compatible storage.
+- **Operations:** live output with search, run history, Prometheus metrics, output in
+  S3-compatible storage, and a pause for new runs, so an upgrade cuts nothing off.
 
 ## Documentation
 
@@ -64,6 +64,7 @@ Every document, by subject: [docs/README.md](docs/README.md). The short version:
 | Add hosts with the agent, over SSH, or from an inventory | [docs/hosts.md](docs/hosts.md), [docs/ssh.md](docs/ssh.md), [docs/inventory.md](docs/inventory.md) |
 | Set up people, workspaces and single sign-on | [docs/users.md](docs/users.md), [docs/workspaces.md](docs/workspaces.md), [docs/sign-in.md](docs/sign-in.md) |
 | Keep secrets | [docs/vault.md](docs/vault.md) |
+| Pause new runs before an upgrade or during a freeze | [docs/maintenance.md](docs/maintenance.md) |
 | See what happened | [docs/audit.md](docs/audit.md), [docs/history.md](docs/history.md), [docs/metrics.md](docs/metrics.md), [docs/output-storage.md](docs/output-storage.md) |
 | Install plugins | [docs/plugins.md](docs/plugins.md) |
 | Call the API | [docs/api.md](docs/api.md) |

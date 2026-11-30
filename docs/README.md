@@ -52,6 +52,7 @@ API where there is one.
 
 | Document | What it covers |
 |---|---|
+| [Pause new runs, and stop the server safely](maintenance.md) | Pausing new runs for the server or one workspace, what a pause does, upgrading without losing runs, what a stop does to runs, letting the server wait when it stops |
 | [Metrics](metrics.md) | Prometheus metrics: turning them on, scraping, what is measured, useful queries |
 | [API](api.md) | Calling the HTTP API with a token, how API changes are handled, the list of endpoints |
 | [Security](security.md) | The security model: what to decide before opening it to a network, signing in, roles, the vault, hosts and agents, the web app |

@@ -32,6 +32,9 @@ A workspace can be deleted when it has no runbooks, no vault secrets and no host
 its own. Its run history is deleted with it, its members leave it, and hosts it shared
 with other workspaces stay in those.
 
+A workspace's Admins can [pause new runs](maintenance.md) in it, for a change freeze or
+an incident, without touching other workspaces.
+
 ## Members
 
 A workspace's Admins manage who's in it under **Settings > Members**: add an existing

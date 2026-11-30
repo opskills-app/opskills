@@ -138,6 +138,10 @@ impl Metrics {
         for ((ws, status), v) in &gauges.active_runs {
             sample(o, "opskills_runs_active", &[("workspace", ws), ("status", status)], *v);
         }
+        family(o, "opskills_paused", "gauge", "Whether new runs are paused on the whole server (1) or not (0).");
+        sample(o, "opskills_paused", &[], u64::from(gauges.paused));
+        family(o, "opskills_paused_workspaces", "gauge", "Workspaces where new runs are paused on their own.");
+        sample(o, "opskills_paused_workspaces", &[], gauges.paused_workspaces);
         family(o, "opskills_hosts", "gauge", "Hosts by how steps reach them (agent, ssh, listed) and whether they're online.");
         for ((reach, online), v) in &gauges.hosts {
             sample(o, "opskills_hosts", &[("reach", reach), ("online", tf(*online))], *v);
@@ -192,6 +196,10 @@ pub struct Gauges {
     pub agent_polls: u64,
     /// workspace, failing
     pub sources: BTreeMap<(String, bool), u64>,
+    /// New runs are paused on the whole server.
+    pub paused: bool,
+    /// How many workspaces are paused on their own.
+    pub paused_workspaces: u64,
 }
 
 /// `{a="x",b="y"}`, with values escaped as the text format requires.
@@ -221,7 +229,13 @@ fn labels(pairs: &[(&str, &str)]) -> String {
 /// Read the gauges: active runs, hosts, agents waiting and inventory sources.
 pub fn gauges(st: &crate::web::AppState) -> Gauges {
     use crate::inventory::Reach;
-    let mut g = Gauges { started_unix: st.started_unix, agent_polls: st.hub.polls() as u64, ..Default::default() };
+    let mut g = Gauges {
+        started_unix: st.started_unix,
+        agent_polls: st.hub.polls() as u64,
+        paused: st.pauses.server().is_some(),
+        paused_workspaces: st.pauses.paused_workspaces() as u64,
+        ..Default::default()
+    };
     for id in st.executor.active_runs() {
         if let Ok(Some(run)) = st.store.run(&id)
             && !run.status.is_finished()
