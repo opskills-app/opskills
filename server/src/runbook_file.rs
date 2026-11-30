@@ -240,10 +240,14 @@ fn step(s: &Step, names: &Names) -> Value {
         h.flag("follow_redirects", *follow_redirects);
         m.put("http", h.done());
     }
-    if let Some(PluginStep { name, step, settings, all_hosts }) = plugin {
+    if let Some(PluginStep { name, step, settings, all_hosts, on }) = plugin {
         let mut p = Map::default();
         p.put("name", text(name));
         p.put("step", text(step));
+        // The host the plugin runs on goes by its name, like a targeted host.
+        if let Some(host) = on {
+            p.put("on", text(&names.host_out(host)));
+        }
         p.pairs("settings", settings);
         p.flag("all_hosts", *all_hosts);
         m.put("plugin", p.done());
@@ -469,6 +473,13 @@ pub fn resolve(input: &mut RunbookInput, names: &Names, without_missing_hosts: b
             match names.runbook_in(&slug) {
                 Some(id) => call.runbook = id,
                 None => problems.push(format!("Step {}: it calls the runbook {slug}, which is neither in this workspace nor among these files.", i + 1)),
+            }
+        }
+        // The host a plugin's step runs its program on is named like a targeted host.
+        if let Some(on) = step.plugin.as_mut().and_then(|p| p.on.as_mut()) {
+            match names.host_in(on.trim()) {
+                Ok(id) => *on = id,
+                Err(why) => problems.push(format!("Step {}: the plugin is to run on a host, but {why}", i + 1)),
             }
         }
     }

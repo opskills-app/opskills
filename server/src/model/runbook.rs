@@ -284,6 +284,10 @@ pub struct PluginStep {
     /// workspace, not only the hosts it runs for.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_hosts: bool,
+    /// The enrolled host the plugin's program runs on, by id. Left out, it runs on the
+    /// OpSkills server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
 }
 
 impl PluginStep {
@@ -295,6 +299,10 @@ impl PluginStep {
         self.step = self.step.trim().to_string();
         validate_plugin_name(&self.name)?;
         validate_plugin_name(&self.step).map_err(|_| format!("{:?} is not the name of a plugin's step.", self.step))?;
+        self.on = self.on.take().map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
+        if self.on.as_ref().is_some_and(|h| h.chars().count() > 100 || h.chars().any(char::is_control)) {
+            return Err("the host to run the plugin on isn't a host's id.".into());
+        }
         if self.settings.len() > 50 {
             return Err("a plugin step takes at most 50 settings.".into());
         }

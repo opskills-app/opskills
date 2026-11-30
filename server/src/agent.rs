@@ -14,7 +14,7 @@ use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, watch};
 
-use crate::executor::{base_env, run_command};
+use crate::executor::base_env;
 use crate::hub::{AgentInfo, End, Job, JobEnd, OutLine};
 
 const DEFAULT_CONFIG: &str = "/etc/opskills-agent/agent.toml";
@@ -424,12 +424,22 @@ async fn execute(client: &Arc<Client>, job: &Job, workdir: &Path) -> JobEnd {
         return JobEnd::not_run(format!("Could not create the working directory on the host: {err}"));
     }
     let mut env = base_env(workdir, &job.run_id, job.step);
+    // The server as this agent reaches it, for a plugin's program that calls it back.
+    env.push(("OPSKILLS_AGENT_SERVER".into(), client.server.clone()));
     env.extend(job.env.iter().cloned());
+    // A step can come with input for its command: a plugin's program gets its document.
+    let input = match job.stdin.as_deref().map(|s| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, s)) {
+        Some(Ok(bytes)) => Some(bytes),
+        Some(Err(_)) => return JobEnd::not_run("The agent couldn't read the step's input."),
+        None => None,
+    };
     let (line_tx, line_rx) = mpsc::unbounded_channel::<OutLine>();
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
     let forwarder = tokio::spawn(forward(client.clone(), job.id.clone(), line_rx, cancel_tx));
     let timeout = Duration::from_secs(job.timeout_seconds.max(1));
-    let end = run_command(&job.command, workdir, &env, timeout, &mut cancel_rx, |stream, line| {
+    let mut cmd = tokio::process::Command::new("/bin/sh");
+    cmd.arg("-c").arg(&job.command).current_dir(workdir).env_clear().envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    let end = crate::executor::run_process(cmd, input, timeout, &mut cancel_rx, |stream, line| {
         let _ = line_tx.send(OutLine { stream: stream.into(), line });
     })
     .await;

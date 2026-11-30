@@ -66,7 +66,7 @@ impl Given<'_> {
 /// its secrets are there for the workspace, and that its hosts exist in it.
 pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored: Option<&Runbook>, given: &Given) -> ApiResult<RunbookInput> {
     let mut input = input.validate_against(stored).map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
-    check_plugin_steps(st, &mut input)?;
+    check_plugin_steps(st, ws, &mut input)?;
     // Every secret a reference can stand for must be there for this workspace, for
     // every choice of the inputs that pick its folders.
     for reference in &input.secrets {
@@ -107,7 +107,7 @@ pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored
 /// settings fit what its manifest says, and a secret setting names one of the runbook's
 /// own secrets. Any Editor may use any installed plugin: a server admin vetted it when
 /// installing it.
-fn check_plugin_steps(st: &AppState, input: &mut RunbookInput) -> ApiResult<()> {
+fn check_plugin_steps(st: &AppState, ws: &str, input: &mut RunbookInput) -> ApiResult<()> {
     if !input.steps.iter().any(|s| s.plugin.is_some()) {
         return Ok(());
     }
@@ -128,6 +128,16 @@ fn check_plugin_steps(st: &AppState, input: &mut RunbookInput) -> ApiResult<()> 
             })
         })?;
         item.check_settings(&p.manifest.title, &mut plugin.settings, true).map_err(|e| bad(format!("Step {n}: {e}")))?;
+        // Where the plugin's program runs: here, or on an enrolled host of the workspace.
+        if let Some(on) = &plugin.on {
+            let host = crate::inventory::workspace_hosts(st, ws)?.into_iter().find(|h| &h.host.id == on);
+            match host {
+                Some(h) if h.reach == crate::inventory::Reach::Agent => {}
+                Some(h) => return Err(bad(format!("Step {n}: {} has no agent, and a plugin runs on the OpSkills server or on a host with the agent.", h.host.name))),
+                None if on == LOCAL_HOST_ID => plugin.on = None,
+                None => return Err(bad(format!("Step {n}: there is no host with id {on} in this workspace to run the plugin on."))),
+            }
+        }
         if plugin.all_hosts && !item.bridge {
             return Err(bad(format!("Step {n}: {} doesn't reach hosts through OpSkills, so it can't be given every host of the workspace.", item.title)));
         }

@@ -41,7 +41,8 @@ pub struct Job {
     /// remove the folder after any failed step.
     #[serde(default)]
     pub keep_on_failure: bool,
-    /// Bytes for the command's standard input, base64. Agents from 0.32.
+    /// Bytes for the command's standard input, base64. Agents from 0.32 give them to a
+    /// call, agents from 0.33 to a step too.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stdin: Option<String>,
     /// A call, not a step: run the command in the agent's home folder and send back
@@ -53,6 +54,10 @@ pub struct Job {
 
 /// The first agent version that can answer a call (`Job::raw`).
 pub const CALLS_SINCE: (u64, u64, u64) = (0, 32, 0);
+
+/// The first agent version that can run a plugin's program: a step with input for the
+/// program, and the server's address as the agent knows it in the step's environment.
+pub const PLUGINS_SINCE: (u64, u64, u64) = (0, 33, 0);
 
 /// What a command wrote, as it wrote it.
 #[derive(Clone, Debug, Default, PartialEq)]

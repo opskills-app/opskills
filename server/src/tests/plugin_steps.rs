@@ -458,3 +458,127 @@ async fn a_cancel_reaches_the_hosts_waiting_for_their_group() {
     assert!(!lines.iter().any(|l| l.starts_with("deploying to")), "{lines:#?}");
     assert_eq!(lines.iter().filter(|l| *l == "Waiting for the other hosts of this group to reach this step.").count(), 2, "{lines:#?}");
 }
+
+/// Enroll a host whose agent reports `version` and `arch`; its id and its credential.
+async fn enroll_agent(s: &TestServer, c: &str, name: &str, version: &str, arch: &str) -> (String, String, Value) {
+    let t = call(&s.app, "POST", "/api/v1/hosts/enrollment-tokens", None, Some(c), true).await;
+    let token = t.json()["token"].as_str().unwrap().to_string();
+    let info = json!({"hostname": format!("{name}.internal"), "os": "Debian GNU/Linux 13 (trixie)", "arch": arch, "version": version});
+    let r = agent_call(&s.app, "/api/v1/agent/enroll", json!({"token": token, "info": info, "name": name, "tags": ["control"]}), None).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let id = r.json()["host_id"].as_str().unwrap().to_string();
+    let auth = format!("Bearer {id}.{}", r.json()["secret"].as_str().unwrap());
+    // The version it reports with its polls is the one the server goes by.
+    let _ = tokio::time::timeout(Duration::from_millis(200), agent_call(&s.app, "/api/v1/agent/poll", info.clone(), Some(&auth))).await;
+    (id, auth, info)
+}
+
+#[tokio::test]
+async fn a_plugins_step_can_run_on_an_enrolled_host_instead_of_the_server() {
+    use base64::Engine;
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let s = server();
+    let c = sign_in(&s).await;
+    install(&s, &c, MANIFEST).await;
+    assert_eq!(add_secret(&s, &c, "API_TOKEN", "t0ken-value-99").await.status, StatusCode::CREATED);
+    // The plugin is installed here for this server's kind of machine; the host is the same kind.
+    let platform = crate::plugins::platform();
+    let arch = platform.rsplit('-').next().unwrap();
+    let (ctl, auth, info) = enroll_agent(&s, &c, "ctl", "0.33.0", arch).await;
+    let poll = || agent_call(&s.app, "/api/v1/agent/poll", info.clone(), Some(&auth));
+    let (app, credential) = (&s.app, auth.as_str());
+    let finish = |job: &Value, body: Value| {
+        let path = format!("/api/v1/agent/jobs/{}/finish", job["id"].as_str().unwrap());
+        async move { assert_eq!(agent_call(app, &path, body, Some(credential)).await.status, StatusCode::NO_CONTENT) }
+    };
+    let ended = |code: i64, out: &str| json!({"end": "exited", "exit_code": code, "error": null, "stdout": b64.encode(out), "stderr": ""});
+
+    let mut step = greet(json!({"WHO": "x", "TOKEN": "API_TOKEN"}));
+    step["plugin"]["on"] = json!(ctl);
+    let rb = create(&s, &c, json!({"name": "Elsewhere", "secrets": ["API_TOKEN"], "steps": [step, {"name": "After", "run": "echo got {{ steps.greet.outputs.greeting }}"}]})).await;
+    let run = start(&s, &c, &rb).await;
+
+    // First the server asks the host whether it has this build of the plugin.
+    let job = poll().await.json();
+    let command = job["command"].as_str().unwrap().to_string();
+    assert!(job["raw"] == true && command.starts_with("d=\"$HOME/.opskills/plugins\"/'tools@1.0.0-") && command.ends_with("test -x \"$d\"/'tools'"), "{job}");
+    let folder = command.split('\'').nth(1).unwrap().to_string();
+    let there = format!("/root/.opskills/plugins/{folder}");
+    finish(&job, ended(1, &there)).await;
+    // It doesn't, so the plugin's folder comes as an archive, to be unpacked into place.
+    let job = poll().await.json();
+    let put = job["command"].as_str().unwrap();
+    assert!(job["raw"] == true && put.contains("tar -xzf - -C \"$t\"") && put.contains("mv \"$t\" \"$d\"") && put.contains("\"$p\"/'tools'@*"), "{put}");
+    let archive = b64.decode(job["stdin"].as_str().unwrap()).unwrap();
+    let mut unpacked = tar::Archive::new(flate2::read::GzDecoder::new(archive.as_slice()));
+    let mut files: Vec<(String, u32)> = unpacked.entries().unwrap().map(|e| e.unwrap()).map(|e| (e.path().unwrap().display().to_string(), e.header().mode().unwrap())).collect();
+    files.sort();
+    assert_eq!(files, [("opskills-plugin.toml".to_string(), 0o644), ("tools".to_string(), 0o755)]);
+    finish(&job, ended(0, "")).await;
+    // Then the program runs there like a step: its document on its input, its settings
+    // and its secret in the environment, the plugin's folder at hand.
+    let job = poll().await.json();
+    assert_eq!(job["command"], format!("OPSKILLS_BRIDGE_URL=\"$OPSKILLS_AGENT_SERVER\" OPSKILLS_PLUGIN_DIR='{there}' exec '{there}'/'tools' 'greet'"), "{job}");
+    assert!(job["raw"].is_null() && job["last"] == true && job["run_id"].as_str().unwrap().starts_with(&format!("{run}-")) && job["run_id"] != json!(run), "{job}");
+    let env: std::collections::BTreeMap<String, String> = job["env"].as_array().unwrap().iter().map(|p| (p[0].as_str().unwrap().to_string(), p[1].as_str().unwrap().to_string())).collect();
+    assert_eq!((env["OPSKILLS_CONFIG_WHO"].as_str(), env["OPSKILLS_CONFIG_TOKEN"].as_str(), env["OPSKILLS_CONFIG_TIMES"].as_str(), env["OPSKILLS_RUN_ID"].as_str(), env["OPSKILLS_HOST_NAME"].as_str()), ("x", "t0ken-value-99", "1", run.as_str(), "OpSkills server"));
+    // Nothing of the server's own machine goes along.
+    assert!(!env.contains_key("PATH") && !env.contains_key("HOME") && !env.contains_key("OPSKILLS_PLUGIN_DIR") && !env.contains_key("CARGO_PKG_NAME"), "{env:?}");
+    let doc: Value = serde_json::from_slice(&b64.decode(job["stdin"].as_str().unwrap()).unwrap()).unwrap();
+    assert_eq!((doc["step"]["provides"].as_str(), doc["hosts"][0]["kind"].as_str(), doc["settings"]["WHO"].as_str()), (Some("greet"), Some("server"), Some("x")), "{doc}");
+    let id = job["id"].as_str().unwrap();
+    let lines = json!({"lines": [{"stream": "stdout", "line": "hello from ctl"}, {"stream": "stdout", "line": "the token is t0ken-value-99"}, {"stream": "stdout", "line": "::output greeting=hi-there"}]});
+    assert_eq!(agent_call(&s.app, &format!("/api/v1/agent/jobs/{id}/output"), lines, Some(&auth)).await.json(), json!({"cancel": false}));
+    finish(&job, json!({"end": "exited", "exit_code": 0, "error": null})).await;
+
+    let done = wait_finished(&s, &c, &run).await;
+    let lines = log_lines(&s, &c, &run).await;
+    assert_eq!(done["status"], "succeeded", "{lines:#?}");
+    for want in ["Acme tools: Greet someone (tools 1.0.0).", "Sending Acme tools 1.0.0 to ctl.", "Running on ctl.", "hello from ctl", "the token is ••••••", "Set output greeting.", "got hi-there"] {
+        assert!(lines.iter().any(|l| l == want), "{want:?} not in {lines:#?}");
+    }
+    assert_eq!(done["steps"][0]["plugin"]["on"], json!(ctl));
+
+    // The next run finds the plugin there and sends nothing.
+    let run = start(&s, &c, &rb).await;
+    let job = poll().await.json();
+    finish(&job, ended(0, &there)).await;
+    let job = poll().await.json();
+    assert!(job["raw"].is_null() && job["command"].as_str().unwrap().contains("exec"), "{job}");
+    finish(&job, json!({"end": "exited", "exit_code": 7, "error": null})).await;
+    let done = wait_finished(&s, &c, &run).await;
+    let lines = log_lines(&s, &c, &run).await;
+    assert_eq!((done["status"].as_str(), done["steps"][0]["exit_code"].as_i64()), (Some("failed"), Some(7)), "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.starts_with("Sending")), "{lines:#?}");
+
+    // In the runbook's file the host goes by its name, and comes back as the same host.
+    let file = call(&s.app, "GET", &format!("/api/v1/runbooks/{rb}/export"), None, Some(&c), false).await.body;
+    assert!(file.contains("      step: greet\n      on: ctl\n"), "{file}");
+    let r = call(&s.app, "POST", "/api/v1/runbooks/import?check=true", Some(json!({"files": [{"name": "elsewhere.yaml", "content": file}]})), Some(&c), true).await;
+    assert!(r.status == StatusCode::OK && r.body.contains("\"unchanged\""), "{}", r.body);
+
+    // What can't be: a host that isn't there, a host without the agent, an agent or a
+    // machine the plugin can't run on.
+    let with_on = |on: Value| {
+        let mut step = greet(json!({"WHO": "x"}));
+        step["plugin"]["on"] = on;
+        json!({"name": format!("On {}", uuid::Uuid::now_v7()), "steps": [step]})
+    };
+    let r = call(&s.app, "POST", "/api/v1/runbooks", Some(with_on(json!("no-such-host"))), Some(&c), true).await;
+    assert!(r.status == StatusCode::BAD_REQUEST && r.body.contains("there is no host with id no-such-host in this workspace to run the plugin on"), "{}", r.body);
+    let r = call(&s.app, "POST", "/api/v1/inventory/sources", Some(json!({"name": "Listed", "type": "static", "hosts": [{"name": "listed-1", "hostname": "listed-1.internal"}]})), Some(&c), true).await;
+    let listed = r.json()["hosts"][0]["id"].as_str().map(str::to_string).or_else(|| r.json()["hosts"][0]["host"]["id"].as_str().map(str::to_string)).unwrap_or_else(|| panic!("{}", r.body));
+    let r = call(&s.app, "POST", "/api/v1/runbooks", Some(with_on(json!(listed))), Some(&c), true).await;
+    assert!(r.status == StatusCode::BAD_REQUEST && r.body.contains("listed-1 has no agent"), "{}", r.body);
+    // The server itself is said by leaving the host out.
+    let r = call(&s.app, "POST", "/api/v1/runbooks", Some(with_on(json!("local"))), Some(&c), true).await;
+    assert!(r.status == StatusCode::CREATED && r.json()["steps"][0]["plugin"]["on"].is_null(), "{}", r.body);
+    for (name, version, arch, want) in [("old", "0.32.0", arch, "The agent on old is version 0.32.0; running a plugin on a host needs 0.33.0 or later"), ("other", "0.33.0", "riscv64", "and other is linux-riscv64: it can't run there")] {
+        let (id, _, _) = enroll_agent(&s, &c, name, version, arch).await;
+        let rb = create(&s, &c, with_on(json!(id))).await;
+        let run = start(&s, &c, &rb).await;
+        let done = wait_finished(&s, &c, &run).await;
+        let lines = log_lines(&s, &c, &run).await;
+        assert!(done["status"] == "failed" && lines.iter().any(|l| l.contains(want)), "{want}: {lines:#?}");
+    }
+}

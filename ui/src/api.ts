@@ -86,6 +86,8 @@ export interface PluginStep {
   settings?: Record<string, string>;
   /** For a step that reaches hosts through OpSkills: every host of the workspace, not only the step's. */
   all_hosts?: boolean;
+  /** The enrolled host the plugin's program runs on, by id; the OpSkills server when left out. */
+  on?: string | null;
 }
 
 export type StepKind = "run" | "copy" | "call" | "http" | "approval" | "plugin";
