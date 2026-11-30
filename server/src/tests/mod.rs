@@ -44,6 +44,7 @@ mod adhoc;
 mod run_timeout;
 mod pause;
 mod runbook_files;
+mod flow;
 mod git_sync;
 mod workspace_archives;
 

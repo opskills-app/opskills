@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_norway::{Mapping, Value};
 
+use crate::model::{Capture, Condition, EndScope, EndStep};
 use crate::model::{
     ApprovalStep, CallStep, CopyStep, FailurePolicy, HttpStep, InputDef, InputKind, LimitAction, Notification, OutputLimit, PluginStep, Rollout, RolloutMode, Runbook, RunbookInput, Schedule, Step,
     Targets, WebhookAuth, WebhookHeader, DEFAULT_STEP_TIMEOUT, LOCAL_HOST_ID, RUNBOOK_FILE_FORMAT,
@@ -193,10 +194,23 @@ fn input(def: &InputDef) -> Value {
 }
 
 fn step(s: &Step, names: &Names) -> Value {
-    let Step { id, name, run, copy, call, approval, http, plugin, timeout_seconds, retries, retry_delay_seconds, continue_on_error } = s;
+    let Step { id, name, run, copy, call, approval, http, plugin, end, when, capture, timeout_seconds, retries, retry_delay_seconds, continue_on_error } = s;
     let mut m = Map::default();
     m.opt_text("id", id);
     m.put("name", text(name));
+    m.list(
+        "when",
+        when.iter()
+            .map(|Condition { value, runbook, op, to }| {
+                let mut c = Map::default();
+                c.opt_text("value", value);
+                c.opt_text("runbook", runbook);
+                c.put("op", word(op));
+                c.text("to", to);
+                c.done()
+            })
+            .collect(),
+    );
     if !run.trim().is_empty() {
         m.put("run", text(run));
     }
@@ -252,6 +266,29 @@ fn step(s: &Step, names: &Names) -> Value {
         p.flag("all_hosts", *all_hosts);
         m.put("plugin", p.done());
     }
+    if let Some(EndStep { status, message, scope }) = end {
+        let mut e = Map::default();
+        e.put("status", word(status));
+        e.text("message", message);
+        if *scope != EndScope::default() {
+            e.put("scope", word(scope));
+        }
+        m.put("end", e.done());
+    }
+    m.list(
+        "capture",
+        capture
+            .iter()
+            .map(|Capture { name, regex, json, shared }| {
+                let mut c = Map::default();
+                c.put("name", text(name));
+                c.opt_text("regex", regex);
+                c.opt_text("json", json);
+                c.flag("shared", *shared);
+                c.done()
+            })
+            .collect(),
+    );
     m.opt_number("timeout_seconds", *timeout_seconds);
     m.number("retries", u64::from(*retries));
     m.number("retry_delay_seconds", *retry_delay_seconds);

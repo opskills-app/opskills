@@ -346,6 +346,15 @@ pub struct Step {
     pub http: Option<HttpStep>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginStep>,
+    /// Ends this host's steps, or the run, here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<EndStep>,
+    /// The step runs only when every one of these holds; otherwise it is skipped.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Condition>,
+    /// Values to take from a command's output when it ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capture: Vec<Capture>,
     /// Overrides the runbook's step timeout. Accepts seconds or a duration like "10m".
     #[serde(default, deserialize_with = "seconds::option::deserialize")]
     pub timeout_seconds: Option<u64>,
@@ -1128,11 +1137,40 @@ impl RunbookInput {
             }
             let known = Known { inputs: &input_names, steps: Some(&earlier), secrets: None };
             let has_command = !step.run.trim().is_empty();
-            let kinds = usize::from(has_command) + usize::from(step.copy.is_some()) + usize::from(step.call.is_some()) + usize::from(step.approval.is_some()) + usize::from(step.http.is_some()) + usize::from(step.plugin.is_some());
+            let kinds = usize::from(has_command)
+                + usize::from(step.copy.is_some())
+                + usize::from(step.call.is_some())
+                + usize::from(step.approval.is_some())
+                + usize::from(step.http.is_some())
+                + usize::from(step.plugin.is_some())
+                + usize::from(step.end.is_some());
             if kinds > 1 {
-                return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, send an HTTP request, wait for approval, or run a plugin's step."));
+                return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, send an HTTP request, wait for approval, run a plugin's step, or end the run."));
             }
-            if let Some(approval) = step.approval.as_mut() {
+            if step.when.len() > MAX_CONDITIONS {
+                return Err(format!("Step {n} can have at most {MAX_CONDITIONS} conditions."));
+            }
+            for condition in step.when.iter_mut() {
+                condition.validate(&known).map_err(|e| format!("Step {n}: {e}"))?;
+            }
+            if !step.capture.is_empty() && !has_command {
+                return Err(format!("Step {n}: only a step that runs a command can capture outputs from what it prints."));
+            }
+            if step.capture.len() > MAX_CAPTURES {
+                return Err(format!("Step {n} can capture at most {MAX_CAPTURES} values."));
+            }
+            for capture in step.capture.iter_mut() {
+                capture.validate().map_err(|e| format!("Step {n}: {e}"))?;
+            }
+            if let Some(dup) = step.capture.iter().enumerate().find_map(|(k, c)| step.capture[..k].iter().any(|o| o.name == c.name && o.shared == c.shared).then_some(&c.name)) {
+                return Err(format!("Step {n} captures {dup} twice."));
+            }
+            if let Some(end) = step.end.as_mut() {
+                if step.retries > 0 || step.continue_on_error || step.timeout_seconds.is_some() {
+                    return Err(format!("Step {n} ends the run, so it can't retry, continue on error or have a timeout."));
+                }
+                end.validate(&known).map_err(|e| format!("Step {n}: {e}"))?;
+            } else if let Some(approval) = step.approval.as_mut() {
                 if step.retries > 0 || step.continue_on_error || step.timeout_seconds.is_some() {
                     return Err(format!("Step {n} waits for approval, so it can't retry, continue on error or have a step timeout; give the approval a timeout instead."));
                 }

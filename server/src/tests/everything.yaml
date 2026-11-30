@@ -72,6 +72,19 @@ steps:
     copy:
       to: /etc/shop/key
       secret: DEPLOY_KEY
+  - name: Nothing to do
+    when:
+      - value: "{{ inputs.version }}"
+        op: equals
+        to: "{{ shared.installed }}"
+      - runbook: drain-web
+        op: not_equals
+        to: running
+      - value: "{{ steps.drain.status }}"
+        op: not_empty
+    end:
+      status: succeeded
+      message: Already at {{ inputs.version }}.
   - id: deploy
     name: Deploy
     run: |
@@ -79,6 +92,12 @@ steps:
       ./deploy.sh "{{ inputs.version }}"
 
       echo "::output url=https://shop.acme.example/{{ inputs.version }}"
+    capture:
+      - name: commit
+        regex: commit ([0-9a-f]{7,40})
+      - name: build
+        json: build.id
+        shared: true
     timeout_seconds: 900
     retries: 2
     retry_delay_seconds: 30
@@ -102,6 +121,14 @@ steps:
     run: curl -fsS {{ steps.deploy.outputs.url }}/health
   - name: Wait for a yes
     approval: {}
+  - name: Stop everything
+    when:
+      - value: "{{ steps.deploy.status }}"
+        op: equals
+        to: failed
+    end:
+      status: failed
+      scope: run
 on_step_failure: finish_then_fail
 timeout_seconds: 300
 run_timeout_seconds: 7200
