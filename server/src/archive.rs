@@ -355,8 +355,20 @@ mod tests {
         assert_eq!(open_secret_values("correct horse battery!", &sealed), Err(NotOpened::WrongPassphrase));
         // Salted: the same values sealed twice are different files.
         assert_ne!(seal_secret_values("correct horse battery", &values).unwrap(), sealed);
-        // A changed file doesn't open, whatever was changed.
-        let flipped = sealed.replace("ciphertext: ", "ciphertext: AAAA");
+        // A changed file doesn't open, whatever was changed. One character of the
+        // ciphertext, wherever its line begins: a value that starts with a digit is quoted.
+        let flipped: String = sealed
+            .lines()
+            .map(|line| match line.strip_prefix("ciphertext: ") {
+                Some(value) => {
+                    let mid = value.len() / 2;
+                    let other = if &value[mid..=mid] == "A" { "B" } else { "A" };
+                    format!("ciphertext: {}{other}{}\n", &value[..mid], &value[mid + 1..])
+                }
+                None => format!("{line}\n"),
+            })
+            .collect();
+        assert_ne!(flipped, sealed);
         assert_eq!(open_secret_values("correct horse battery", &flipped), Err(NotOpened::WrongPassphrase));
         let weaker = sealed.replace("iterations: 1", "iterations: 2");
         assert_eq!(open_secret_values("correct horse battery", &weaker), Err(NotOpened::WrongPassphrase));
