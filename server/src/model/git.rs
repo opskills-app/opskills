@@ -111,6 +111,17 @@ pub fn ssh_host(repository: &str) -> Option<(String, u16)> {
     (!host.is_empty() && !path.is_empty() && !path.starts_with('/') && !authority.contains('/')).then(|| (host.to_string(), 22))
 }
 
+/// A host name as OpSkills takes one in a repository's address: letters, digits, dots,
+/// dashes and underscores, not starting with a dash (which a program could take for an
+/// option), or an IPv6 address in brackets.
+fn plain_host(host: &str) -> bool {
+    let name = host.strip_prefix('[').and_then(|h| h.strip_suffix(']'));
+    match name {
+        Some(v6) => !v6.is_empty() && v6.chars().all(|c| c.is_ascii_hexdigit() || c == ':'),
+        None => !host.is_empty() && !host.starts_with('-') && host.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_')),
+    }
+}
+
 impl GitSync {
     /// How the repository is reached, or why its address can't be used.
     pub fn transport(&self, allow_local: bool) -> Result<Transport, String> {
@@ -127,6 +138,14 @@ impl GitSync {
             if authority.contains('@') {
                 return Err("Leave the user name and token out of the repository's address: choose a token from the vault below instead.".into());
             }
+            // The host, without a port.
+            let host = match authority.rsplit_once(':') {
+                Some((host, port)) if !port.is_empty() && port.chars().all(|c| c.is_ascii_digit()) => host,
+                _ => authority,
+            };
+            if !plain_host(host) {
+                return Err(format!("{host:?} isn't a host name OpSkills takes in a repository's address."));
+            }
             return Ok(Transport::Https);
         }
         if url.starts_with("http://") {
@@ -140,7 +159,8 @@ impl GitSync {
             return Err("The repository must be reached over https:// or SSH (ssh://git@host/path or git@host:path).".into());
         }
         match ssh_host(url) {
-            Some(_) => Ok(Transport::Ssh),
+            Some((host, _)) if plain_host(&host) => Ok(Transport::Ssh),
+            Some((host, _)) => Err(format!("{host:?} isn't a host name OpSkills takes in a repository's address.")),
             None => Err("That doesn't read as a repository's address. Use https://host/path, ssh://git@host/path or git@host:path.".into()),
         }
     }
@@ -273,6 +293,8 @@ mod tests {
             ("ssh://git@git.acme.example/ops/runbooks.git", Transport::Ssh),
             ("ssh://git@git.acme.example:2222/ops/runbooks.git", Transport::Ssh),
             ("git@git.acme.example:ops/runbooks.git", Transport::Ssh),
+            ("https://git.acme.example:8443/ops/runbooks.git", Transport::Https),
+            ("https://10.0.0.5/ops/runbooks.git", Transport::Https),
         ] {
             assert_eq!(sync(url).transport(false), Ok(transport), "{url}");
         }
@@ -288,6 +310,12 @@ mod tests {
             "/srv/git/runbooks.git",
             "--upload-pack=touch /tmp/x",
             "-oProxyCommand=x",
+            "ssh://-oProxyCommand=id/ops/runbooks.git",
+            "ssh://git@-oProxyCommand=id/ops/runbooks.git",
+            "git@-oProxyCommand=id:ops/runbooks.git",
+            "https://-evil/ops/runbooks.git",
+            "https://git.acme.example;id/ops",
+            "git@git.acme.example$(id):ops/runbooks.git",
             "runbooks",
             "https://git.acme.example/a b",
             "https://git.acme.example/a\nb",
