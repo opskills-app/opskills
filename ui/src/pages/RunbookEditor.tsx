@@ -1143,6 +1143,11 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
     if (!from) return;
     api.runbook(from).then(
       (rb) => {
+        // A runbook that comes from Git is changed in Git; a copy of it is one's own.
+        if (rb.git && !copyOf) {
+          go(`runbooks/${rb.id}`);
+          return;
+        }
         setWorkspaceOf(rb.workspace);
         setInput({
           // A copy is a runbook of its own: its slug comes from its new name.

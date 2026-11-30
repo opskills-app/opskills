@@ -290,15 +290,19 @@ export function RunbookDetail({ id }: { id: string }) {
           <>
             {canEdit && (
               <>
-                <Button onClick={remove} aria-label="Delete runbook">
-                  <Trash2 className="size-4" />
-                </Button>
+                {!r.git && (
+                  <Button onClick={remove} aria-label="Delete runbook">
+                    <Trash2 className="size-4" />
+                  </Button>
+                )}
                 <Button onClick={() => go(`runbooks/new/copy-${r.id}`)} title="Start a new runbook from this one">
                   <Copy className="size-3.5" /> Duplicate
                 </Button>
-                <Button onClick={() => go(`runbooks/${r.id}/edit`)}>
-                  <Pencil className="size-3.5" /> Edit
-                </Button>
+                {!r.git && (
+                  <Button onClick={() => go(`runbooks/${r.id}/edit`)}>
+                    <Pencil className="size-3.5" /> Edit
+                  </Button>
+                )}
               </>
             )}
             {canRun && (
@@ -313,6 +317,11 @@ export function RunbookDetail({ id }: { id: string }) {
         <div className="mb-6">
           <ErrorNote>{error ?? deleteError}</ErrorNote>
         </div>
+      )}
+      {r.git && (
+        <p role="note" data-testid="managed-in-git" className="mb-6 rounded-2xl border border-line bg-surface px-5 py-3 text-sm text-ink-2">
+          <b>Managed in Git.</b> This runbook comes from <span className="font-mono text-xs">{r.git.file}</span> in the workspace's repository. Change it there and apply the change under Runbooks; it is read-only here.
+        </p>
       )}
       {r.enabled === false && (
         <p role="status" className="mb-6 rounded-2xl border border-amber-300/60 bg-amber-50 px-5 py-3 text-sm text-amber-900 dark:border-amber-400/30 dark:bg-amber-400/10 dark:text-amber-200">

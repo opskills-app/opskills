@@ -7,6 +7,7 @@ import { MIN_PASSWORD } from "./ChangePassword";
 import { PluginsCard } from "./Plugins";
 import { size, timeAgo } from "../format";
 import { describeRetention, RetentionForm } from "../components/Retention";
+import { GitCard } from "../components/GitSync";
 import { PauseCard } from "../components/Pause";
 import { Avatar, Button, Card, CardHeader, cx, ErrorNote, Modal, PageHeader } from "../components/ui";
 
@@ -1374,6 +1375,7 @@ export function SettingsPage() {
       <ApiTokensCard />
       <ThisWorkspaceCard />
       <PauseCard scope="workspace" />
+      <GitCard />
       <RunHistoryCard />
       <MembersCard />
       <RolesCard />

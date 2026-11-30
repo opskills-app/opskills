@@ -77,6 +77,8 @@ const ACTIONS: Record<ImportItem["action"], { label: string; done: string; tone:
   create: { label: "New", done: "Created", tone: "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/70 dark:text-emerald-300" },
   update: { label: "Changes", done: "Updated", tone: "border-sky-500 bg-sky-500/15 text-sky-700 dark:border-sky-400/70 dark:text-sky-300" },
   unchanged: { label: "No change", done: "No change", tone: "border-line-strong bg-surface-2 text-muted" },
+  turn_off: { label: "Turn off", done: "Turned off", tone: "border-amber-500 bg-amber-500/15 text-amber-700 dark:border-amber-400/70 dark:text-amber-300" },
+  delete: { label: "Delete", done: "Deleted", tone: "border-rose-500 bg-rose-500/15 text-rose-700 dark:border-rose-400/70 dark:text-rose-300" },
   refuse: { label: "Problem", done: "Problem", tone: "border-rose-500 bg-rose-500/15 text-rose-700 dark:border-rose-400/70 dark:text-rose-300" },
 };
 
@@ -96,7 +98,7 @@ function Diff({ text }: { text: string }) {
   );
 }
 
-function ImportRow({ item, done }: { item: ImportItem; done: boolean }) {
+export function ImportRow({ item, done }: { item: ImportItem; done: boolean }) {
   const a = ACTIONS[item.action];
   return (
     <li className="py-3" data-testid="import-item" data-action={item.action}>
