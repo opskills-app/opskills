@@ -65,7 +65,11 @@ machines.
 - Secrets are encrypted with **AES-256-GCM** using the server's own 256-bit key
   (`master.key` in the data directory). Each value has a fresh random nonce and is bound
   to its name. Plaintext is never written to disk or to the log.
-- Values are **write-only**: the API and the web app never show a value again.
+- Values are **write-only**: the API and the web app never show a value again. The one
+  way out is a [workspace archive](workspace-archives.md#with-the-vaults-values) with
+  the vault's values, encrypted with a passphrase (Argon2id, then AES-256-GCM): only a
+  server admin can make one, only signed in to the web app, and each time is recorded.
+  Whoever has that file and its passphrase has the workspace's secrets.
 - A runbook lists the secrets it needs. Each one is an environment variable in the steps
   of that runbook's runs, and nowhere else. For steps on a host, the server sends the
   values to that host's agent with the step and they're never written to the host's disk.

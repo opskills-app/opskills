@@ -46,6 +46,7 @@ API where there is one.
 |---|---|
 | [Users and roles](users.md) | What each role can do, the first admin, adding people, passwords, API tokens |
 | [Workspaces](workspaces.md) | A separate space per team: its runbooks, runs, vault, hosts and members |
+| [Workspace archives](workspace-archives.md) | A workspace as one file: what is in it, taking it to another server or starting a new workspace from it, secrets by name or with their values under a passphrase, what an import does and never does, the files |
 | [Sign-in with your identity provider](sign-in.md) | Single sign-on over OpenID Connect (Okta, Microsoft Entra ID, Google Workspace, Keycloak and others), who can sign in, what to do when it doesn't work |
 | [Vault](vault.md) | Secrets for runbooks: names and folders, using them in steps, shared secrets, who can do what, backups |
 | [Audit log](audit.md) | What is recorded, who did it, finding entries, how long they are kept |

@@ -6,7 +6,9 @@ server admins can share a secret with several workspaces.
 
 - Values are encrypted with **AES-256-GCM** using the server's own key (`master.key` in
   the data directory) and **can't be viewed again** after saving, in the web app or the
-  API.
+  API. The one way a value leaves the server is a
+  [workspace archive](workspace-archives.md#with-the-vaults-values) that a server admin
+  asks to hold them, encrypted with a passphrase.
 - A runbook lists the secrets it needs. Each one is an environment variable in every
   step of its runs, and nowhere else. Steps on a host get the values from the server
   with the step; they're never written to the host's disk.
@@ -45,6 +47,11 @@ On each secret you can:
 - **delete** it, while no runbook or notification uses it.
 
 The list shows which runbooks use each secret, and who changed it last.
+
+A secret can be in the vault by name only, marked as one that **needs a value**: it came
+with a [workspace archive](workspace-archives.md#secrets-that-need-a-value) that carried
+no values. Runbooks can name it, and whatever uses it fails, saying so, until you press
+**Give it a value**. The page says how many are waiting.
 
 ## Using secrets in runbooks
 
@@ -118,6 +125,7 @@ keeps working until it's changed.
 | See the workspace's secret names, add, replace, move and delete them | yes | yes, in every workspace |
 | See the names of shared secrets shared with the workspace, and use them | yes | yes |
 | Add, replace, move, share and delete shared secrets | | yes |
+| Take a workspace's values out in an [archive](workspace-archives.md), encrypted with a passphrase | | yes, signed in to the web app; recorded |
 
 Viewers and Operators don't see secrets, but runs they start get the secrets the runbook
 lists. Every change is in the [audit log](audit.md); values never are.
@@ -126,7 +134,7 @@ lists. Every change is in the [audit log](audit.md); values never are.
 
 | Endpoint | Who | What it does |
 |---|---|---|
-| `GET /secrets?workspace=` | Editors | The workspace's secrets by full name, then the shared ones it can use (`"shared": true`, named `shared/<name>`), each with `used_by` and `updated_by`; never values |
+| `GET /secrets?workspace=` | Editors | The workspace's secrets by full name, then the shared ones it can use (`"shared": true`, named `shared/<name>`), each with `used_by` and `updated_by`, and `"needs_value": true` for one that has no value yet; never values |
 | `POST /secrets?workspace=` | Editors | Add one: `{"name": "prod/db/DB_PASSWORD", "kind": "password", "description": "", "value": "..."}` |
 | `PUT /secrets/{name}?workspace=` | Editors | Change `kind` or `description`, replace the `value`, or move it with a new `name`; `{name}` is the full name, like `/secrets/prod/db/DB_PASSWORD` |
 | `DELETE /secrets/{name}?workspace=` | Editors | Delete one that nothing uses |

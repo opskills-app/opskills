@@ -15,7 +15,7 @@ values never appear in the log, only secret names.
 |---|---|
 | Sign-ins | Signed in (with a password or the sign-in provider), failed to sign in (with the name that was tried and why), signed out, changed their password |
 | Users | Added a user (with their workspaces and roles, or by a first sign-in with the provider), made someone a server admin or not, changed an email, linked to or unlinked from the sign-in provider, reset a password, removed a user |
-| Workspaces | Added, renamed, deleted (with how many runs of history went with it), changed how long runs are kept |
+| Workspaces | Added, renamed, deleted (with how many runs of history went with it), changed how long runs are kept; [imported an archive](workspace-archives.md) (where it came from, and how many runbooks, sources, webhooks, secrets and members it brought, each of them also on its own row), taken out as an archive with its vault's values (how many) |
 | Members | Added a member (with the role), changed a member's role (from and to), removed a member |
 | API tokens | Created a token (with when it expires), revoked a token (and whose, when an admin revokes someone else's) |
 | Runbooks | Created, edited (with the old name when renamed, the old and new slug when that changed, and "turned off" or "turned on" when that changed), deleted; [imported from files](runbook-files.md) (how many were created, updated and unchanged, and each created or edited runbook with the file it came from) |

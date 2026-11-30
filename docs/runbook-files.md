@@ -4,6 +4,9 @@ A runbook can leave OpSkills as a YAML file and come back from one. Use files to
 runbooks to another server or workspace, to keep them in Git and review changes there,
 or to apply them from a pipeline.
 
+To move a whole workspace, with its inventory sources, webhooks, members and the names
+in its vault as well as its runbooks, see [Workspace archives](workspace-archives.md).
+
 - [What a file looks like](#what-a-file-looks-like)
 - [The slug: how a file finds its runbook](#the-slug-how-a-file-finds-its-runbook)
 - [Get the files](#get-the-files)
