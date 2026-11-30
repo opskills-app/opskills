@@ -280,14 +280,18 @@ function NotificationCard({ n, index, emailReady, secrets, onChange, onRemove }:
           </label>
           <input
             id={`nt-url-${index}`}
-            type="url"
+            type="text"
+            inputMode="url"
             value={n.webhook ?? ""}
             onChange={(e) => onChange({ ...n, webhook: e.target.value })}
             placeholder="https://hooks.slack.com/services/..."
             spellCheck={false}
             className={`mt-1.5 font-mono ${field}`}
           />
-          <p className="mt-1.5 text-xs text-muted">Gets a JSON POST with a text line, which Slack, Mattermost, Google Chat and Discord incoming webhooks show as a message.</p>
+          <p className="mt-1.5 text-xs text-muted">
+            Gets a JSON POST with a text line, which Slack, Mattermost, Google Chat and Discord incoming webhooks show as a message. Such an address is often a secret in itself: to keep it out of the runbook and its
+            file, store it in the vault and write <code className="font-mono">{"{{ secrets.NAME }}"}</code> here.
+          </p>
           <div className="mt-4">
             <WebhookExtras n={n} index={index} secrets={secrets} onChange={onChange} />
           </div>

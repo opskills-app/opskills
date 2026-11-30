@@ -16,6 +16,7 @@ pub mod hub;
 pub mod inventory;
 pub mod ssh;
 pub mod plugins;
+pub mod runbook_file;
 pub mod model;
 pub mod notify;
 pub mod output;
@@ -29,6 +30,7 @@ pub mod store;
 pub mod template;
 pub mod vault;
 pub mod web;
+pub mod yaml;
 
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 

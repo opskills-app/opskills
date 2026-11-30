@@ -41,7 +41,9 @@ Paths are under `/api/v1`. Rows link to the guide with the details.
 | `GET`, `POST /workspaces`, `GET`, `PUT`, `DELETE /workspaces/{slug}` | Workspaces; members under `/workspaces/{slug}/members`. See [Workspaces](workspaces.md#api) |
 | `GET /audit?q=&action=&actor=&workspace=&before=&limit=` | The audit log, newest first (server admins); `next` continues it. `GET /workspaces/{slug}/audit` for a workspace's Admins. See [Audit log](audit.md) |
 | `GET /runbooks`, `POST /runbooks` | List and create runbooks |
-| `GET`, `PUT`, `DELETE /runbooks/{id}` | Read, replace and delete a runbook. `enabled: false` turns it off; `one_at_a_time: true` refuses a start while a run of it is still going ([both](runbooks.md#on-and-off-and-one-run-at-a-time)) |
+| `GET`, `PUT`, `DELETE /runbooks/{id}` | Read, replace and delete a runbook. `enabled: false` turns it off; `one_at_a_time: true` refuses a start while a run of it is still going ([both](runbooks.md#on-and-off-and-one-run-at-a-time)). `slug` is the runbook's [slug](runbook-files.md#the-slug-how-a-file-finds-its-runbook): left out, it comes from the name, or stays as it is |
+| `GET /runbooks/{id}/export`, `GET /runbooks/export` | A runbook, or every runbook of the workspace, as a YAML [file](runbook-files.md) |
+| `POST /runbooks/import` | Import runbook files (Editors): `?check=true` says what would happen and changes nothing; without it, either every runbook goes in or none does. See [Runbooks as files](runbook-files.md#import-from-a-script-or-a-pipeline) |
 | `GET /runbooks/{id}/schedules` | Each schedule's next times, last run and last error |
 | `POST /schedules/preview` | The next times a cron expression fires in a time zone: `{"cron": "0 3 * * *", "timezone": "UTC"}` |
 | `GET`, `POST /runbooks/{id}/webhooks` | List a runbook's webhooks with recent deliveries, and create one (the URL, and signing secret if any, are returned once) |

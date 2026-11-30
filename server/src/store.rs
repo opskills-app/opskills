@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, OutputStore, PurgeReport, Retention, RetentionDefault, Role, Run, RunHead, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
+use crate::model::{default_workspace, free_slug, slug_from_name, ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, OutputStore, PurgeReport, Retention, RetentionDefault, Role, Run, RunHead, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
 
 const RUNBOOKS: TableDefinition<&str, &str> = TableDefinition::new("runbooks");
 const RUNS: TableDefinition<&str, &str> = TableDefinition::new("runs");
@@ -56,7 +56,7 @@ const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts")
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 11;
+pub const SCHEMA_VERSION: u64 = 12;
 
 /// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
 /// server with a large history would grow into; this is plenty for what OpSkills reads
@@ -71,7 +71,7 @@ type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -218,6 +218,39 @@ fn migrate_run_timeouts(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result
 /// changes, but older versions must refuse the database: they would ignore a pause and
 /// start runs someone had stopped on purpose.
 fn migrate_pauses(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Version 12: every runbook gets a slug, unique in its workspace, made from its name.
+/// Where names collide, the runbook created first keeps the plain slug and the others
+/// get `-2`, `-3` and so on. Nothing else in a runbook changes.
+fn migrate_runbook_slugs(w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    let mut table = w.open_table(RUNBOOKS)?;
+    let mut rows: Vec<(String, serde_json::Value)> = Vec::new();
+    for item in table.iter()? {
+        let (k, v) = item?;
+        // A row that can't be read stays as it is; the server skips such rows too.
+        if let Ok(value) = serde_json::from_str::<serde_json::Value>(v.value()) {
+            rows.push((k.value().to_string(), value));
+        }
+    }
+    let text = |v: &serde_json::Value, key: &str| v.get(key).and_then(|x| x.as_str()).unwrap_or_default().to_string();
+    let workspace = |v: &serde_json::Value| Some(text(v, "workspace")).filter(|w| !w.is_empty()).unwrap_or_else(default_workspace);
+    rows.sort_by_key(|(id, v)| (v.get("created_at").and_then(|x| x.as_u64()).unwrap_or(0), id.clone()));
+    // Slugs already there (none, coming from an older version) are kept.
+    let mut taken: std::collections::HashSet<(String, String)> = rows.iter().map(|(_, v)| (workspace(v), text(v, "slug"))).filter(|(_, slug)| !slug.is_empty()).collect();
+    for (id, mut value) in rows {
+        if !text(&value, "slug").is_empty() {
+            continue;
+        }
+        let ws = workspace(&value);
+        let slug = free_slug(&slug_from_name(&text(&value, "name")), |s| taken.contains(&(ws.clone(), s.to_string())));
+        taken.insert((ws, slug.clone()));
+        if let Some(map) = value.as_object_mut() {
+            map.insert("slug".into(), serde_json::Value::String(slug));
+            table.insert(id.as_str(), value.to_string().as_str())?;
+        }
+    }
     Ok(())
 }
 
@@ -370,8 +403,33 @@ impl Store {
 
     // Runbooks
 
-    pub fn put_runbook(&self, rb: &Runbook) -> Result<()> {
-        self.put(RUNBOOKS, &rb.id, &serde_json::to_string(rb)?)
+    /// Save runbooks, new or changed, all of them or none. A slug must stay unique in
+    /// its workspace: when one of them would share its slug with another runbook, nothing
+    /// is saved and the answer is that slug.
+    pub fn save_runbooks(&self, runbooks: &[Runbook]) -> Result<std::result::Result<(), String>> {
+        let w = self.db.begin_write()?;
+        {
+            let mut table = w.open_table(RUNBOOKS)?;
+            // Who has which slug, once these are saved.
+            let mut owner: std::collections::HashMap<(String, String), String> = std::collections::HashMap::new();
+            for item in table.iter()? {
+                let (_, v) = item?;
+                if let Ok(rb) = serde_json::from_str::<Runbook>(v.value())
+                    && !runbooks.iter().any(|n| n.id == rb.id) {
+                        owner.insert((rb.workspace, rb.slug), rb.id);
+                    }
+            }
+            for rb in runbooks {
+                if owner.insert((rb.workspace.clone(), rb.slug.clone()), rb.id.clone()).is_some() {
+                    return Ok(Err(rb.slug.clone()));
+                }
+            }
+            for rb in runbooks {
+                table.insert(rb.id.as_str(), serde_json::to_string(rb)?.as_str())?;
+            }
+        }
+        w.commit()?;
+        Ok(Ok(()))
     }
 
     pub fn runbook(&self, id: &str) -> Result<Option<Runbook>> {

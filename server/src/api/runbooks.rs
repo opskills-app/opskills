@@ -9,7 +9,7 @@ use axum::routing::get;
 use axum::{Extension, Json, Router};
 
 use crate::model::{
-    calls_of, DEFAULT_STEP_TIMEOUT, LOCAL_HOST_ID, Runbook, RunbookInput, now_ms,
+    calls_of, free_slug, slug_from_name, DEFAULT_STEP_TIMEOUT, LOCAL_HOST_ID, Runbook, RunbookInput, Step, now_ms,
 };
 use crate::model::Role;
 use crate::audit::{self, By};
@@ -32,7 +32,7 @@ pub(super) const ACCESS: &[(&str, &str, Access)] = &[
 ];
 
 async fn list_runbooks(State(st): State<Arc<AppState>>, Extension(InWorkspace(ws)): Extension<InWorkspace>) -> ApiResult<Json<Vec<Runbook>>> {
-    Ok(Json(st.store.runbooks()?.into_iter().filter(|r| r.workspace == ws).collect()))
+    Ok(Json(of_workspace(&st, &ws)?))
 }
 
 async fn get_runbook(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult<Json<Runbook>> {
@@ -41,15 +41,15 @@ async fn get_runbook(State(st): State<Arc<AppState>>, Path(id): Path<String>) ->
 
 /// Parse and check a runbook for workspace `ws`: the secrets, hosts and runbooks it
 /// names must all be in that workspace.
-fn parse_input(st: &AppState, ws: &str, body: &str) -> ApiResult<RunbookInput> {
+fn parse_input(st: &AppState, ws: &str, body: &str, stored: Option<&Runbook>) -> ApiResult<RunbookInput> {
     let input: RunbookInput = serde_json::from_str(body).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid runbook: {e}")))?;
-    checked_input(st, ws, input)
+    checked_input(st, ws, input, stored)
 }
 
 /// Check what a runbook would be made of, for the workspace `ws`: its own rules, that
 /// its secrets are there for the workspace, and that its hosts exist in it.
-pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput) -> ApiResult<RunbookInput> {
-    let input = input.validate().map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
+pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored: Option<&Runbook>) -> ApiResult<RunbookInput> {
+    let input = input.validate_against(stored).map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
     // Every secret a reference can stand for must be there for this workspace, for
     // every choice of the inputs that pick its folders.
     for reference in &input.secrets {
@@ -80,34 +80,33 @@ pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput) -> Api
     Ok(input)
 }
 
-/// Check the call steps of `input` (saved as `self_id`, if it exists yet) against the
-/// stored runbooks: each called runbook exists, gets only inputs it has and every
-/// required one it has no default for, and no chain of calls comes back around.
-fn check_calls(st: &AppState, ws: &str, self_id: Option<&str>, input: &RunbookInput) -> ApiResult<()> {
-    let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m);
-    // Calls stay inside a workspace: runbooks elsewhere don't exist from here.
-    let all: Vec<Runbook> = st.store.runbooks()?.into_iter().filter(|r| r.workspace == ws).collect();
-    for (i, step) in input.steps.iter().enumerate() {
+/// Check call steps against `all`, the workspace's runbooks as they will be (calls stay
+/// inside a workspace): each called runbook exists, gets only inputs it has and every
+/// required one it has no default for, and no chain of calls comes back around to the
+/// runbook the steps belong to (`self_id`, if it exists yet).
+pub(super) fn check_calls(all: &[Runbook], self_id: Option<&str>, steps: &[Step]) -> Result<(), String> {
+    for (i, step) in steps.iter().enumerate() {
         let Some(call) = &step.call else { continue };
         let n = i + 1;
         if Some(call.runbook.as_str()) == self_id {
-            return Err(bad(format!("Step {n}: a runbook can't call itself.")));
+            return Err(format!("Step {n}: a runbook can't call itself."));
         }
-        let target = all.iter().find(|r| r.id == call.runbook).ok_or_else(|| bad(format!("Step {n}: there is no runbook with id {}.", call.runbook)))?;
+        let target = all.iter().find(|r| r.id == call.runbook).ok_or_else(|| format!("Step {n}: there is no runbook with id {}.", call.runbook))?;
         if let Some(unknown) = call.inputs.keys().find(|k| !target.inputs.iter().any(|d| &d.name == *k)) {
-            return Err(bad(format!("Step {n}: \"{}\" has no input named {unknown}.", target.name)));
+            return Err(format!("Step {n}: \"{}\" has no input named {unknown}.", target.name));
         }
         if let Some(missing) = target.inputs.iter().find(|d| d.required && d.default.is_none() && !call.inputs.contains_key(&d.name)) {
-            return Err(bad(format!("Step {n}: \"{}\" needs a value for its input {}.", target.name, missing.name)));
+            return Err(format!("Step {n}: \"{}\" needs a value for its input {}.", target.name, missing.name));
         }
     }
-    // Follow calls from this runbook through the stored ones; reaching it again is a loop.
+    // Follow the calls from these steps through the other runbooks; reaching this one
+    // again is a loop.
     if let Some(me) = self_id {
-        let mut stack: Vec<String> = calls_of(&input.steps);
+        let mut stack: Vec<String> = calls_of(steps);
         let mut seen: Vec<String> = Vec::new();
         while let Some(id) = stack.pop() {
             if id == me {
-                return Err(bad("These calls would loop back to this runbook. Remove the call that closes the loop.".into()));
+                return Err("These calls would loop back to this runbook. Remove the call that closes the loop.".into());
             }
             if seen.contains(&id) {
                 continue;
@@ -121,13 +120,18 @@ fn check_calls(st: &AppState, ws: &str, self_id: Option<&str>, input: &RunbookIn
     Ok(())
 }
 
-async fn create_runbook(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Extension(InWorkspace(ws)): Extension<InWorkspace>, body: String) -> ApiResult<Response> {
-    let input = parse_input(&st, &ws, &body)?;
-    check_calls(&st, &ws, None, &input)?;
-    let now = now_ms();
-    let rb = Runbook {
-        id: uuid::Uuid::now_v7().to_string(),
-        workspace: ws,
+/// The runbooks of one workspace.
+pub(super) fn of_workspace(st: &AppState, ws: &str) -> ApiResult<Vec<Runbook>> {
+    Ok(st.store.runbooks()?.into_iter().filter(|r| r.workspace == ws).collect())
+}
+
+/// What gets stored for a checked `input`. `existing` is the runbook it replaces: its
+/// id, workspace and creation time stay, and so does what the input leaves out.
+pub(super) fn assemble(input: RunbookInput, existing: Option<&Runbook>, id: String, ws: &str, slug: String, now: u64) -> Runbook {
+    Runbook {
+        id,
+        workspace: ws.to_string(),
+        slug,
         name: input.name,
         description: input.description,
         tags: input.tags,
@@ -136,60 +140,76 @@ async fn create_runbook(State(st): State<Arc<AppState>>, Extension(user): Extens
         on_step_failure: input.on_step_failure,
         output_limit: input.output_limit.unwrap_or_default(),
         exact_order: input.exact_order,
-        mask: input.mask.clone(),
+        mask: input.mask,
         rollout: input.rollout,
         schedules: input.schedules,
         notifications: input.notifications,
         secrets: input.secrets,
         targets: input.targets,
-        timeout_seconds: input.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT),
+        timeout_seconds: input.timeout_seconds.unwrap_or(existing.map_or(DEFAULT_STEP_TIMEOUT, |e| e.timeout_seconds)),
         run_timeout_seconds: input.run_timeout_seconds,
-        enabled: input.enabled.unwrap_or(true),
-        one_at_a_time: input.one_at_a_time.unwrap_or(false),
-        created_at: now,
+        enabled: input.enabled.unwrap_or(existing.is_none_or(|e| e.enabled)),
+        one_at_a_time: input.one_at_a_time.unwrap_or(existing.is_some_and(|e| e.one_at_a_time)),
+        created_at: existing.map_or(now, |e| e.created_at),
         updated_at: now,
-    };
-    st.store.put_runbook(&rb)?;
-    crate::schedule::arm(&st.store, None, &rb, now);
-    tracing::info!(runbook_id = %rb.id, name = %rb.name, "runbook created");
-    audit::record(&st, &By::user(&user), Some(&rb.workspace), "runbook.create", Some(AuditTarget::new("runbook", &rb.id, &rb.name)), None);
-    Ok((StatusCode::CREATED, Json(rb)).into_response())
+    }
+}
+
+fn slug_taken(slug: &str) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, format!("Another runbook in this workspace already has the slug {slug}. Slugs must be unique."))
+}
+
+async fn create_runbook(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Extension(InWorkspace(ws)): Extension<InWorkspace>, body: String) -> ApiResult<Response> {
+    let mut input = parse_input(&st, &ws, &body, None)?;
+    let given = input.slug.take();
+    // A slug made from the name gets the next free number; two people saving at the
+    // same moment make it try again.
+    for _ in 0..5 {
+        let all = of_workspace(&st, &ws)?;
+        check_calls(&all, None, &input.steps).map_err(bad)?;
+        let taken = |s: &str| all.iter().any(|r| r.slug == s);
+        let slug = match &given {
+            Some(slug) if taken(slug) => return Err(slug_taken(slug)),
+            Some(slug) => slug.clone(),
+            None => free_slug(&slug_from_name(&input.name), taken),
+        };
+        let now = now_ms();
+        let rb = assemble(input.clone(), None, uuid::Uuid::now_v7().to_string(), &ws, slug, now);
+        if let Err(slug) = st.store.save_runbooks(std::slice::from_ref(&rb))? {
+            if given.is_some() {
+                return Err(slug_taken(&slug));
+            }
+            continue;
+        }
+        crate::schedule::arm(&st.store, None, &rb, now);
+        tracing::info!(runbook_id = %rb.id, name = %rb.name, "runbook created");
+        audit::record(&st, &By::user(&user), Some(&rb.workspace), "runbook.create", Some(AuditTarget::new("runbook", &rb.id, &rb.name)), None);
+        return Ok((StatusCode::CREATED, Json(rb)).into_response());
+    }
+    Err(ApiError::new(StatusCode::CONFLICT, "Other runbooks were saved at the same time. Try again."))
 }
 
 async fn update_runbook(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Path(id): Path<String>, body: String) -> ApiResult<Json<Runbook>> {
     let existing = st.store.runbook(&id)?.ok_or_else(|| ApiError::not_found("Runbook"))?;
-    let input = parse_input(&st, &existing.workspace, &body)?;
-    check_calls(&st, &existing.workspace, Some(&id), &input)?;
-    let mut notes: Vec<String> = (existing.name != input.name).then(|| format!("renamed from {:?}", existing.name)).into_iter().collect();
-    let enabled = input.enabled.unwrap_or(existing.enabled);
-    if existing.enabled != enabled {
-        notes.push(if enabled { "turned on".into() } else { "turned off".into() });
+    let mut input = parse_input(&st, &existing.workspace, &body, Some(&existing))?;
+    let all = of_workspace(&st, &existing.workspace)?;
+    check_calls(&all, Some(&id), &input.steps).map_err(bad)?;
+    let slug = input.slug.take().unwrap_or_else(|| existing.slug.clone());
+    if all.iter().any(|r| r.id != id && r.slug == slug) {
+        return Err(slug_taken(&slug));
     }
-    let before = existing.clone();
-    let rb = Runbook {
-        name: input.name,
-        description: input.description,
-        tags: input.tags,
-        inputs: input.inputs,
-        steps: input.steps,
-        on_step_failure: input.on_step_failure,
-        output_limit: input.output_limit.unwrap_or_default(),
-        exact_order: input.exact_order,
-        mask: input.mask.clone(),
-        rollout: input.rollout,
-        schedules: input.schedules,
-        notifications: input.notifications,
-        secrets: input.secrets,
-        targets: input.targets,
-        timeout_seconds: input.timeout_seconds.unwrap_or(existing.timeout_seconds),
-        run_timeout_seconds: input.run_timeout_seconds,
-        enabled,
-        one_at_a_time: input.one_at_a_time.unwrap_or(existing.one_at_a_time),
-        updated_at: now_ms(),
-        ..existing
-    };
-    st.store.put_runbook(&rb)?;
-    crate::schedule::arm(&st.store, Some(&before), &rb, rb.updated_at);
+    let rb = assemble(input, Some(&existing), id, &existing.workspace, slug, now_ms());
+    let mut notes: Vec<String> = (existing.name != rb.name).then(|| format!("renamed from {:?}", existing.name)).into_iter().collect();
+    if existing.slug != rb.slug {
+        notes.push(format!("slug changed from {} to {}", existing.slug, rb.slug));
+    }
+    if existing.enabled != rb.enabled {
+        notes.push(if rb.enabled { "turned on".into() } else { "turned off".into() });
+    }
+    if let Err(slug) = st.store.save_runbooks(std::slice::from_ref(&rb))? {
+        return Err(slug_taken(&slug));
+    }
+    crate::schedule::arm(&st.store, Some(&existing), &rb, rb.updated_at);
     let detail = (!notes.is_empty()).then(|| notes.join("; "));
     audit::record(&st, &By::user(&user), Some(&rb.workspace), "runbook.update", Some(AuditTarget::new("runbook", &rb.id, &rb.name)), detail);
     Ok(Json(rb))

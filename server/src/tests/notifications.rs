@@ -4,7 +4,7 @@ use super::*;
 
 /// A local HTTP receiver that records each POST. `/flaky` answers 503 once, then 200;
 /// `/gone` always answers 404.
-async fn receiver() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String, Value)>>>) {
+pub(super) async fn receiver() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String, Value)>>>) {
     use std::sync::{Arc, Mutex};
     type Seen = Arc<Mutex<Vec<(String, String, Value)>>>;
     let seen: Seen = Arc::new(Mutex::new(vec![]));
@@ -31,7 +31,7 @@ async fn receiver() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, Str
     (format!("http://{addr}"), seen)
 }
 
-async fn wait_for<T>(mut f: impl FnMut() -> Option<T>, what: &str) -> T {
+pub(super) async fn wait_for<T>(mut f: impl FnMut() -> Option<T>, what: &str) -> T {
     for _ in 0..300 {
         if let Some(v) = f() {
             return v;
@@ -41,7 +41,7 @@ async fn wait_for<T>(mut f: impl FnMut() -> Option<T>, what: &str) -> T {
     panic!("timed out waiting for {what}");
 }
 
-async fn notices(s: &TestServer, c: &str, run: &str, n: usize) -> Vec<Value> {
+pub(super) async fn notices(s: &TestServer, c: &str, run: &str, n: usize) -> Vec<Value> {
     for _ in 0..300 {
         let list = call(&s.app, "GET", &format!("/api/v1/runs/{run}/notifications"), None, Some(c), false).await.json();
         if list.as_array().unwrap().len() >= n {

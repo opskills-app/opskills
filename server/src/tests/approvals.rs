@@ -157,8 +157,9 @@ async fn waiting_runs_free_their_slot_and_can_time_out_or_be_cancelled() {
     // A timeout, saved past the editor's minimum to keep the test short.
     let mut rb2 = s.state.store.runbook(&rb).unwrap().unwrap();
     rb2.id = "short-wait".into();
+    rb2.slug = "short-wait".into();
     rb2.steps[1].approval.as_mut().unwrap().timeout_seconds = Some(1);
-    s.state.store.put_runbook(&rb2).unwrap();
+    s.state.store.save_runbooks(&[rb2]).unwrap().unwrap();
     let run = start_with(&s, &c, "short-wait", json!({"inputs": {"version": "3"}})).await.json()["id"].as_str().unwrap().to_string();
     let done = wait_finished(&s, &c, &run).await;
     assert_eq!((done["status"].as_str(), done["approvals"][0]["outcome"].as_str()), (Some("failed"), Some("timed_out")), "{done}");

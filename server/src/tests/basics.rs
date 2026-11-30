@@ -147,6 +147,7 @@ async fn interrupted_runs_are_marked_failed() {
         let rb = crate::model::Runbook {
             id: "rb".into(),
             workspace: "default".into(),
+            slug: "x".into(),
             name: "x".into(),
             description: String::new(),
             tags: vec![],

@@ -256,6 +256,8 @@ export function runsOnServer(t: Targets | undefined) {
 export interface Runbook {
   id: string;
   workspace: string;
+  /** What its file is called and how an import finds it again; unique in the workspace. */
+  slug: string;
   name: string;
   description: string;
   tags: string[];
@@ -284,6 +286,8 @@ export interface Runbook {
 }
 
 export interface RunbookInput {
+  /** Left out, a new runbook's slug comes from its name and an existing one keeps its slug. */
+  slug?: string;
   name: string;
   description: string;
   tags: string[];
@@ -822,6 +826,31 @@ export interface LogLine {
   line: string;
 }
 
+/** What happens, or would happen, to one runbook of an import. */
+export interface ImportItem {
+  /** The file it came from. */
+  file: string;
+  slug?: string;
+  name?: string;
+  id?: string;
+  action: "create" | "update" | "unchanged" | "refuse";
+  /** Why it is refused. */
+  problems: string[];
+  notes: string[];
+  /** For an update: what changes in its file, as a unified diff. */
+  diff?: string;
+}
+
+export interface ImportReport {
+  check: boolean;
+  applied: boolean;
+  created: number;
+  updated: number;
+  unchanged: number;
+  refused: number;
+  runbooks: ImportItem[];
+}
+
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -870,6 +899,22 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   }
   if (res.status === 204 || res.status === 202) return undefined as T;
   return (await res.json()) as T;
+}
+
+/** A GET that answers with text, like a runbook's file. */
+async function requestText(path: string): Promise<string> {
+  const res = await fetch(`/api/v1${withWorkspace(path)}`, { credentials: "same-origin" });
+  if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+  if (!res.ok) {
+    let detail = res.statusText || "Request failed";
+    try {
+      detail = (await res.json()).detail ?? detail;
+    } catch {
+      /* not JSON */
+    }
+    throw new ApiError(res.status, detail);
+  }
+  return res.text();
 }
 
 export const api = {
@@ -923,6 +968,13 @@ export const api = {
   createRunbook: (input: RunbookInput) => request<Runbook>("POST", "/runbooks", input),
   updateRunbook: (id: string, input: RunbookInput) => request<Runbook>("PUT", `/runbooks/${encodeURIComponent(id)}`, input),
   deleteRunbook: (id: string) => request<void>("DELETE", `/runbooks/${encodeURIComponent(id)}`),
+  /** The runbook as its file: YAML, as an import takes it. */
+  runbookFile: (id: string) => requestText(`/runbooks/${encodeURIComponent(id)}/export`),
+  /** Every runbook of the workspace in one file. */
+  runbookFiles: () => requestText("/runbooks/export"),
+  /** Check files, which changes nothing, or take them in: all of them or none. */
+  importRunbooks: (files: { name: string; content: string }[], opts: { check: boolean; enableSchedules: boolean }) =>
+    request<ImportReport>("POST", `/runbooks/import?check=${opts.check}&enable_schedules=${opts.enableSchedules}`, { files }),
   startRun: (runbookId: string, inputs?: Record<string, string>) =>
     request<Run>("POST", `/runbooks/${encodeURIComponent(runbookId)}/runs`, inputs ? { inputs } : undefined),
   webhooks: (runbookId: string) => request<Webhook[]>("GET", `/runbooks/${encodeURIComponent(runbookId)}/webhooks`),

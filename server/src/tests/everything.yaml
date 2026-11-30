@@ -1,0 +1,154 @@
+opskills: runbook/v1
+slug: deploy-the-shop
+name: Deploy the shop
+description: "Rolls out a version: drain, deploy, check."
+tags:
+  - deploy
+  - shop
+enabled: false
+one_at_a_time: true
+targets:
+  hosts:
+    - web-1
+    - local
+  tags:
+    - web
+  filter: tags:web !name:db-*
+rollout:
+  mode: batches
+  batch_size: "25%"
+  canary: 1
+  pause_seconds: 30
+  on_host_failure: continue
+inputs:
+  - name: version
+    label: Version
+    description: The release to deploy.
+    required: true
+    pattern: '[0-9]+\.[0-9]+\.[0-9]+'
+  - name: env
+    type: choice
+    choices:
+      - staging
+      - production
+    default: staging
+  - name: replicas
+    type: number
+    default: "3"
+  - name: notify
+    type: boolean
+    default: "true"
+  - name: ticket
+    type: secret
+  - name: note
+    default: ""
+secrets:
+  - DEPLOY_KEY
+  - "{{ inputs.env }}/DB_PASSWORD"
+steps:
+  - id: drain
+    name: Drain
+    call:
+      runbook: drain-web
+      inputs:
+        pool: "{{ inputs.env }}"
+  - name: Approve
+    approval:
+      message: Deploy {{ inputs.version }}?
+      role: editor
+      users:
+        - maria
+      required: 2
+      timeout_seconds: 3600
+      allow_starter: true
+  - name: Write config
+    copy:
+      to: /etc/shop/app.conf
+      content: |
+        version={{ inputs.version }}
+        replicas={{ inputs.replicas }}
+      mode: "0640"
+  - name: Write key
+    copy:
+      to: /etc/shop/key
+      secret: DEPLOY_KEY
+  - id: deploy
+    name: Deploy
+    run: |
+      set -e
+      ./deploy.sh "{{ inputs.version }}"
+
+      echo "::output url=https://shop.acme.example/{{ inputs.version }}"
+    timeout_seconds: 900
+    retries: 2
+    retry_delay_seconds: 30
+    continue_on_error: true
+  - name: Tell the load balancer
+    http:
+      method: POST
+      url: https://lb.acme.example/pools/{{ inputs.env }}
+      headers:
+        Authorization: Bearer {{ secrets.DEPLOY_KEY }}
+        Content-Type: application/json
+      body: '{"url": "{{ steps.deploy.outputs.url }}"}'
+      expect:
+        - 200
+        - 204
+      follow_redirects: true
+  - name: Ask the load balancer
+    http:
+      url: https://lb.acme.example/health
+  - name: Check
+    run: curl -fsS {{ steps.deploy.outputs.url }}/health
+  - name: Wait for a yes
+    approval: {}
+on_step_failure: finish_then_fail
+timeout_seconds: 300
+run_timeout_seconds: 7200
+output_limit:
+  lines: 5000
+  action: fail
+exact_order: true
+mask:
+  - token=\S+
+schedules:
+  - name: Nightly
+    cron: "15 3 * * *"
+    timezone: Europe/Berlin
+    inputs:
+      version: "1.2.3"
+  - name: Once
+    at: "2100-01-01T00:00:00Z"
+    enabled: false
+    inputs:
+      env: production
+      version: "2.0.0"
+  - cron: "@daily"
+    inputs:
+      version: "1.2.3"
+notifications:
+  - on:
+      - failed
+      - slow
+    slow_after_seconds: 600
+    email:
+      - ops@acme.example
+  - on:
+      - started
+      - succeeded
+    webhook: "{{ secrets.CHAT_URL }}"
+    headers:
+      - name: X-Team
+        value: shop
+    auth:
+      type: bearer
+      secret: DEPLOY_KEY
+    body: '{"text": "{{ runbook.name }} {{ run.status }}"}'
+    enabled: false
+  - on:
+      - waiting
+    webhook: https://chat.acme.example/hooks/abc
+    auth:
+      type: basic
+      username: bot
+      secret: DEPLOY_KEY

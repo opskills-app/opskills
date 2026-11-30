@@ -137,6 +137,8 @@ fn adhoc_runbook(st: &AppState, ws: &str, input: AdhocInput) -> ApiResult<Runboo
         st,
         ws,
         RunbookInput {
+            opskills: None,
+            slug: None,
             name,
             description: String::new(),
             tags: vec![],
@@ -156,6 +158,7 @@ fn adhoc_runbook(st: &AppState, ws: &str, input: AdhocInput) -> ApiResult<Runboo
             enabled: None,
             one_at_a_time: None,
         },
+        None,
     )
     // There is one step, and no inputs to add.
     .map_err(|e| ApiError::new(e.status, e.detail.trim_start_matches("Step 1: ").replace(" Add an input with that name or fix the spelling.", " A command run this way has no inputs.")))?;
@@ -163,6 +166,7 @@ fn adhoc_runbook(st: &AppState, ws: &str, input: AdhocInput) -> ApiResult<Runboo
     Ok(Runbook {
         id: String::new(),
         workspace: ws.to_string(),
+        slug: String::new(),
         name: checked.name,
         description: checked.description,
         tags: checked.tags,

@@ -32,7 +32,7 @@ impl NotifyEvent {
 }
 
 /// Tell people about this runbook's runs, by email or with a webhook call.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Notification {
     #[serde(default)]
@@ -69,7 +69,7 @@ pub struct WebhookHeader {
 
 /// `Authorization` for a webhook call, from a vault secret.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 pub enum WebhookAuth {
     /// `Authorization: Bearer <secret>`
     Bearer { secret: String },
@@ -123,17 +123,44 @@ pub fn placeholders(value: &str) -> Result<Vec<Piece>, String> {
 
 /// Split a header value into text and `{{ secrets.NAME }}` references.
 pub fn header_parts(value: &str) -> Result<Vec<HeaderPart>, String> {
+    secret_parts(value, "a header")
+}
+
+/// Split a webhook URL into text and `{{ secrets.NAME }}` references. The whole URL can
+/// be one secret, which keeps it out of the runbook and out of its file.
+pub fn webhook_parts(url: &str) -> Result<Vec<HeaderPart>, String> {
+    secret_parts(url, "a webhook URL")
+}
+
+fn secret_parts(value: &str, place: &str) -> Result<Vec<HeaderPart>, String> {
     placeholders(value)?
         .into_iter()
         .map(|p| match p {
             Piece::Text(t) => Ok(HeaderPart::Text(t)),
             Piece::Var(v) => {
-                let name = v.strip_prefix("secrets.").ok_or_else(|| format!("only {{{{ secrets.NAME }}}} can be used in a header, not {{{{ {v} }}}}."))?;
+                let name = v.strip_prefix("secrets.").ok_or_else(|| format!("only {{{{ secrets.NAME }}}} can be used in {place}, not {{{{ {v} }}}}."))?;
                 validate_secret_ref(name)?;
                 Ok(HeaderPart::Secret(name.to_string()))
             }
         })
         .collect()
+}
+
+/// Check a notification's webhook URL as it is written. A URL that begins with a secret
+/// can only be checked when it is used; with a secret further in, the rest is checked now.
+fn check_written_webhook_url(url: &str) -> Result<(), String> {
+    let parts = webhook_parts(url)?;
+    if !parts.iter().any(|p| matches!(p, HeaderPart::Secret(_))) {
+        return check_webhook_url(url);
+    }
+    if url.len() > 2000 {
+        return Err("a webhook URL is at most 2000 characters.".into());
+    }
+    if matches!(parts.first(), Some(HeaderPart::Secret(_))) {
+        return Ok(());
+    }
+    let stand_in: String = parts.iter().map(|p| match p { HeaderPart::Text(t) => t.as_str(), HeaderPart::Secret(_) => "x" }).collect();
+    check_webhook_url(&stand_in).map_err(|_| "a webhook URL starts with https:// (or http://) and has a host.".to_string())
 }
 
 /// Placeholders a custom webhook body can use: the fields of the default body,
@@ -291,7 +318,7 @@ impl Notification {
                     e.parse::<lettre::Address>().map_err(|_| format!("{e:?} is not an email address."))?;
                 }
             }
-            (true, Some(url)) => check_webhook_url(url)?,
+            (true, Some(url)) => check_written_webhook_url(url)?,
             _ => return Err("send either to email addresses or to a webhook URL.".into()),
         }
         self.body = self.body.take().filter(|b| !b.trim().is_empty());
@@ -348,6 +375,10 @@ impl Notification {
                 HeaderPart::Secret(s) => Some(s),
                 HeaderPart::Text(_) => None,
             })
+            .chain(self.webhook.as_deref().map(|url| webhook_parts(url).unwrap_or_default()).unwrap_or_default().into_iter().filter_map(|p| match p {
+                HeaderPart::Secret(s) => Some(s),
+                HeaderPart::Text(_) => None,
+            }))
             .chain(self.auth.as_ref().map(|a| a.secret().to_string()))
             .chain(self.body.as_deref().map(|b| body_vars(b).unwrap_or_default()).unwrap_or_default().into_iter().filter_map(|v| v.strip_prefix("secrets.").map(str::to_string)))
             .collect();
@@ -375,6 +406,13 @@ pub fn check_webhook_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The host of a webhook URL, which is all of it that is shown or logged. A URL kept in
+/// a secret shows as the reference to that secret.
 pub fn webhook_host(url: &str) -> String {
-    url.parse::<axum::http::Uri>().ok().and_then(|u| u.host().map(str::to_string)).unwrap_or_else(|| "?".into())
+    let parts = webhook_parts(url).unwrap_or_default();
+    if let Some(HeaderPart::Secret(name)) = parts.first() {
+        return format!("{{{{ secrets.{name} }}}}");
+    }
+    let written: String = parts.iter().map(|p| match p { HeaderPart::Text(t) => t.as_str(), HeaderPart::Secret(_) => "x" }).collect();
+    written.parse::<axum::http::Uri>().ok().and_then(|u| u.host().map(str::to_string)).unwrap_or_else(|| "?".into())
 }

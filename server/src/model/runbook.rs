@@ -277,6 +277,7 @@ pub fn check_http_url(url: &str) -> Result<(), String> {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Step {
     /// A short name later steps read this step's outputs by, as
     /// `{{ steps.<id>.outputs.<name> }}`. Left out, it comes from the step's name.
@@ -740,6 +741,10 @@ pub struct Runbook {
     /// Set when it's created; runbooks don't move between workspaces.
     #[serde(default = "default_workspace")]
     pub workspace: String,
+    /// What the runbook is known by outside this server: its file's name, how an import
+    /// finds it again, and how a file's call step names it. Unique in the workspace.
+    #[serde(default)]
+    pub slug: String,
     pub name: String,
     pub description: String,
     pub tags: Vec<String>,
@@ -794,6 +799,13 @@ fn yes() -> bool {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RunbookInput {
+    /// The first line of a runbook file, `opskills: runbook/v1`. The API doesn't need it.
+    #[serde(default)]
+    pub opskills: Option<String>,
+    /// Left out, a new runbook's slug is made from its name, and an existing one keeps
+    /// the slug it has. A file always has one.
+    #[serde(default)]
+    pub slug: Option<String>,
     pub name: String,
     #[serde(default)]
     pub description: String,
@@ -877,9 +889,63 @@ pub fn normalize_tag(tag: &str) -> Result<Option<String>, String> {
 
 pub const DEFAULT_STEP_TIMEOUT: u64 = 600;
 
+/// The format a runbook file is written in, on its first line.
+pub const RUNBOOK_FILE_FORMAT: &str = "runbook/v1";
+pub const MAX_SLUG: usize = 60;
+
+/// Check a slug: lower case letters and digits, in groups joined by single dashes.
+pub fn validate_runbook_slug(slug: &str) -> Result<String, String> {
+    let s = slug.trim();
+    let ok = !s.is_empty() && s.len() <= MAX_SLUG && s.split('-').all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit()));
+    if ok { Ok(s.to_string()) } else { Err(format!("The slug {s:?} must be 1 to {MAX_SLUG} lower case letters, digits and dashes, like restart-web.")) }
+}
+
+/// A slug made from a runbook's name: `Restart the web service` gives
+/// `restart-the-web-service`. A name with no letters or digits gives `runbook`.
+pub fn slug_from_name(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+        } else if !out.is_empty() && !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    out.truncate(MAX_SLUG);
+    let out = out.trim_end_matches('-');
+    if out.is_empty() { "runbook".into() } else { out.to_string() }
+}
+
+/// `base`, or `base-2`, `base-3` and so on: the first one that isn't taken.
+pub fn free_slug(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(base) {
+        return base.to_string();
+    }
+    (2u32..)
+        .map(|n| {
+            let tail = format!("-{n}");
+            format!("{}{tail}", base[..base.len().min(MAX_SLUG - tail.len())].trim_end_matches('-'))
+        })
+        .find(|s| !taken(s))
+        .expect("some number is free")
+}
+
 impl RunbookInput {
     /// Check every field and return a normalized copy, or a message for the user.
-    pub fn validate(mut self) -> Result<Self, String> {
+    pub fn validate(self) -> Result<Self, String> {
+        self.validate_against(None)
+    }
+
+    /// The same, for an input that replaces `stored`: what the runbook already has may
+    /// stay as it is where a new value would be refused (a one-time schedule that has run).
+    pub fn validate_against(mut self, stored: Option<&Runbook>) -> Result<Self, String> {
+        if let Some(format) = &self.opskills
+            && format.trim() != RUNBOOK_FILE_FORMAT {
+                return Err(format!("This file is written as {:?}; this version of OpSkills reads {RUNBOOK_FILE_FORMAT}.", format.trim()));
+            }
+        if let Some(slug) = self.slug.take().filter(|s| !s.trim().is_empty()) {
+            self.slug = Some(validate_runbook_slug(&slug)?);
+        }
         self.name = self.name.trim().to_string();
         self.description = self.description.trim().to_string();
         if self.name.is_empty() || self.name.chars().count() > 100 {
@@ -954,7 +1020,8 @@ impl RunbookInput {
         }
         let defs = self.inputs.clone();
         for (i, s) in self.schedules.iter_mut().enumerate() {
-            s.validate(&defs).map_err(|e| format!("Schedule {}: {e}", i + 1))?;
+            let has_it = stored.is_some_and(|rb| rb.schedules.iter().any(|o| !o.id.is_empty() && o.id == s.id && o.at.is_some() && o.at == s.at));
+            s.validate(&defs, has_it).map_err(|e| format!("Schedule {}: {e}", i + 1))?;
         }
         let mut ids: Vec<&str> = self.schedules.iter().map(|s| s.id.as_str()).collect();
         ids.sort_unstable();

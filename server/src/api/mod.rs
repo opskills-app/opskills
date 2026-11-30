@@ -19,6 +19,7 @@ use crate::web::AppState;
 
 mod session;
 mod runbooks;
+mod runbook_files;
 mod tokens;
 mod runs;
 mod webhooks;
@@ -46,6 +47,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
     Router::new()
         .merge(session::routes())
         .merge(runbooks::routes())
+        .merge(runbook_files::routes())
         .merge(tokens::routes())
         .merge(runs::routes())
         .merge(webhooks::routes())
@@ -167,6 +169,7 @@ type Rules = &'static [(&'static str, &'static str, Access)];
 const RULES: &[Rules] = &[
     session::ACCESS,
     runbooks::ACCESS,
+    runbook_files::ACCESS,
     tokens::ACCESS,
     runs::ACCESS,
     webhooks::ACCESS,
@@ -417,6 +420,7 @@ mod tests {
         let sources = [
             include_str!("session.rs"),
             include_str!("runbooks.rs"),
+            include_str!("runbook_files.rs"),
             include_str!("tokens.rs"),
             include_str!("runs.rs"),
             include_str!("webhooks.rs"),
