@@ -881,7 +881,12 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
             counted(count(members.iter().map(|m| &m.part).collect(), &["add", "change"]), "member", "members"),
         );
         tracing::info!(workspace = %slug, by = %user.user, new = new_ws.is_some(), "workspace archive imported");
-        audit::record(st, &by, Some(&slug), "workspace.import", ws_target(), Some(summary));
+        // An archive that found everything as it has it changed nothing, and the audit
+        // log is about changes: a pipeline that imports on every push leaves no row.
+        let changed = new_ws.is_some() || settings_change || !change.runbooks.is_empty() || !new_secrets.is_empty() || !new_sources.is_empty() || !new_hooks.is_empty() || !hook_changes.is_empty() || !new_members.is_empty();
+        if changed {
+            audit::record(st, &by, Some(&slug), "workspace.import", ws_target(), Some(summary));
+        }
     }
 
     let report = ArchiveReport {

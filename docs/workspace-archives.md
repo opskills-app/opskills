@@ -151,7 +151,7 @@ and hosts.
   you are told to try again.
 - Every created or changed thing is in the [audit log](audit.md), each with `from a
   workspace archive`, and the import itself once, with its counts and which workspace
-  and version the archive came from.
+  and version the archive came from. An import that changes nothing leaves no row.
 
 A runbook that is [managed in Git](git-sync.md) in the workspace is changed in Git: an
 archive that has a file for it is refused. Import into a new workspace, or disconnect

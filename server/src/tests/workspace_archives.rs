@@ -508,9 +508,12 @@ async fn an_archive_goes_into_a_workspace_that_is_there() {
     assert!(has("webhook.update", "Acme CI", "from a workspace archive"), "{events:?}");
     assert!(has("member.role_change", "maria", "role editor to operator, from a workspace archive"), "{events:?}");
     assert!(has("workspace.import", "The shop", "2 runbooks, 1 inventory source, 1 webhook, 0 secrets (0 with a value), 1 member"), "{events:?}");
-    // And once more: nothing is left to do, and nothing is done.
+    // And once more: nothing is left to do, nothing is done, and nothing is written down.
+    let imports = |events: &[(String, String, String)]| events.iter().filter(|(a, ..)| a == "workspace.import").count();
+    let before = imports(&events);
     let report = import(&b, &admin, "/api/v1/workspaces/shop/import", &changed).await.json();
     assert_eq!((report["applied"].as_bool(), report["workspace"]["action"].as_str(), report["runbooks"]["updated"].as_u64()), (Some(true), Some("unchanged"), Some(0)), "{report}");
+    assert_eq!(imports(&audit(&b, &c).await), before);
 
     // A new workspace is a server admin's to make, and it needs an id that is free.
     let r = import(&b, &admin, "/api/v1/workspace-archives?slug=other", &archive).await;
