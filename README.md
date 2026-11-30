@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.29.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.30.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.29.0
+  opskills/opskills:0.30.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -46,7 +46,8 @@ walks through each, with upgrades, backups and troubleshooting.
 - **Hosts:** a small agent that connects out over HTTPS (`.deb` and `.rpm`), or SSH with
   pinned host keys. Inventory from a list, a URL, a program or a plugin like Amazon EC2.
 - **Automation:** schedules, webhooks, API tokens, and notifications by email or chat.
-  Runbooks as YAML files, to keep in Git and import with a check first.
+  Runbooks as YAML files, to import with a check first, or to take from a Git
+  repository where a person reviews each change before it is applied.
 - **Teams:** workspaces, users with roles, single sign-on with your identity provider,
   an audit log and an encrypted vault.
 - **Operations:** live output with search, run history, Prometheus metrics, output in
@@ -63,6 +64,7 @@ Every document, by subject: [docs/README.md](docs/README.md). The short version:
 | Write runbooks: steps, inputs, schedules, webhooks, notifications | [docs/runbooks.md](docs/runbooks.md) |
 | Run a command once, without a runbook | [docs/commands.md](docs/commands.md) |
 | Keep runbooks in files, move them between servers, apply them from a pipeline | [docs/runbook-files.md](docs/runbook-files.md) |
+| Take a workspace's runbooks from a Git repository | [docs/git-sync.md](docs/git-sync.md) |
 | Add hosts with the agent, over SSH, or from an inventory | [docs/hosts.md](docs/hosts.md), [docs/ssh.md](docs/ssh.md), [docs/inventory.md](docs/inventory.md) |
 | Set up people, workspaces and single sign-on | [docs/users.md](docs/users.md), [docs/workspaces.md](docs/workspaces.md), [docs/sign-in.md](docs/sign-in.md) |
 | Keep secrets | [docs/vault.md](docs/vault.md) |

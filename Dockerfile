@@ -22,7 +22,7 @@ FROM --platform=$BUILDPLATFORM rust:${RUST_VERSION}-slim AS build
 ARG BUILDARCH
 ARG ZIG_VERSION=0.17.1
 ARG CARGO_ZIGBUILD_VERSION=0.24.1
-RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates xz-utils >/dev/null && rm -rf /var/lib/apt/lists/*
+RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends curl ca-certificates xz-utils git >/dev/null && rm -rf /var/lib/apt/lists/*
 RUN case "$BUILDARCH" in \
       amd64) arch=x86_64;  sum=3581863e3cbcfd0fce0efc682ce7e9e93da96668a977791d356a26d2a7e9b17a ;; \
       arm64) arch=aarch64; sum=a1546d5646eb184437918d6635ca6b762a0e889eac09cef720ee7a1ed3fe7795 ;; \
@@ -86,8 +86,8 @@ LABEL org.opencontainers.image.title="OpSkills" \
       org.opencontainers.image.url="https://opskills.app" \
       org.opencontainers.image.source="https://github.com/opskills-app/opskills" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
-# The OpenSSH client reaches hosts without the agent.
-RUN apk add --no-cache openssh-client \
+# The OpenSSH client reaches hosts without the agent; Git fetches a workspace's runbooks.
+RUN apk add --no-cache openssh-client git \
  && addgroup -S -g 65532 opskills \
  && adduser -S -D -H -u 65532 -G opskills -h /var/lib/opskills -s /sbin/nologin opskills \
  && install -d -o opskills -g opskills -m 0750 /var/lib/opskills

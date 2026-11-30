@@ -14,7 +14,7 @@ use serde_json::json;
 use super::runbooks::{assemble, check_calls, checked_input, of_workspace};
 use super::{Access, ApiError, ApiResult, CurrentUser, InWorkspace, Scope};
 use crate::audit::{self, By};
-use crate::model::{validate_runbook_slug, AuditTarget, Notification, Role, Runbook, RunbookInput, Schedule, DEFAULT_STEP_TIMEOUT, now_ms};
+use crate::model::{calls_of, validate_runbook_slug, AuditTarget, GitOrigin, Notification, Removed, Role, Runbook, RunbookInput, Schedule, DEFAULT_STEP_TIMEOUT, now_ms};
 use crate::runbook_file::{self, Names, MAX_DOCUMENTS};
 use crate::web::AppState;
 
@@ -77,12 +77,13 @@ struct ImportBody {
     files: Vec<ImportFile>,
 }
 
+/// One file of an import: its name, for the report, and its text.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ImportFile {
+pub(crate) struct ImportFile {
     #[serde(default)]
-    name: String,
-    content: String,
+    pub name: String,
+    pub content: String,
 }
 
 /// What happens, or would happen, to one runbook of an import.
@@ -98,7 +99,8 @@ struct Item {
     /// this import has created.
     #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<String>,
-    /// `create`, `update`, `unchanged` or `refuse`.
+    /// `create`, `update`, `unchanged` or `refuse`; from Git also `turn_off` and
+    /// `delete`, for a runbook whose file is gone.
     action: &'static str,
     /// Why it is refused.
     problems: Vec<String>,
@@ -110,14 +112,16 @@ struct Item {
 }
 
 #[derive(Serialize)]
-struct Report {
-    check: bool,
+pub(crate) struct Report {
+    pub check: bool,
     /// Whether the runbooks were saved. Never with `check`, and never when one is refused.
-    applied: bool,
-    created: usize,
-    updated: usize,
-    unchanged: usize,
-    refused: usize,
+    pub applied: bool,
+    pub created: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub refused: usize,
+    /// Runbooks switched off or deleted because their file is gone; only from Git.
+    pub removed: usize,
     runbooks: Vec<Item>,
 }
 
@@ -128,6 +132,10 @@ struct Entry {
     built: Option<Runbook>,
     /// The runbook it replaces.
     existing: Option<Runbook>,
+    /// The file it came from, as it was named.
+    source: String,
+    /// From Git: its file is gone, and this is what becomes of it.
+    gone: Option<Removed>,
 }
 
 fn counted(n: usize, one: &str, many: &str) -> String {
@@ -195,171 +203,7 @@ async fn import(
     } else {
         vec![ImportFile { name: String::new(), content: body }]
     };
-
-    // Every document of every file, read.
-    let mut read: Vec<(String, Result<RunbookInput, String>)> = Vec::new();
-    for file in files {
-        let documents = runbook_file::read(&file.content);
-        if documents.is_empty() && !file.name.is_empty() {
-            read.push((file.name.clone(), Err("There is no runbook in this file.".into())));
-        }
-        let several = documents.len() > 1;
-        for (i, document) in documents.into_iter().enumerate() {
-            let label = match (several, file.name.is_empty()) {
-                (false, _) => file.name.clone(),
-                (true, true) => format!("document {}", i + 1),
-                (true, false) => format!("{} (document {})", file.name, i + 1),
-            };
-            read.push((label, document));
-        }
-    }
-    if read.is_empty() {
-        return Err(bad("There is no runbook in what was sent. A runbook file starts with `opskills: runbook/v1`.".into()));
-    }
-    if read.len() > MAX_DOCUMENTS {
-        return Err(bad(format!("An import can hold at most {MAX_DOCUMENTS} runbooks; this one has more.")));
-    }
-
-    let stored = of_workspace(&st, &ws)?;
-    let now = now_ms();
-
-    // Who each file is: the runbook that has its slug, or a new one.
-    let mut entries: Vec<Entry> = Vec::new();
-    let mut inputs: Vec<Option<RunbookInput>> = Vec::new();
-    for (file, document) in read {
-        let mut item = Item { file, slug: None, name: None, id: None, action: "refuse", problems: vec![], notes: vec![], diff: None };
-        let mut input = None;
-        match document {
-            Err(why) => item.problems.push(why),
-            Ok(mut parsed) => {
-                item.name = Some(parsed.name.trim().to_string());
-                match validate_runbook_slug(parsed.slug.as_deref().unwrap_or_default()) {
-                    Ok(slug) => {
-                        parsed.slug = Some(slug.clone());
-                        item.slug = Some(slug);
-                        input = Some(parsed);
-                    }
-                    Err(why) => item.problems.push(why),
-                }
-            }
-        }
-        inputs.push(input);
-        entries.push(Entry { item, built: None, existing: None });
-    }
-    for i in 0..entries.len() {
-        let Some(slug) = entries[i].item.slug.clone() else { continue };
-        if entries.iter().enumerate().any(|(j, e)| j != i && e.item.slug.as_deref() == Some(&slug)) {
-            entries[i].item.problems.push(format!("Another of these files has the slug {slug} too. A slug stands for one runbook."));
-            inputs[i] = None;
-            continue;
-        }
-        let existing = stored.iter().find(|r| r.slug == slug).cloned();
-        entries[i].item.id = Some(existing.as_ref().map_or_else(|| uuid::Uuid::now_v7().to_string(), |r| r.id.clone()));
-        entries[i].existing = existing;
-    }
-
-    // Files name hosts and each other; ids take their place.
-    let mut names = names_of(&st, &ws, &stored)?;
-    for e in entries.iter().filter(|e| e.existing.is_none()) {
-        if let (Some(id), Some(slug)) = (&e.item.id, &e.item.slug) {
-            names.runbooks.push((id.clone(), slug.clone()));
-        }
-    }
-
-    for (entry, input) in entries.iter_mut().zip(inputs) {
-        let (Some(mut input), Some(id), Some(slug)) = (input, entry.item.id.clone(), entry.item.slug.clone()) else { continue };
-        entry.item.problems.extend(runbook_file::resolve(&mut input, &names));
-        // A file is the whole runbook: what it leaves out has its usual value, not the
-        // value the stored runbook happens to have.
-        input.enabled = Some(input.enabled.unwrap_or(true));
-        input.one_at_a_time = Some(input.one_at_a_time.unwrap_or(false));
-        input.timeout_seconds = Some(input.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT));
-        match &entry.existing {
-            Some(old) => {
-                keep_schedule_ids(&mut input.schedules, &old.schedules);
-                keep_notification_ids(&mut input.notifications, &old.notifications);
-            }
-            None if !q.enable_schedules => {
-                // A copied runbook must not start running on a server nobody chose it for.
-                let on = input.schedules.iter_mut().filter(|s| s.enabled).map(|s| s.enabled = false).count();
-                if on > 0 {
-                    entry.item.notes.push(format!("{} switched off. Switch {} on in the runbook when you are ready.", counted(on, "schedule arrives", "schedules arrive"), if on == 1 { "it" } else { "them" }));
-                }
-            }
-            None => {}
-        }
-        if !entry.item.problems.is_empty() {
-            continue;
-        }
-        match checked_input(&st, &ws, input, entry.existing.as_ref()) {
-            Ok(checked) => entry.built = Some(assemble(checked, entry.existing.as_ref(), id, &ws, slug, now)),
-            Err(e) if e.status == StatusCode::BAD_REQUEST => entry.item.problems.push(e.detail),
-            Err(e) => return Err(e),
-        }
-    }
-
-    // Calls are checked against the workspace as it will be.
-    let after: Vec<Runbook> = stored.iter().filter(|r| !entries.iter().any(|e| e.built.as_ref().is_some_and(|b| b.id == r.id))).cloned().chain(entries.iter().filter_map(|e| e.built.clone())).collect();
-    for i in 0..entries.len() {
-        let Some(rb) = entries[i].built.clone() else { continue };
-        // A call to a runbook of this import that is itself refused.
-        let broken = rb.steps.iter().enumerate().find_map(|(n, s)| {
-            let call = s.call.as_ref()?;
-            let callee = entries.iter().find(|e| e.built.is_none() && e.existing.is_none() && e.item.id.as_deref() == Some(&call.runbook))?;
-            Some(format!("Step {}: it calls the runbook {}, which has problems of its own.", n + 1, callee.item.slug.clone().unwrap_or_default()))
-        });
-        if let Some(why) = broken.or_else(|| check_calls(&after, Some(&rb.id), &rb.steps).err()) {
-            entries[i].item.problems.push(why);
-            entries[i].built = None;
-        }
-    }
-
-    // What each one comes to.
-    for entry in entries.iter_mut() {
-        let Some(rb) = &entry.built else { continue };
-        match &entry.existing {
-            None => entry.item.action = "create",
-            Some(old) => {
-                let diff = runbook_file::diff(&runbook_file::write(old, &names), &runbook_file::write(rb, &names));
-                if diff.is_empty() {
-                    entry.item.action = "unchanged";
-                    entry.built = None;
-                } else {
-                    entry.item.action = "update";
-                    entry.item.diff = Some(diff);
-                }
-            }
-        }
-    }
-    let count = |action: &str| entries.iter().filter(|e| e.item.action == action).count();
-    let mut report = Report { check: q.check, applied: false, created: count("create"), updated: count("update"), unchanged: count("unchanged"), refused: count("refuse"), runbooks: vec![] };
-
-    if !q.check && report.refused == 0 {
-        let save: Vec<Runbook> = entries.iter().filter_map(|e| e.built.clone()).collect();
-        if let Err(slug) = st.store.save_runbooks(&save)? {
-            return Err(ApiError::new(StatusCode::CONFLICT, format!("A runbook with the slug {slug} was saved while this import ran. Nothing was imported; try again.")));
-        }
-        report.applied = true;
-        let by = By::user(&user);
-        for entry in &entries {
-            let Some(rb) = &entry.built else { continue };
-            crate::schedule::arm(&st.store, entry.existing.as_ref(), rb, now);
-            let detail = if entry.item.file.is_empty() { "imported".to_string() } else { format!("imported from {}", entry.item.file) };
-            let action = if entry.existing.is_some() { "runbook.update" } else { "runbook.create" };
-            audit::record(&st, &by, Some(&ws), action, Some(AuditTarget::new("runbook", &rb.id, &rb.name)), Some(detail));
-        }
-        tracing::info!(workspace = %ws, created = report.created, updated = report.updated, unchanged = report.unchanged, "runbooks imported");
-        // An import that found everything as the files have it changed nothing, and the
-        // audit log is about changes: a pipeline that applies on every push leaves no row.
-        if !save.is_empty() {
-            let summary = format!("{} created, {} updated, {} unchanged", report.created, report.updated, report.unchanged);
-            audit::record(&st, &by, Some(&ws), "runbook.import", None, Some(summary));
-        }
-    }
-    // A runbook that would be created has no id to speak of until it is.
-    let applied = report.applied;
-    report.runbooks = entries.into_iter().map(|e| Item { id: e.item.id.filter(|_| e.existing.is_some() || (applied && e.item.action == "create")), ..e.item }).collect();
-
+    let report = import_files(&st, &ws, &By::user(&user), files, &ImportOptions { check: q.check, enable_schedules: q.enable_schedules, git: None })?;
     if !q.check && !report.applied {
         // The answer is an error, so a script stops; it still carries the whole report.
         let detail = format!(
@@ -378,4 +222,278 @@ async fn import(
         return Ok((StatusCode::BAD_REQUEST, [(header::CONTENT_TYPE, "application/problem+json")], body.to_string()).into_response());
     }
     Ok(axum::Json(report).into_response())
+}
+
+/// How an import is to be done.
+pub(crate) struct ImportOptions {
+    /// Say what would happen, and change nothing.
+    pub check: bool,
+    /// Leave the schedules of newly created runbooks as their files have them.
+    pub enable_schedules: bool,
+    /// The files are the workspace's Git repository, all of them.
+    pub git: Option<GitImport>,
+}
+
+/// An import that is the workspace's repository at one commit. Its runbooks become
+/// managed in Git, and a runbook that came from Git and has no file any more is switched
+/// off or deleted.
+pub(crate) struct GitImport {
+    /// The commit, as people quote it.
+    pub commit: String,
+    pub removed: Removed,
+}
+
+/// Import runbook files into `ws` for `by`: read them, work out what each comes to, and
+/// unless this is a check or one of them is refused, save them all together. The report
+/// says what was done, or would be.
+pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFile>, q: &ImportOptions) -> ApiResult<Report> {
+    let bad = |m: String| ApiError::new(StatusCode::BAD_REQUEST, m);
+    // Every document of every file, read.
+    let mut read: Vec<(String, String, Result<RunbookInput, String>)> = Vec::new();
+    for file in files {
+        let documents = runbook_file::read(&file.content);
+        if documents.is_empty() && !file.name.is_empty() {
+            read.push((file.name.clone(), file.name.clone(), Err("There is no runbook in this file.".into())));
+        }
+        let several = documents.len() > 1;
+        for (i, document) in documents.into_iter().enumerate() {
+            let label = match (several, file.name.is_empty()) {
+                (false, _) => file.name.clone(),
+                (true, true) => format!("document {}", i + 1),
+                (true, false) => format!("{} (document {})", file.name, i + 1),
+            };
+            read.push((label, file.name.clone(), document));
+        }
+    }
+    // A repository with no runbook files is a repository whose runbooks are all gone.
+    if read.is_empty() && q.git.is_none() {
+        return Err(bad("There is no runbook in what was sent. A runbook file starts with `opskills: runbook/v1`.".into()));
+    }
+    if read.len() > MAX_DOCUMENTS {
+        return Err(bad(format!("An import can hold at most {MAX_DOCUMENTS} runbooks; this one has more.")));
+    }
+
+    let stored = of_workspace(st, ws)?;
+    let now = now_ms();
+
+    // Who each file is: the runbook that has its slug, or a new one.
+    let mut entries: Vec<Entry> = Vec::new();
+    let mut inputs: Vec<Option<RunbookInput>> = Vec::new();
+    for (file, source, document) in read {
+        let mut item = Item { file, slug: None, name: None, id: None, action: "refuse", problems: vec![], notes: vec![], diff: None };
+        let mut input = None;
+        match document {
+            Err(why) => item.problems.push(why),
+            Ok(mut parsed) => {
+                item.name = Some(parsed.name.trim().to_string());
+                match validate_runbook_slug(parsed.slug.as_deref().unwrap_or_default()) {
+                    Ok(slug) => {
+                        parsed.slug = Some(slug.clone());
+                        item.slug = Some(slug);
+                        input = Some(parsed);
+                    }
+                    Err(why) => item.problems.push(why),
+                }
+            }
+        }
+        inputs.push(input);
+        entries.push(Entry { item, built: None, existing: None, source, gone: None });
+    }
+    for i in 0..entries.len() {
+        let Some(slug) = entries[i].item.slug.clone() else { continue };
+        if entries.iter().enumerate().any(|(j, e)| j != i && e.item.slug.as_deref() == Some(&slug)) {
+            entries[i].item.problems.push(format!("Another of these files has the slug {slug} too. A slug stands for one runbook."));
+            inputs[i] = None;
+            continue;
+        }
+        let existing = stored.iter().find(|r| r.slug == slug).cloned();
+        entries[i].item.id = Some(existing.as_ref().map_or_else(|| uuid::Uuid::now_v7().to_string(), |r| r.id.clone()));
+        // What comes from Git is changed in Git.
+        if let (None, Some(origin)) = (&q.git, existing.as_ref().and_then(|r| r.git.as_ref())) {
+            entries[i].item.problems.push(format!("This runbook is managed in Git: change {} in the workspace's repository.", origin.file));
+            inputs[i] = None;
+        }
+        entries[i].existing = existing;
+    }
+    // From Git: a runbook that came from the repository and has no file there any more.
+    if let Some(git) = &q.git {
+        let gone: Vec<&Runbook> = stored.iter().filter(|r| r.git.is_some() && !entries.iter().any(|e| e.item.slug.as_deref() == Some(&r.slug))).collect();
+        for old in gone {
+            let file = old.git.as_ref().map(|o| o.file.clone()).unwrap_or_default();
+            let item = Item { file: file.clone(), slug: Some(old.slug.clone()), name: Some(old.name.clone()), id: Some(old.id.clone()), action: "refuse", problems: vec![], notes: vec!["Its file is no longer in the repository.".into()], diff: None };
+            let built = match git.removed {
+                // Off, and an ordinary runbook from here on: its runs and its settings stay.
+                Removed::TurnOff => Some(Runbook { enabled: false, git: None, updated_at: now, ..old.clone() }),
+                Removed::Delete => None,
+            };
+            entries.push(Entry { item, built, existing: Some(old.clone()), source: file, gone: Some(git.removed) });
+            inputs.push(None);
+        }
+    }
+
+    // Files name hosts and each other; ids take their place.
+    let mut names = names_of(st, ws, &stored)?;
+    for e in entries.iter().filter(|e| e.existing.is_none()) {
+        if let (Some(id), Some(slug)) = (&e.item.id, &e.item.slug) {
+            names.runbooks.push((id.clone(), slug.clone()));
+        }
+    }
+
+    // A runbook that is about to be deleted is not there to be called.
+    let going: Vec<String> = entries.iter().filter(|e| e.gone == Some(Removed::Delete)).filter_map(|e| e.existing.as_ref().map(|r| r.id.clone())).collect();
+    names.runbooks.retain(|(id, _)| !going.contains(id));
+
+    for (entry, input) in entries.iter_mut().zip(inputs) {
+        let (Some(mut input), Some(id), Some(slug)) = (input, entry.item.id.clone(), entry.item.slug.clone()) else { continue };
+        entry.item.problems.extend(runbook_file::resolve(&mut input, &names));
+        // A file is the whole runbook: what it leaves out has its usual value, not the
+        // value the stored runbook happens to have.
+        input.enabled = Some(input.enabled.unwrap_or(true));
+        input.one_at_a_time = Some(input.one_at_a_time.unwrap_or(false));
+        input.timeout_seconds = Some(input.timeout_seconds.unwrap_or(DEFAULT_STEP_TIMEOUT));
+        if q.git.is_some() && !q.enable_schedules {
+            // A workspace that follows a repository without running its schedules: they
+            // are held off at every apply, not only the first, so that what is stored
+            // and what the file comes to stay the same and nothing switches on unseen.
+            let held = input.schedules.iter_mut().filter(|s| s.enabled).map(|s| s.enabled = false).count();
+            if held > 0 && entry.existing.is_none() {
+                entry.item.notes.push(format!("{} held off: this workspace doesn't run the schedules of runbooks from Git. Its Admins can change that under Settings > Git.", counted(held, "schedule is", "schedules are")));
+            }
+        }
+        match &entry.existing {
+            Some(old) => {
+                keep_schedule_ids(&mut input.schedules, &old.schedules);
+                keep_notification_ids(&mut input.notifications, &old.notifications);
+            }
+            None if !q.enable_schedules && q.git.is_none() => {
+                // A copied runbook must not start running on a server nobody chose it for.
+                let on = input.schedules.iter_mut().filter(|s| s.enabled).map(|s| s.enabled = false).count();
+                if on > 0 {
+                    entry.item.notes.push(format!("{} switched off. Switch {} on in the runbook when you are ready.", counted(on, "schedule arrives", "schedules arrive"), if on == 1 { "it" } else { "them" }));
+                }
+            }
+            None => {}
+        }
+        if !entry.item.problems.is_empty() {
+            continue;
+        }
+        match checked_input(st, ws, input, entry.existing.as_ref()) {
+            Ok(checked) => {
+                let mut rb = assemble(checked, entry.existing.as_ref(), id, ws, slug, now);
+                rb.git = q.git.as_ref().map(|_| GitOrigin { file: entry.source.clone() });
+                entry.built = Some(rb);
+            }
+            Err(e) if e.status == StatusCode::BAD_REQUEST => entry.item.problems.push(e.detail),
+            Err(e) => return Err(e),
+        }
+    }
+
+    // Calls are checked against the workspace as it will be.
+    let deleted = |id: &str| entries.iter().any(|e| e.gone == Some(Removed::Delete) && e.existing.as_ref().is_some_and(|r| r.id == id));
+    let after: Vec<Runbook> =
+        stored.iter().filter(|r| !deleted(&r.id) && !entries.iter().any(|e| e.built.as_ref().is_some_and(|b| b.id == r.id))).cloned().chain(entries.iter().filter_map(|e| e.built.clone())).collect();
+    // A runbook can't go while another still calls it.
+    for entry in entries.iter_mut().filter(|e| e.gone == Some(Removed::Delete)) {
+        let Some(old) = &entry.existing else { continue };
+        let callers: Vec<&str> = after.iter().filter(|r| calls_of(&r.steps).contains(&old.id)).map(|r| r.name.as_str()).collect();
+        if !callers.is_empty() {
+            entry.item.problems.push(format!("Its file is gone from the repository, but it is still called by: {}. Take those calls out, or put its file back.", callers.join(", ")));
+        }
+    }
+    for i in 0..entries.len() {
+        if entries[i].gone.is_some() {
+            continue;
+        }
+        let Some(rb) = entries[i].built.clone() else { continue };
+        // A call to a runbook of this import that is itself refused.
+        let broken = rb.steps.iter().enumerate().find_map(|(n, s)| {
+            let call = s.call.as_ref()?;
+            let callee = entries.iter().find(|e| e.built.is_none() && e.existing.is_none() && e.item.id.as_deref() == Some(&call.runbook))?;
+            Some(format!("Step {}: it calls the runbook {}, which has problems of its own.", n + 1, callee.item.slug.clone().unwrap_or_default()))
+        });
+        if let Some(why) = broken.or_else(|| check_calls(&after, Some(&rb.id), &rb.steps).err()) {
+            entries[i].item.problems.push(why);
+            entries[i].built = None;
+        }
+    }
+
+    // What each one comes to.
+    for entry in entries.iter_mut() {
+        if let Some(what) = entry.gone {
+            if entry.item.problems.is_empty() {
+                entry.item.action = if what == Removed::Delete { "delete" } else { "turn_off" };
+            }
+            continue;
+        }
+        let Some(rb) = &entry.built else { continue };
+        match &entry.existing {
+            None => entry.item.action = "create",
+            Some(old) => {
+                let diff = runbook_file::diff(&runbook_file::write(old, &names), &runbook_file::write(rb, &names));
+                if diff.is_empty() && old.git == rb.git {
+                    entry.item.action = "unchanged";
+                    entry.built = None;
+                } else {
+                    entry.item.action = "update";
+                    entry.item.diff = Some(diff).filter(|d| !d.is_empty());
+                    // Where the runbook comes from changes too: say so.
+                    match (&old.git, &rb.git) {
+                        (None, Some(_)) => entry.item.notes.push("This runbook was made here; from now on it is managed in Git.".to_string()),
+                        (Some(was), Some(now)) if was != now => entry.item.notes.push(format!("Its file moved from {}.", was.file)),
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    let count = |action: &str| entries.iter().filter(|e| e.item.action == action).count();
+    let mut report =
+        Report { check: q.check, applied: false, created: count("create"), updated: count("update"), unchanged: count("unchanged"), refused: count("refuse"), removed: count("turn_off") + count("delete"), runbooks: vec![] };
+
+    if !q.check && report.refused == 0 {
+        let save: Vec<Runbook> = entries.iter().filter_map(|e| e.built.clone()).collect();
+        let delete: Vec<&Runbook> = entries.iter().filter(|e| e.item.action == "delete").filter_map(|e| e.existing.as_ref()).collect();
+        if let Err(slug) = st.store.change_runbooks(&save, &delete.iter().map(|r| r.id.clone()).collect::<Vec<_>>())? {
+            return Err(ApiError::new(StatusCode::CONFLICT, format!("A runbook with the slug {slug} was saved while this import ran. Nothing was imported; try again.")));
+        }
+        report.applied = true;
+        // Where a change came from, for the audit log.
+        let from = |file: &str| match &q.git {
+            Some(git) => format!("from Git: {file} at {}", git.commit),
+            None if file.is_empty() => "imported".to_string(),
+            None => format!("imported from {file}"),
+        };
+        for entry in &entries {
+            let Some(rb) = &entry.built else { continue };
+            crate::schedule::arm(&st.store, entry.existing.as_ref(), rb, now);
+            let (action, detail) = match (&entry.gone, &entry.existing, &q.git) {
+                (Some(_), _, Some(git)) => ("runbook.update", format!("turned off: {} is no longer in Git, at {}", entry.item.file, git.commit)),
+                (_, Some(_), _) => ("runbook.update", from(&entry.item.file)),
+                _ => ("runbook.create", from(&entry.item.file)),
+            };
+            audit::record(st, by, Some(ws), action, Some(AuditTarget::new("runbook", &rb.id, &rb.name)), Some(detail));
+        }
+        for rb in &delete {
+            // Its inbound webhooks go with it, as when it is deleted by hand.
+            for hook in st.store.webhooks_of(&rb.id)? {
+                st.store.delete_webhook(&hook.id)?;
+            }
+            let commit = q.git.as_ref().map(|g| g.commit.as_str()).unwrap_or_default();
+            let file = rb.git.as_ref().map(|o| o.file.as_str()).unwrap_or_default();
+            audit::record(st, by, Some(ws), "runbook.delete", Some(AuditTarget::new("runbook", &rb.id, &rb.name)), Some(format!("{file} is no longer in Git, at {commit}")));
+        }
+        tracing::info!(workspace = %ws, created = report.created, updated = report.updated, unchanged = report.unchanged, removed = report.removed, git = q.git.is_some(), "runbooks imported");
+        // An import that found everything as the files have it changed nothing, and the
+        // audit log is about changes: a pipeline that applies on every push leaves no row.
+        // What comes from Git is recorded by the sync, with the commit and its author.
+        if q.git.is_none() && !save.is_empty() {
+            let summary = format!("{} created, {} updated, {} unchanged", report.created, report.updated, report.unchanged);
+            audit::record(st, by, Some(ws), "runbook.import", None, Some(summary));
+        }
+    }
+    // A runbook that would be created has no id to speak of until it is.
+    let applied = report.applied;
+    report.runbooks = entries.into_iter().map(|e| Item { id: e.item.id.filter(|_| e.existing.is_some() || (applied && e.item.action == "create")), ..e.item }).collect();
+
+    Ok(report)
 }

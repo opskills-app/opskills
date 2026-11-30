@@ -92,6 +92,9 @@ fn users_of(st: &AppState, ws: &str, name: &str) -> ApiResult<Vec<String>> {
     if ws == DEFAULT_WORKSPACE && st.store.output_storage()?.s3.is_some_and(|s| s.uses_secret(name)) {
         users.push("Settings > Output storage".into());
     }
+    if st.store.git_sync(ws)?.is_some_and(|g| g.auth.secret() == Some(name)) {
+        users.push("Settings > Git".into());
+    }
     Ok(users)
 }
 

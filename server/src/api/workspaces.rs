@@ -128,6 +128,7 @@ async fn delete_workspace(State(st): State<Arc<AppState>>, Extension(me): Extens
     }
     let in_bucket = crate::output::in_bucket(&st.store.run_heads(&slug)?);
     let runs = st.store.delete_workspace(&slug)?;
+    crate::git_sync::forget(&st, &slug);
     crate::output::delete_objects(&st, in_bucket);
     tracing::info!(workspace = %slug, runs, by = %me.user, "workspace deleted");
     audit::record(&st, &By::user(&me), Some(&slug), "workspace.delete", Some(AuditTarget::new("workspace", &slug, &ws.name)), Some(format!("{runs} run(s) of history removed")));

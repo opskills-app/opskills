@@ -118,6 +118,10 @@ On **Runbooks**, press **Import**.
 3. **Press Import.** Either every runbook goes in or none does: while one file has a
    problem, the button stays off. Fix the file and choose the files again.
 
+To have a workspace follow a repository by itself, with a person applying each commit,
+see [Git sync](git-sync.md). A runbook that comes from Git is changed there: an import by
+hand refuses it.
+
 An import is refused for the same reasons the editor would refuse to save: a secret that
 isn't in the vault, a host that isn't in the workspace, a called runbook that is neither
 in the workspace nor among the files, calls that go in a circle, a field it doesn't know.

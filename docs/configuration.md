@@ -63,6 +63,10 @@ use it, and an `https://` address marks the session cookie `Secure`. See
 | `ssh.client` | `OPSKILLS_SSH__CLIENT` | `ssh` (the client for [hosts over SSH](ssh.md)) |
 | `ssh.keyscan` | `OPSKILLS_SSH__KEYSCAN` | `ssh-keyscan` (fetches host keys) |
 | `ssh.connect_timeout_seconds` | `OPSKILLS_SSH__CONNECT_TIMEOUT_SECONDS` | `15` |
+| `git.client` | `OPSKILLS_GIT__CLIENT` | `git` (the program that fetches a workspace's runbooks, for [Git sync](git-sync.md)) |
+| `git.timeout_seconds` | `OPSKILLS_GIT__TIMEOUT_SECONDS` | `120` (how long one fetch may take) |
+| `git.ca_file` | `OPSKILLS_GIT__CA_FILE` | The system's authorities (a file of certificate authorities for `https://` repositories) |
+| `git.allow_local` | `OPSKILLS_GIT__ALLOW_LOCAL` | `false` (`true` allows repositories on the server's own disk) |
 
 The agent packages offered on the Hosts page come from `hosts.packages_dir` when they're
 there (the container image includes them), and otherwise from the GitHub release of the

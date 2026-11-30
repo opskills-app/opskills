@@ -19,6 +19,8 @@ can.
 | Enroll, rename, tag, share and remove hosts | | | | yes |
 | Add members, change their roles, rename the workspace, read its audit log | | | | yes |
 | [Pause new runs](maintenance.md) in the workspace, and resume them | | | | yes |
+| Apply the changes a [Git repository](git-sync.md) brings | | | yes | yes |
+| Connect the workspace to a Git repository | | | | yes |
 
 The same person can be an Editor in one workspace and a Viewer in another. Someone who
 isn't a member of a workspace doesn't see it at all.

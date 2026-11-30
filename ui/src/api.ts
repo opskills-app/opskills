@@ -258,6 +258,8 @@ export interface Runbook {
   workspace: string;
   /** What its file is called and how an import finds it again; unique in the workspace. */
   slug: string;
+  /** Set when it comes from the workspace's Git repository: it is changed there, not here. */
+  git?: { file: string };
   name: string;
   description: string;
   tags: string[];
@@ -833,7 +835,8 @@ export interface ImportItem {
   slug?: string;
   name?: string;
   id?: string;
-  action: "create" | "update" | "unchanged" | "refuse";
+  /** From Git also `turn_off` and `delete`, for a runbook whose file is gone. */
+  action: "create" | "update" | "unchanged" | "refuse" | "turn_off" | "delete";
   /** Why it is refused. */
   problems: string[];
   notes: string[];
@@ -848,8 +851,72 @@ export interface ImportReport {
   updated: number;
   unchanged: number;
   refused: number;
+  /** Runbooks switched off or deleted because their file is gone; only from Git. */
+  removed: number;
   runbooks: ImportItem[];
 }
+
+/** How OpSkills signs in to a workspace's Git repository; the secret is a vault name. */
+export type GitAuth = { type: "none" } | { type: "token"; username: string; secret: string } | { type: "ssh_key"; secret: string };
+
+/** Where a workspace's runbook files come from, and what is done with them. */
+export interface GitSync {
+  repository: string;
+  branch: string;
+  /** The folder of the repository that holds the runbook files; empty for all of it. */
+  folder: string;
+  auth: GitAuth;
+  /** Apply what a fetch finds by itself; off, a person applies. */
+  automatic: boolean;
+  /** Run the schedules the files have; off, they are held off in this workspace. */
+  enable_schedules: boolean;
+  /** What happens to a runbook whose file is gone. */
+  removed: "turn_off" | "delete";
+}
+
+export interface GitCommit {
+  sha: string;
+  author: string;
+  subject: string;
+  time: number;
+}
+
+export interface GitPending {
+  created: number;
+  updated: number;
+  removed: number;
+  refused: number;
+}
+
+export interface GitStatus {
+  settings: GitSync | null;
+  state: {
+    checked_at: number | null;
+    /** The branch's newest commit at the last fetch that worked. */
+    commit: GitCommit | null;
+    /** Why the last fetch failed. */
+    error: string | null;
+    /** The commit the workspace's runbooks are at. */
+    applied: GitCommit | null;
+    applied_by: string | null;
+    applied_at: number | null;
+    pending: GitPending;
+  };
+  host_key_fingerprints: string[];
+  /** Whether there is an address the Git host can call. */
+  hook: boolean;
+  interval_seconds: number;
+}
+
+/** What applying the fetched commit would do, or did. */
+export interface GitChanges {
+  commit: GitCommit;
+  /** YAML files in the folder that aren't runbook files. */
+  other_files: number;
+  report: ImportReport;
+}
+
+export const GIT_CHANGED_EVENT = "opskills:git-changed";
 
 export class ApiError extends Error {
   constructor(
@@ -972,6 +1039,17 @@ export const api = {
   runbookFile: (id: string) => requestText(`/runbooks/${encodeURIComponent(id)}/export`),
   /** Every runbook of the workspace in one file. */
   runbookFiles: () => requestText("/runbooks/export"),
+  gitStatus: (slug: string) => request<GitStatus>("GET", `/workspaces/${encodeURIComponent(slug)}/git`),
+  saveGit: (slug: string, settings: GitSync) => request<GitStatus>("PUT", `/workspaces/${encodeURIComponent(slug)}/git/settings`, settings),
+  disconnectGit: (slug: string) => request<void>("DELETE", `/workspaces/${encodeURIComponent(slug)}/git/settings`),
+  gitFetch: (slug: string) => request<GitStatus>("POST", `/workspaces/${encodeURIComponent(slug)}/git/fetch`),
+  gitChanges: (slug: string) => request<GitChanges>("GET", `/workspaces/${encodeURIComponent(slug)}/git/changes`),
+  /** Apply the commit that was looked at; refused when the repository has moved on. */
+  gitApply: (slug: string, commit: string) => request<GitChanges>("POST", `/workspaces/${encodeURIComponent(slug)}/git/apply`, { commit }),
+  gitHostKeys: (slug: string) => request<GitStatus>("POST", `/workspaces/${encodeURIComponent(slug)}/git/host-keys`),
+  /** Make the address the Git host calls; shown this once. */
+  gitHook: (slug: string) => request<{ path: string }>("POST", `/workspaces/${encodeURIComponent(slug)}/git/hook`),
+  removeGitHook: (slug: string) => request<void>("DELETE", `/workspaces/${encodeURIComponent(slug)}/git/hook`),
   /** Check files, which changes nothing, or take them in: all of them or none. */
   importRunbooks: (files: { name: string; content: string }[], opts: { check: boolean; enableSchedules: boolean }) =>
     request<ImportReport>("POST", `/runbooks/import?check=${opts.check}&enable_schedules=${opts.enableSchedules}`, { files }),

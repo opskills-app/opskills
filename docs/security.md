@@ -50,6 +50,11 @@ machines.
 - HTTP steps are requests the OpSkills server sends, to addresses the runbook's Editors
   write. A value from whoever starts a run is percent-encoded into the URL, so it can't
   change where the request goes, unless the Editor made the whole address an input.
+- A workspace connected to a Git repository takes its runbooks from there, so **whoever
+  can push to that branch can run commands as root on the workspace's hosts**, like an
+  Editor. Only the workspace's Admins can connect one, a person applies each commit
+  unless the Admin chose otherwise, and OpSkills fetches over HTTPS or SSH only, without
+  running anything a repository contains. See [Git sync](git-sync.md).
 - Every change is written to the audit log with who made it and how (a user, a token, a
   schedule, a webhook or an agent) and its workspace; server admins and each workspace's
   Admins read it on the **Audit log** page. Secret values never appear in it. See

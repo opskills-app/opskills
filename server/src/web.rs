@@ -43,6 +43,8 @@ pub struct AppState {
     pub oidc: crate::oidc::OidcState,
     /// New runs paused, for the server or a workspace.
     pub pauses: Arc<crate::pause::Pauses>,
+    /// One fetch or apply at a time for each workspace that syncs with Git.
+    pub git: Arc<crate::git_sync::Locks>,
 }
 
 impl AppState {
@@ -82,6 +84,7 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
         output: Default::default(),
         oidc: Default::default(),
         pauses,
+        git: Default::default(),
     });
     // Runs the last stop left unfinished: the queued ones that hadn't begun wait again,
     // the others end as failed.
@@ -101,6 +104,7 @@ pub async fn serve(cfg: Config, fs: firststart::State) -> Result<()> {
     crate::history::spawn_purge(state.clone());
     crate::output::spawn(state.clone());
     crate::pause::spawn(state.clone());
+    crate::git_sync::spawn(state.clone());
     let metrics_listen = state.cfg.metrics.enabled.then(|| state.cfg.metrics.listen.clone()).flatten();
     if let Some(addr) = metrics_listen {
         let app = Router::new().route("/metrics", get(metrics)).with_state(state.clone()).layer(TraceLayer::new_for_http());

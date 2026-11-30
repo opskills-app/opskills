@@ -4,6 +4,7 @@ import { api, useData, type Run, type Runbook } from "../api";
 import { duration, runDuration, timeAgo } from "../format";
 import { Button, Card, cx, EmptyState, ErrorNote, PageHeader, RunStrip, SearchField, Tag, Tile } from "../components/ui";
 import { StartRunDialog } from "../components/StartRun";
+import { GitBanner } from "../components/GitSync";
 import { ImportDialog, saveTextFile } from "../components/RunbookFiles";
 import { templates } from "../templates";
 import { go } from "../router";
@@ -168,6 +169,7 @@ export function RunbooksPage() {
       />
       {error && <ErrorNote>{error}</ErrorNote>}
       {exportError && <ErrorNote>{exportError}</ErrorNote>}
+      <GitBanner onApplied={runbooks.reload} />
       {runbooks.error && <ErrorNote>{runbooks.error}</ErrorNote>}
 
       {runbooks.data && all.length === 0 ? (
@@ -232,7 +234,7 @@ export function RunbooksPage() {
                         <Tile seed={rb.id} icon={runbookIcon(rb.id)} className="size-9 rounded-xl [&_svg]:size-4" />
                         <span className="min-w-0">
                           <span className="block truncate font-medium group-hover:text-accent">{rb.name}</span>
-                          <span className="block truncate text-xs text-muted">{rb.enabled === false ? "Off · " : ""}{rb.tags.join(" · ") || "No tags"}</span>
+                          <span className="block truncate text-xs text-muted">{rb.enabled === false ? "Off · " : ""}{rb.git ? "Git · " : ""}{rb.tags.join(" · ") || "No tags"}</span>
                         </span>
                       </a>
                       <span className="hidden text-muted lg:block">{rb.steps.length}</span>
@@ -260,6 +262,11 @@ export function RunbooksPage() {
                         <h3 className="truncate text-[17px] font-semibold group-hover:text-accent">{rb.name}</h3>
                         <p className="mt-1 line-clamp-2 text-[13px] text-muted">
                           {rb.enabled === false && <span className="mr-1.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-400/15 dark:text-amber-200">Off</span>}
+                          {rb.git && (
+                            <span className="mr-1.5 rounded-md bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-ink-2" title={`Managed in Git: ${rb.git.file}`}>
+                              Git
+                            </span>
+                          )}
                           {rb.description || `${rb.steps.length} step${rb.steps.length === 1 ? "" : "s"}`}
                         </p>
                       </a>

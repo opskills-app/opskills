@@ -39,8 +39,10 @@ mod plugins;
 mod history;
 mod storage;
 mod pause;
+mod git;
 
 pub use hosts::{Package, packages, release_url};
+pub(crate) use runbook_files::{import_files, GitImport, ImportFile, ImportOptions, Report};
 pub use runs::{recover_interrupted, start_runbook};
 
 pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
@@ -67,6 +69,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(history::routes())
         .merge(storage::routes())
         .merge(pause::routes())
+        .merge(git::routes())
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "No such API endpoint.") })
         .layer(middleware::from_fn_with_state(state, guard))
 }
@@ -189,6 +192,7 @@ const RULES: &[Rules] = &[
     history::ACCESS,
     storage::ACCESS,
     pause::ACCESS,
+    git::ACCESS,
 ];
 
 /// Every access rule, as `(method, route, rule)`.
@@ -440,6 +444,7 @@ mod tests {
             include_str!("history.rs"),
             include_str!("storage.rs"),
             include_str!("pause.rs"),
+            include_str!("git.rs"),
         ];
         let route = regex::Regex::new(r#"\.route\("([^"]+)",\s*(.+)\)\s*$"#).unwrap();
         let method = regex::Regex::new(r"\b(get|post|put|delete|patch)\(").unwrap();

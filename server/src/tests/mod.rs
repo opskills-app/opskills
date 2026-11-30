@@ -42,6 +42,7 @@ mod adhoc;
 mod run_timeout;
 mod pause;
 mod runbook_files;
+mod git_sync;
 
 struct TestServer {
     app: Router,

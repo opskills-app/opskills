@@ -56,7 +56,7 @@ const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts")
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 12;
+pub const SCHEMA_VERSION: u64 = 13;
 
 /// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
 /// server with a large history would grow into; this is plenty for what OpSkills reads
@@ -71,7 +71,7 @@ type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -254,6 +254,13 @@ fn migrate_runbook_slugs(w: &redb::WriteTransaction, _data_dir: &Path) -> Result
     Ok(())
 }
 
+/// Version 13: a workspace's runbooks can come from a Git repository. Nothing stored
+/// changes, but older versions must refuse the database: they would let a runbook that
+/// is managed in Git be edited, and drop the mark that says where it comes from.
+fn migrate_git_sync(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
 /// The ids of runs that have output rows, in order.
 fn run_ids_with_rows(logs: &impl ReadableTable<&'static str, &'static str>) -> Result<Vec<String>> {
     let mut ids = Vec::new();
@@ -407,6 +414,11 @@ impl Store {
     /// its workspace: when one of them would share its slug with another runbook, nothing
     /// is saved and the answer is that slug.
     pub fn save_runbooks(&self, runbooks: &[Runbook]) -> Result<std::result::Result<(), String>> {
+        self.change_runbooks(runbooks, &[])
+    }
+
+    /// Save some runbooks and delete others (by id), all of it or none.
+    pub fn change_runbooks(&self, runbooks: &[Runbook], delete: &[String]) -> Result<std::result::Result<(), String>> {
         let w = self.db.begin_write()?;
         {
             let mut table = w.open_table(RUNBOOKS)?;
@@ -415,7 +427,8 @@ impl Store {
             for item in table.iter()? {
                 let (_, v) = item?;
                 if let Ok(rb) = serde_json::from_str::<Runbook>(v.value())
-                    && !runbooks.iter().any(|n| n.id == rb.id) {
+                    && !runbooks.iter().any(|n| n.id == rb.id)
+                    && !delete.contains(&rb.id) {
                         owner.insert((rb.workspace, rb.slug), rb.id);
                     }
             }
@@ -426,6 +439,9 @@ impl Store {
             }
             for rb in runbooks {
                 table.insert(rb.id.as_str(), serde_json::to_string(rb)?.as_str())?;
+            }
+            for id in delete {
+                table.remove(id.as_str())?;
             }
         }
         w.commit()?;
@@ -646,6 +662,72 @@ impl Store {
     }
 
     /// Set or lift a pause.
+    /// A workspace's Git sync settings, when it has any.
+    pub fn git_sync(&self, workspace: &str) -> Result<Option<crate::model::GitSync>> {
+        Ok(match self.get(SETTINGS, &format!("git/{workspace}"))? {
+            Some(s) => Some(serde_json::from_str(&s)?),
+            None => None,
+        })
+    }
+
+    /// Every workspace that syncs with Git, with its settings.
+    pub fn git_syncs(&self) -> Result<Vec<(String, crate::model::GitSync)>> {
+        let r = self.db.begin_read()?;
+        let t = r.open_table(SETTINGS)?;
+        let mut out = Vec::new();
+        for item in t.range("git/".."git/~")? {
+            let (k, v) = item?;
+            out.push((k.value()["git/".len()..].to_string(), serde_json::from_str(v.value())?));
+        }
+        Ok(out)
+    }
+
+    /// Set a workspace's Git sync settings, or with `None` end the sync: the settings
+    /// and what is known of the repository go, and the runbooks that came from it become
+    /// ordinary runbooks, all together.
+    pub fn put_git_sync(&self, workspace: &str, sync: Option<&crate::model::GitSync>) -> Result<()> {
+        let w = self.db.begin_write()?;
+        {
+            let mut settings = w.open_table(SETTINGS)?;
+            match sync {
+                Some(s) => {
+                    settings.insert(format!("git/{workspace}").as_str(), serde_json::to_string(s)?.as_str())?;
+                }
+                None => {
+                    settings.remove(format!("git/{workspace}").as_str())?;
+                    settings.remove(format!("git-state/{workspace}").as_str())?;
+                    let mut runbooks = w.open_table(RUNBOOKS)?;
+                    let mut freed: Vec<Runbook> = Vec::new();
+                    for item in runbooks.iter()? {
+                        let (_, v) = item?;
+                        if let Ok(rb) = serde_json::from_str::<Runbook>(v.value())
+                            && rb.workspace == workspace
+                            && rb.git.is_some() {
+                                freed.push(Runbook { git: None, ..rb });
+                            }
+                    }
+                    for rb in freed {
+                        runbooks.insert(rb.id.as_str(), serde_json::to_string(&rb)?.as_str())?;
+                    }
+                }
+            }
+        }
+        w.commit()?;
+        Ok(())
+    }
+
+    /// Where a workspace's sync stands.
+    pub fn git_state(&self, workspace: &str) -> Result<crate::model::GitState> {
+        Ok(match self.get(SETTINGS, &format!("git-state/{workspace}"))? {
+            Some(s) => serde_json::from_str(&s)?,
+            None => Default::default(),
+        })
+    }
+
+    pub fn put_git_state(&self, workspace: &str, state: &crate::model::GitState) -> Result<()> {
+        self.put(SETTINGS, &format!("git-state/{workspace}"), &serde_json::to_string(state)?)
+    }
+
     pub fn put_pause(&self, scope: &crate::model::PauseScope, pause: Option<&crate::model::Pause>) -> Result<()> {
         let key = match scope {
             crate::model::PauseScope::Server => "pause".to_string(),
@@ -1295,6 +1377,8 @@ impl Store {
             }
             w.open_table(SETTINGS)?.remove(format!("purge/{slug}").as_str())?;
             w.open_table(SETTINGS)?.remove(format!("pause/{slug}").as_str())?;
+            w.open_table(SETTINGS)?.remove(format!("git/{slug}").as_str())?;
+            w.open_table(SETTINGS)?.remove(format!("git-state/{slug}").as_str())?;
             let mut users = w.open_table(USERS)?;
             let all: Vec<(String, String)> = users.iter()?.map(|r| r.map(|(k, v)| (k.value().to_string(), v.value().to_string()))).collect::<Result<_, _>>()?;
             for (name, json) in all {
