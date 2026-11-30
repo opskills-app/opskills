@@ -319,6 +319,18 @@ fn started(s: crate::executor::Started) -> ApiResult<Run> {
     }
 }
 
+/// Every host of `workspace` a run could reach now: with an agent, or over SSH.
+pub fn reachable_hosts(st: &AppState, workspace: &str) -> anyhow::Result<Vec<RunHost>> {
+    Ok(crate::inventory::workspace_hosts(st, workspace)?
+        .into_iter()
+        .filter_map(|h| match h.reach {
+            crate::inventory::Reach::Agent => Some(RunHost { id: h.host.id, name: h.host.name, attributes: h.host.attributes, tags: h.host.tags, ssh: None }),
+            crate::inventory::Reach::Ssh => Some(RunHost { id: h.host.id, name: h.host.name, attributes: h.host.attributes, tags: h.host.tags, ssh: h.ssh }),
+            crate::inventory::Reach::Listed => None,
+        })
+        .collect())
+}
+
 /// The hosts a run of `rb` goes to, in order: the server first if targeted, then the
 /// workspace's hosts by its targets, with their attributes. Targeted hosts nothing can
 /// reach yet (listed only by an inventory source) are left out and named.

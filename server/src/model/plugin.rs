@@ -80,6 +80,10 @@ pub struct Provides {
     /// For a step.
     #[serde(default)]
     pub scope: StepScope,
+    /// For a step: it runs commands on its hosts through OpSkills, so it gets a token for
+    /// that while it runs.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bridge: bool,
     #[serde(default)]
     pub settings: Vec<PluginSetting>,
 }
@@ -186,6 +190,9 @@ impl PluginManifest {
             if item.scope != StepScope::Host && item.kind != ProvidesKind::Step {
                 return Err(format!("{what}: only a step has a scope."));
             }
+            if item.bridge && item.kind != ProvidesKind::Step {
+                return Err(format!("{what}: only a step can use the bridge."));
+            }
             if item.settings.len() > 50 {
                 return Err(format!("{what}: at most 50 settings."));
             }
@@ -214,6 +221,7 @@ impl PluginManifest {
                 description: String::new(),
                 args: vec![],
                 scope: StepScope::Host,
+                bridge: false,
                 settings: self.settings.clone(),
             }]
         } else {

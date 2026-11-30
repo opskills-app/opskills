@@ -284,8 +284,16 @@ impl Client {
         }
     }
 
-    fn finish(&self, job_id: &str, end: &JobEnd) -> bool {
-        matches!(self.post(&format!("/jobs/{job_id}/finish"), end), Ok(r) if r.status().is_success())
+    /// Report how a step ended; for a call, with what its command wrote.
+    fn finish(&self, job_id: &str, end: &JobEnd, raw: Option<&crate::hub::RawOutput>) -> bool {
+        use base64::Engine;
+        let b64 = |bytes: &[u8]| base64::engine::general_purpose::STANDARD.encode(bytes);
+        let mut body = serde_json::to_value(end).unwrap_or_default();
+        if let Some(raw) = raw {
+            body["stdout"] = b64(&raw.stdout).into();
+            body["stderr"] = b64(&raw.stderr).into();
+        }
+        matches!(self.post(&format!("/jobs/{job_id}/finish"), &body), Ok(r) if r.status().is_success())
     }
 }
 
@@ -392,15 +400,18 @@ fn safe_id(id: &str) -> bool {
 
 async fn run_job(client: Arc<Client>, job: Job, work_root: PathBuf) {
     tracing::info!(run_id = %job.run_id, step = job.step, "running step");
-    let end = if !safe_id(&job.run_id) || !safe_id(&job.id) {
-        JobEnd::not_run("The agent refused a step with an invalid id.")
+    let (end, raw) = if !safe_id(&job.run_id) || !safe_id(&job.id) {
+        (JobEnd::not_run("The agent refused a step with an invalid id."), None)
+    } else if job.raw {
+        let (end, raw) = call(&client, &job).await;
+        (end, Some(Arc::new(raw)))
     } else {
-        execute(&client, &job, &work_root.join(&job.run_id)).await
+        (execute(&client, &job, &work_root.join(&job.run_id)).await, None)
     };
     // Report the result; retry for a while if the server is briefly unreachable.
     for attempt in 0..10u32 {
-        let (c, id, e) = (client.clone(), job.id.clone(), end.clone());
-        if blocking(move || c.finish(&id, &e)).await {
+        let (c, id, e, r) = (client.clone(), job.id.clone(), end.clone(), raw.clone());
+        if blocking(move || c.finish(&id, &e, r.as_deref())).await {
             break;
         }
         tokio::time::sleep(Duration::from_secs(1 + attempt as u64)).await;
@@ -431,6 +442,26 @@ async fn execute(client: &Arc<Client>, job: &Job, workdir: &Path) -> JobEnd {
         let _ = std::fs::remove_dir_all(workdir);
     }
     end
+}
+
+/// A call from the server: run its command in this user's home folder, with the input it
+/// came with, and bring back what it wrote as it wrote it. Nothing goes to a run's log.
+async fn call(client: &Arc<Client>, job: &Job) -> (JobEnd, crate::hub::RawOutput) {
+    use base64::Engine;
+    let input = match job.stdin.as_deref().map(|s| base64::engine::general_purpose::STANDARD.decode(s)) {
+        Some(Ok(bytes)) => bytes,
+        Some(Err(_)) => return (JobEnd::not_run("The agent couldn't read the call's input."), Default::default()),
+        None => Vec::new(),
+    };
+    // No lines to send, but the check-ins tell the server the call runs and bring a cancel.
+    let (line_tx, line_rx) = mpsc::unbounded_channel::<OutLine>();
+    let (cancel_tx, mut cancel_rx) = watch::channel(false);
+    let forwarder = tokio::spawn(forward(client.clone(), job.id.clone(), line_rx, cancel_tx));
+    let timeout = Duration::from_secs(job.timeout_seconds.max(1));
+    let result = crate::executor::run_raw(crate::executor::call_command(&job.command, &job.env), input, timeout, &mut cancel_rx, crate::bridge::MAX_BYTES, true).await;
+    drop(line_tx);
+    let _ = forwarder.await;
+    result
 }
 
 /// Send output to the server about once a second (an empty batch doubles as a

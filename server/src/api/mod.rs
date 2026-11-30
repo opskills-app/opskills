@@ -28,6 +28,7 @@ mod schedules;
 mod secrets;
 mod hosts;
 mod agent;
+mod bridge;
 mod users;
 mod audit;
 mod workspaces;
@@ -44,7 +45,7 @@ mod archives;
 
 pub use hosts::{Package, packages, release_url};
 pub(crate) use runbook_files::{import_files, GitImport, ImportFile, ImportOptions, Report};
-pub use runs::{recover_interrupted, start_runbook};
+pub use runs::{reachable_hosts, recover_interrupted, start_runbook};
 
 pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
     Router::new()
@@ -59,6 +60,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(secrets::routes())
         .merge(hosts::routes())
         .merge(agent::routes())
+        .merge(bridge::routes())
         .merge(users::routes())
         .merge(audit::routes())
         .merge(workspaces::routes())
@@ -183,6 +185,7 @@ const RULES: &[Rules] = &[
     secrets::ACCESS,
     hosts::ACCESS,
     agent::ACCESS,
+    bridge::ACCESS,
     users::ACCESS,
     audit::ACCESS,
     workspaces::ACCESS,
@@ -437,6 +440,7 @@ mod tests {
             include_str!("secrets.rs"),
             include_str!("hosts.rs"),
             include_str!("agent.rs"),
+            include_str!("bridge.rs"),
             include_str!("users.rs"),
             include_str!("audit.rs"),
             include_str!("workspaces.rs"),

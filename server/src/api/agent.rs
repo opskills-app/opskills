@@ -151,9 +151,28 @@ async fn agent_output(State(st): State<Arc<AppState>>, headers: axum::http::Head
     }
 }
 
-async fn agent_finish(State(st): State<Arc<AppState>>, headers: axum::http::HeaderMap, Path(id): Path<String>, body: String) -> ApiResult<StatusCode> {
+/// How a step ended. For a call (0.32), with what its command wrote, base64.
+#[derive(Deserialize)]
+struct Finish {
+    #[serde(flatten)]
+    end: JobEnd,
+    #[serde(default)]
+    stdout: Option<String>,
+    #[serde(default)]
+    stderr: Option<String>,
+}
+
+async fn agent_finish(State(st): State<Arc<AppState>>, headers: axum::http::HeaderMap, Path(id): Path<String>, body: axum::body::Body) -> ApiResult<StatusCode> {
+    use base64::Engine;
+    // The credential first: only an enrolled host gets to send this much.
     let host = agent_host(&st, &headers)?;
-    let end: JobEnd = serde_json::from_str(&body).map_err(|e| bad(format!("Invalid result: {e}")))?;
-    st.hub.finish(&host.host.id, &id, end);
+    let body = axum::body::to_bytes(body, crate::bridge::MAX_BODY).await.map_err(|_| ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "The result is too large."))?;
+    let finish: Finish = serde_json::from_slice(&body).map_err(|e| bad(format!("Invalid result: {e}")))?;
+    let decode = |text: Option<String>| base64::engine::general_purpose::STANDARD.decode(text.unwrap_or_default()).map_err(|_| bad("Invalid result: the output isn't base64.".into()));
+    let raw = match (finish.stdout, finish.stderr) {
+        (None, None) => None,
+        (out, err) => Some(crate::hub::RawOutput { stdout: decode(out)?, stderr: decode(err)? }),
+    };
+    st.hub.finish(&host.host.id, &id, finish.end, raw);
     Ok(StatusCode::NO_CONTENT)
 }

@@ -45,6 +45,8 @@ pub struct AppState {
     pub pauses: Arc<crate::pause::Pauses>,
     /// One fetch or apply at a time for each workspace that syncs with Git.
     pub git: Arc<crate::git_sync::Locks>,
+    /// Calls from plugins' steps to the hosts of their runs.
+    pub bridge: Arc<crate::bridge::Bridge>,
 }
 
 impl AppState {
@@ -69,7 +71,8 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
     let metrics = Arc::new(crate::metrics::Metrics::new(cfg.metrics.runbook_labels));
     let notifier = crate::notify::Notifier::new(&cfg, store.clone(), vault.clone(), metrics.clone());
     let pauses = crate::pause::Pauses::load(&store).context("reading the pauses")?;
-    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone(), pauses.clone(), crate::plugins::PluginDirs::of(&cfg));
+    let bridge = crate::bridge::Bridge::new(store.clone(), vault.clone(), hub.clone(), cfg.ssh.clone(), work_root.clone(), &cfg.server.listen);
+    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone(), pauses.clone(), crate::plugins::PluginDirs::of(&cfg), bridge.clone());
     let state = Arc::new(AppState {
         cfg,
         server_id: fs.server_id.clone(),
@@ -85,6 +88,13 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
         oidc: Default::default(),
         pauses,
         git: Default::default(),
+        bridge,
+    });
+    // The bridge lists a workspace's hosts the way a run's targets are found.
+    let weak = Arc::downgrade(&state);
+    state.bridge.set_lister(move |workspace| match weak.upgrade() {
+        Some(st) => Ok(api::reachable_hosts(&st, workspace)?),
+        None => Ok(vec![]),
     });
     // Runs the last stop left unfinished: the queued ones that hadn't begun wait again,
     // the others end as failed.

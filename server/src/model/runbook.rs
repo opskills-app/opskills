@@ -280,6 +280,10 @@ pub struct PluginStep {
     /// can hold `{{ ... }}` references; a secret setting names one of the runbook's secrets.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub settings: BTreeMap<String, String>,
+    /// For a step that reaches hosts through OpSkills: let it reach every host of the
+    /// workspace, not only the hosts it runs for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_hosts: bool,
 }
 
 impl PluginStep {

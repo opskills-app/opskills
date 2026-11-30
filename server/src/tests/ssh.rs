@@ -71,7 +71,7 @@ else
 fi
 echo "$user" > "$F/$host.user"
 case "$remote" in
-  "exec sudo -n -H /bin/sh -s") remote="exec /bin/sh -s"; echo yes > "$F/$host.sudo";;
+  "exec sudo -n -H /bin/sh "*) remote="exec /bin/sh ${{remote#exec sudo -n -H /bin/sh }}"; echo yes > "$F/$host.sudo";;
 esac
 mkdir -p "$F/home-$host"
 cd "$F/home-$host" && HOME="$F/home-$host" exec /bin/sh -c "$remote"
@@ -334,4 +334,45 @@ async fn ssh_settings_are_checked() {
     add_secret(&t.s, &t.c, "OPS_KEY", KEY_TEXT).await;
     t.source(json!({"secret": "OPS_KEY"}), json!([{"name": "-oProxyCommand=sh"}])).await;
     assert_eq!(t.host_view("-oProxyCommand=sh").await["reach"], "listed");
+}
+
+#[tokio::test]
+async fn a_plugins_step_calls_hosts_over_ssh_through_the_bridge() {
+    use super::bridge::{b64, exec, held, install, text};
+    let t = Ssh::new().await;
+    t.host("web-9.internal", &host_key(1));
+    assert_eq!(add_secret(&t.s, &t.c, "ssh/OPS_KEY", KEY_TEXT).await.status, StatusCode::CREATED);
+    install(&t.s, &t.c).await;
+    t.source(json!({"user": "ops", "secret": "ssh/OPS_KEY"}), json!([{"name": "web-9", "hostname": "web-9.internal", "tags": ["ssh"]}])).await;
+    let rb = create(&t.s, &t.c, json!({"name": "Holds", "targets": {"hosts": [], "tags": ["ssh"], "filter": ""}, "steps": [{"name": "Hold", "plugin": {"name": "reach", "step": "hold"}}]})).await;
+    let run = start(&t.s, &t.c, &rb).await;
+    let (home, token) = held(&t.s, &format!("{run}.0")).await;
+
+    // The command runs on the host as the SSH user's sudo allows, with the call's input,
+    // and its bytes and exit code come back. The key never reached the step.
+    let r = exec(&t.s.app, &token, json!({"host": "web-9", "command": "cat; pwd; echo warn >&2; exit 5", "stdin": b64(b"in\n")})).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let answer = r.json();
+    assert_eq!((answer["exit_code"].as_i64(), text(&answer["stderr"]).as_str()), (Some(5), "warn\n"), "{answer}");
+    assert!(text(&answer["stdout"]).starts_with("in\n") && text(&answer["stdout"]).trim_end().ends_with("home-web-9.internal"), "{answer}");
+    let args = t.args_log();
+    assert!(args.contains("exec sudo -n -H /bin/sh -c 'cat; pwd; echo warn >&2; exit 5'") && args.contains("StrictHostKeyChecking=yes"), "{args}");
+    assert!(!args.contains("fake-key-material"), "{args}");
+    assert!(std::fs::read_to_string(home.join("doc.json")).unwrap().contains("\"kind\":\"ssh\"") && !std::fs::read_to_string(home.join("doc.json")).unwrap().contains("OPS_KEY"));
+    assert_eq!(t.host_view("web-9").await["ssh"]["fingerprints"], json!([fp(&host_key(1))]));
+
+    // A host whose key changed gets nothing, and the change is recorded once.
+    t.host("web-9.internal", &host_key(2));
+    for _ in 0..2 {
+        let r = exec(&t.s.app, &token, json!({"host": "web-9", "command": "true"})).await;
+        assert!(r.status == StatusCode::BAD_GATEWAY && r.body.contains("web-9: its SSH host key is no longer the one pinned for it"), "{}", r.body);
+    }
+    assert_eq!(t.audit_actions().await.iter().filter(|a| *a == "host.ssh_key_changed").count(), 1);
+    // A host that is down says so.
+    t.host("web-9.internal", &host_key(1));
+    std::fs::write(t.dir.join("web-9.internal.down"), "").unwrap();
+    let r = exec(&t.s.app, &token, json!({"host": "web-9", "command": "true"})).await;
+    assert!(r.status == StatusCode::BAD_GATEWAY && r.body.contains("could not be reached over SSH") && r.body.contains("Connection refused"), "{}", r.body);
+    std::fs::write(home.join("done"), "").unwrap();
+    wait_finished(&t.s, &t.c, &run).await;
 }

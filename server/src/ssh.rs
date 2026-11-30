@@ -127,7 +127,7 @@ fn alias(host_id: &str) -> String {
 }
 
 /// The `ssh` command for one connection to `target`, trusting only `keys`.
-fn command(cfg: &SshConfig, scratch: &Scratch, host_id: &str, target: &SshTarget, keys: &[String], credential: &str) -> std::io::Result<Command> {
+fn command(cfg: &SshConfig, scratch: &Scratch, host_id: &str, target: &SshTarget, keys: &[String], credential: &str, remote: Option<&str>) -> std::io::Result<Command> {
     let known: String = keys.iter().map(|k| format!("{} {k}\n", alias(host_id))).collect();
     let known_hosts = scratch.write("known_hosts", &known)?;
     let mut cmd = Command::new(&cfg.client);
@@ -171,8 +171,13 @@ fn command(cfg: &SshConfig, scratch: &Scratch, host_id: &str, target: &SshTarget
         }
     }
     args.extend(["-p".into(), target.port.to_string(), "-l".into(), target.user.clone(), "--".into(), target.address.clone()]);
-    let remote = if target.sudo && target.user != "root" { "exec sudo -n -H /bin/sh -s" } else { "exec /bin/sh -s" };
-    args.push(remote.into());
+    // A step's script comes on standard input; a call's command is given here, and
+    // standard input is the call's own.
+    let shell = if target.sudo && target.user != "root" { "exec sudo -n -H /bin/sh" } else { "exec /bin/sh" };
+    args.push(match remote {
+        None => format!("{shell} -s"),
+        Some(command) => format!("{shell} -c {}", shell_quote(command)),
+    });
     cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
     Ok(cmd)
 }
@@ -209,7 +214,7 @@ pub async fn run_step(
         Ok(s) => s,
         Err(e) => return (JobEnd::not_run(format!("Could not prepare the SSH connection: {e}")), Contact::Failed(e.to_string())),
     };
-    let mut child = match command(cfg, &scratch, host_id, target, keys, credential).and_then(|mut c| c.spawn()) {
+    let mut child = match command(cfg, &scratch, host_id, target, keys, credential, None).and_then(|mut c| c.spawn()) {
         Ok(c) => c,
         Err(e) => {
             let msg = format!("Could not start {}: {e}. Is the OpenSSH client installed on the OpSkills server?", cfg.client);
@@ -304,6 +309,86 @@ pub async fn run_step(
         msg.push_str(" Allow this user to run sudo without a password, or connect as root.");
     }
     (JobEnd::not_run(msg.clone()), Contact::Failed(why))
+}
+
+/// A call over SSH: run `command_text` on `target` with `input` on its standard input,
+/// and bring back what it wrote as it wrote it. SSH's own failures (no connection, a
+/// changed host key, a refused login) come back as an error, not as the command's.
+#[allow(clippy::too_many_arguments)]
+pub async fn call(
+    cfg: &SshConfig,
+    work_root: &Path,
+    host_id: &str,
+    target: &SshTarget,
+    keys: &[String],
+    credential: &str,
+    command_text: &str,
+    input: Vec<u8>,
+    timeout: Duration,
+    cancel_rx: &mut watch::Receiver<bool>,
+    limit: usize,
+) -> (Result<(i32, crate::hub::RawOutput), String>, Contact) {
+    let scratch = match Scratch::new(work_root) {
+        Ok(s) => s,
+        Err(e) => return (Err(format!("Could not prepare the SSH connection: {e}")), Contact::Failed(e.to_string())),
+    };
+    let cmd = match command(cfg, &scratch, host_id, target, keys, credential, Some(command_text)) {
+        Ok(c) => c,
+        Err(e) => return (Err(format!("Could not prepare the SSH connection: {e}")), Contact::Failed(e.to_string())),
+    };
+    let (end, raw) = crate::executor::run_raw(cmd, input, timeout, cancel_rx, limit, false).await;
+    match (end.end, end.exit_code) {
+        (End::Exited, Some(code)) if code != 255 => (Ok((code, raw)), Contact::Ran),
+        // 255 is SSH's own exit code: what it wrote says why.
+        (End::Exited, Some(_)) => {
+            let text = String::from_utf8_lossy(&raw.stderr);
+            if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") || text.contains("Host key verification failed") {
+                return (Err("its SSH host key is no longer the one pinned for it. Nothing was sent to it. If the change is expected, an Admin can accept the new key on the Hosts page.".into()), Contact::KeyChanged);
+            }
+            let lines: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with("@@@")).collect();
+            let why = if lines.is_empty() { "SSH exited with code 255".to_string() } else { lines[lines.len().saturating_sub(3)..].join(" ") };
+            (Err(format!("could not be reached over SSH ({}): {why}", target.label())), Contact::Failed(why))
+        }
+        (End::TimedOut, _) => (Err("the command took longer than its timeout and was stopped.".into()), Contact::Stopped),
+        (End::Cancelled, _) => (Err("the call was cancelled.".into()), Contact::Stopped),
+        _ => {
+            let why = end.error.unwrap_or_else(|| format!("Could not start {}. Is the OpenSSH client installed on the OpSkills server?", cfg.client));
+            (Err(why.clone()), Contact::Failed(why))
+        }
+    }
+}
+
+/// Keep how a connection to a host went, for the Hosts page. A changed key is audited
+/// once, while `keys` are still the pinned ones.
+pub fn record_contact(store: &Store, workspace: &str, host_id: &str, host_name: &str, contact: &Contact, keys: &[String]) {
+    if *contact == Contact::Stopped {
+        return;
+    }
+    let mut first_change = false;
+    let _ = store.update_ssh_host(host_id, |s| match contact {
+        Contact::Ran => {
+            s.last_ok = Some(now_ms());
+            s.last_error = None;
+        }
+        Contact::Failed(why) => s.last_error = Some(why.clone()),
+        Contact::KeyChanged if s.keys == keys => {
+            first_change = s.key_changed_at.is_none();
+            s.key_changed_at.get_or_insert(now_ms());
+            s.last_error = Some("The host key changed since it was pinned.".into());
+        }
+        Contact::KeyChanged | Contact::Stopped => {}
+    });
+    if first_change {
+        let fps: Vec<String> = keys.iter().filter_map(|k| fingerprint(k)).collect();
+        crate::audit::record_in(
+            store,
+            &crate::audit::By::system("SSH"),
+            Some(workspace),
+            "host.ssh_key_changed",
+            Some(crate::model::AuditTarget::new("host", host_id, host_name)),
+            Some(format!("pinned {}", fps.join(", "))),
+        );
+    }
 }
 
 async fn read_lines(reader: impl tokio::io::AsyncRead + Unpin, stream: &'static str, tx: mpsc::Sender<(&'static str, String)>) {

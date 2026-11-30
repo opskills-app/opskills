@@ -240,11 +240,12 @@ fn step(s: &Step, names: &Names) -> Value {
         h.flag("follow_redirects", *follow_redirects);
         m.put("http", h.done());
     }
-    if let Some(PluginStep { name, step, settings }) = plugin {
+    if let Some(PluginStep { name, step, settings, all_hosts }) = plugin {
         let mut p = Map::default();
         p.put("name", text(name));
         p.put("step", text(step));
         p.pairs("settings", settings);
+        p.flag("all_hosts", *all_hosts);
         m.put("plugin", p.done());
     }
     m.opt_number("timeout_seconds", *timeout_seconds);

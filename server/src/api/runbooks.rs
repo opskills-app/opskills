@@ -128,6 +128,9 @@ fn check_plugin_steps(st: &AppState, input: &mut RunbookInput) -> ApiResult<()> 
             })
         })?;
         item.check_settings(&p.manifest.title, &mut plugin.settings, true).map_err(|e| bad(format!("Step {n}: {e}")))?;
+        if plugin.all_hosts && !item.bridge {
+            return Err(bad(format!("Step {n}: {} doesn't reach hosts through OpSkills, so it can't be given every host of the workspace.", item.title)));
+        }
         // What differs from host to host has no one value in a step that runs once for several.
         if item.scope == crate::model::StepScope::Group
             && let Some((scope, name)) = plugin.settings.values().flat_map(|v| crate::template::references(v)).find(|(scope, _)| scope == "host" || scope == "steps")

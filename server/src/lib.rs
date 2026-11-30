@@ -5,6 +5,7 @@ pub mod agent;
 pub mod api;
 pub mod archive;
 pub mod audit;
+pub mod bridge;
 pub mod auth;
 pub mod config;
 pub mod executor;
