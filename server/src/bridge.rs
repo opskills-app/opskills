@@ -92,9 +92,7 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn new(store: Arc<Store>, vault: Arc<Vault>, hub: Arc<Hub>, ssh: crate::config::Ssh, work_root: PathBuf, listen: &str) -> Arc<Self> {
-        // The server's own port, on this machine.
-        let port = listen.rsplit(':').next().and_then(|p| p.parse::<u16>().ok()).unwrap_or(8080);
-        Arc::new(Bridge { store, vault, hub, ssh, work_root, grants: Mutex::default(), url: Mutex::new(format!("http://127.0.0.1:{port}")), lister: OnceLock::new() })
+        Arc::new(Bridge { store, vault, hub, ssh, work_root, grants: Mutex::default(), url: Mutex::new(own_address(listen)), lister: OnceLock::new() })
     }
 
     /// The address plugins on this server call, like `http://127.0.0.1:8080`.
@@ -262,6 +260,16 @@ impl Bridge {
     }
 }
 
+/// Where a program on this machine reaches a server listening on `listen`: on the
+/// loopback address when it listens on every address, on its one address otherwise.
+fn own_address(listen: &str) -> String {
+    match listen.parse::<std::net::SocketAddr>() {
+        Ok(addr) if addr.ip().is_unspecified() => format!("http://{}:{}", if addr.is_ipv4() { "127.0.0.1" } else { "[::1]" }, addr.port()),
+        Ok(addr) => format!("http://{addr}"),
+        Err(_) => "http://127.0.0.1:8080".into(),
+    }
+}
+
 struct Release<'a> {
     hub: &'a Hub,
     slot: Arc<Slot>,
@@ -272,5 +280,15 @@ impl Drop for Release<'_> {
     fn drop(&mut self) {
         self.slot.cancel.store(true, Ordering::SeqCst);
         self.hub.release(&self.job_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_plugin_reaches_the_server_where_it_listens() {
+        for (listen, want) in [("0.0.0.0:8080", "http://127.0.0.1:8080"), ("[::]:9000", "http://[::1]:9000"), ("10.0.0.5:8443", "http://10.0.0.5:8443"), ("127.0.0.1:18089", "http://127.0.0.1:18089"), ("nonsense", "http://127.0.0.1:8080")] {
+            assert_eq!(super::own_address(listen), want);
+        }
     }
 }

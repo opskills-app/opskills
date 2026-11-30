@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ArrowLeft, Copy, FileText, Globe, Hand, Pencil, Play, Terminal, Trash2, Workflow } from "lucide-react";
-import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step } from "../api";
+import { ArrowLeft, Copy, FileText, Globe, Hand, Pencil, Play, Puzzle, Terminal, Trash2, Workflow } from "lucide-react";
+import { api, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step, type StepPlugin } from "../api";
 import { inputLabel } from "../components/StartRun";
 import { RunbookFileCard } from "../components/RunbookFiles";
 import { WebhooksCard } from "../components/Webhooks";
@@ -43,7 +43,7 @@ export function stepOptions(s: { timeout_seconds?: number | string | null; retri
 const pre = "scroll-thin mt-3 overflow-x-auto rounded-lg bg-surface-2 px-3 py-2 font-mono text-[12.5px] text-ink-2";
 
 /** What a step does: its command, the file it writes, or the runbook it calls. */
-function StepBody({ step }: { step: Step }) {
+function StepBody({ step, plugins }: { step: Step; plugins?: StepPlugin[] }) {
   const runbooks = useData(() => (step.call ? api.runbooks() : Promise.resolve([] as Runbook[])), [step.call?.runbook]);
   if (step.approval) {
     const a = step.approval;
@@ -124,6 +124,35 @@ function StepBody({ step }: { step: Step }) {
           {h.body ? `\n\n${h.body}` : ""}
         </pre>
       </>
+    );
+  }
+  if (step.plugin) {
+    const p = step.plugin;
+    const owner = (plugins ?? []).find((x) => x.name === p.name);
+    const item = owner?.steps.find((s) => s.name === p.step);
+    const label = (key: string) => item?.settings.find((d) => d.key === key)?.label ?? key;
+    const settings = Object.entries(p.settings ?? {});
+    return (
+      <div className="mt-3 text-sm text-ink-2">
+        <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <Puzzle className="size-4 text-muted" /> {owner ? `${owner.title}: ${item?.title ?? p.step}` : `${p.name}: ${p.step}`}
+          <span className="text-xs text-muted">
+            {owner ? `${p.name} ${owner.version}, on the OpSkills server` : "this plugin isn't installed"}
+            {item?.scope === "group" ? ", once for the hosts that go together" : ""}
+            {p.all_hosts ? ", can reach every host of the workspace" : ""}
+          </span>
+        </p>
+        {settings.length > 0 && (
+          <dl className="mt-2 space-y-1 rounded-lg bg-surface-2 px-3 py-2 text-[12.5px]">
+            {settings.map(([k, v]) => (
+              <div key={k} className={v.includes("\n") ? "" : "flex gap-2"}>
+                <dt className="shrink-0 text-muted">{label(k)}:</dt>
+                <dd className="min-w-0 font-mono text-[12px] break-words whitespace-pre-wrap">{v}</dd>
+              </div>
+            ))}
+          </dl>
+        )}
+      </div>
     );
   }
   return <pre className={pre}>{step.run}</pre>;
@@ -257,6 +286,8 @@ export function RunbookDetail({ id }: { id: string }) {
   const hosts = useData(() => api.hosts(), []);
   const runs = useData(() => api.runs({ runbookId: id, limit: 100 }), [id], 5000);
   const [tab, setTab] = useState<"steps" | "runs" | "yaml">("steps");
+  // The steps installed plugins provide, to show a plugin's step by its titles.
+  const stepPlugins = useData(() => api.stepPlugins(), []);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const canEdit = useCan("editor");
   const canRun = useCan("operator");
@@ -355,7 +386,7 @@ export function RunbookDetail({ id }: { id: string }) {
                 <li key={i} className="relative flex gap-4">
                   {i < r.steps.length - 1 && <span className="absolute top-10 bottom-[-12px] left-[19px] w-px bg-line" />}
                   <span className="relative z-10 flex size-10 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
-                    {s.copy ? <FileText className="size-4" /> : s.call ? <Workflow className="size-4" /> : s.http ? <Globe className="size-4" /> : s.approval ? <Hand className="size-4" /> : <Terminal className="size-4" />}
+                    {s.copy ? <FileText className="size-4" /> : s.call ? <Workflow className="size-4" /> : s.http ? <Globe className="size-4" /> : s.approval ? <Hand className="size-4" /> : s.plugin ? <Puzzle className="size-4" /> : <Terminal className="size-4" />}
                   </span>
                   <Card className="min-w-0 flex-1 p-5 sm:p-6">
                     <div className="flex flex-wrap items-center gap-2">
@@ -372,7 +403,7 @@ export function RunbookDetail({ id }: { id: string }) {
                         </span>
                       ))}
                     </div>
-                    <StepBody step={s} />
+                    <StepBody step={s} plugins={stepPlugins.data} />
                   </Card>
                 </li>
               ))}
