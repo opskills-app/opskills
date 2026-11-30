@@ -27,7 +27,7 @@ fn keys() -> &'static (String, String) {
     static KEYS: OnceLock<(String, String)> = OnceLock::new();
     KEYS.get_or_init(|| {
         let make = || {
-            let k = rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 2048).unwrap();
+            let k = <rsa::PrivateKey as rsa::Generate>::generate();
             rsa::pkcs1::EncodeRsaPrivateKey::to_pkcs1_pem(&k, rsa::pkcs1::LineEnding::LF).unwrap().to_string()
         };
         (make(), make())
