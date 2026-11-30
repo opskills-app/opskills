@@ -342,3 +342,39 @@ async fn the_secret_git_signs_in_with_is_kept() {
     assert!(r.json()["state"]["error"].as_str().unwrap().starts_with("Fetching failed: the sign-in couldn't be read from the vault"), "{}", r.body);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn git_takes_over_a_runbook_that_has_the_slug_of_a_file_and_follows_a_file_that_moves() {
+    let s = git_server();
+    let c = sign_in(&s).await;
+    // Two runbooks made here, before Git: one already says what its file will say.
+    let same = create(&s, &c, json!({"name": "a", "slug": "a", "steps": [{"name": "Run", "run": "true"}]})).await;
+    let other = create(&s, &c, json!({"name": "b", "slug": "b", "steps": [{"name": "Run", "run": "echo old"}]})).await;
+    let repo = Repo::new();
+    repo.write("a.yaml", &runbook("a", "\"true\"", ""));
+    repo.write("b.yaml", &runbook("b", "echo new", ""));
+    repo.commit("First");
+    let r = git(&s, &c, "PUT", "/settings", Some(json!({"repository": repo.url()}))).await;
+    assert_eq!(r.json()["state"]["pending"], json!({"created": 0, "updated": 2, "removed": 0, "refused": 0}), "{}", r.body);
+    let v = git(&s, &c, "GET", "/changes", None).await.json();
+    assert_eq!(actions(&v["report"]), pairs(&[("update", "a"), ("update", "b")]));
+    let note = json!(["This runbook was made here; from now on it is managed in Git."]);
+    assert_eq!((&v["report"]["runbooks"][0]["notes"], v["report"]["runbooks"][0]["diff"].is_null()), (&note, true), "{v}");
+    assert_eq!(&v["report"]["runbooks"][1]["notes"], &note);
+    assert!(v["report"]["runbooks"][1]["diff"].as_str().unwrap().contains("+    run: echo new"), "{v}");
+    assert_eq!(git(&s, &c, "POST", "/apply", None).await.status, StatusCode::OK);
+    // The same runbooks, with their ids, now Git's.
+    let list = runbooks(&s, &c).await;
+    assert_eq!((by_slug(&list, "a")["id"].as_str(), by_slug(&list, "a")["git"]["file"].as_str()), (Some(same.as_str()), Some("a.yaml")));
+    assert_eq!((by_slug(&list, "b")["id"].as_str(), by_slug(&list, "b")["steps"][0]["run"].as_str()), (Some(other.as_str()), Some("echo new")));
+
+    // A file that moves is the same runbook; the workspace follows.
+    repo.git(&["mv", "a.yaml", "moved-a.yaml"]);
+    repo.commit("Move a");
+    let r = git(&s, &c, "POST", "/fetch", None).await;
+    assert_eq!(r.json()["state"]["pending"], json!({"created": 0, "updated": 1, "removed": 0, "refused": 0}), "{}", r.body);
+    let v = git(&s, &c, "GET", "/changes", None).await.json();
+    assert_eq!(v["report"]["runbooks"][1]["notes"], json!(["Its file moved from a.yaml."]), "{v}");
+    assert_eq!(git(&s, &c, "POST", "/apply", None).await.status, StatusCode::OK);
+    assert_eq!(by_slug(&runbooks(&s, &c).await, "a")["git"]["file"], "moved-a.yaml");
+}

@@ -29,7 +29,7 @@ The server embeds the built web app, so build the UI first:
 ```bash
 (cd ui && npm install && npm run build)
 cd server
-cargo test
+cargo test          # needs Git on the PATH: the Git sync tests make real repositories
 OPSKILLS_DATA__DIR=./data OPSKILLS_LOGS__FORMAT=pretty cargo run
 ```
 

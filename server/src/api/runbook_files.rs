@@ -421,19 +421,18 @@ pub(crate) fn import_files(st: &AppState, ws: &str, by: &By, files: Vec<ImportFi
             None => entry.item.action = "create",
             Some(old) => {
                 let diff = runbook_file::diff(&runbook_file::write(old, &names), &runbook_file::write(rb, &names));
-                if !diff.is_empty() {
-                    entry.item.action = "update";
-                    entry.item.diff = Some(diff);
-                } else if old.git == rb.git {
+                if diff.is_empty() && old.git == rb.git {
                     entry.item.action = "unchanged";
                     entry.built = None;
                 } else {
-                    // The same runbook, but where it comes from changes.
                     entry.item.action = "update";
-                    entry.item.notes.push(match &old.git {
-                        None => "It says what the file says already; from now on it is managed in Git.".to_string(),
-                        Some(was) => format!("Its file moved from {}.", was.file),
-                    });
+                    entry.item.diff = Some(diff).filter(|d| !d.is_empty());
+                    // Where the runbook comes from changes too: say so.
+                    match (&old.git, &rb.git) {
+                        (None, Some(_)) => entry.item.notes.push("This runbook was made here; from now on it is managed in Git.".to_string()),
+                        (Some(was), Some(now)) if was != now => entry.item.notes.push(format!("Its file moved from {}.", was.file)),
+                        _ => {}
+                    }
                 }
             }
         }

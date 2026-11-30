@@ -200,6 +200,12 @@ fn explain(stderr: &str) -> String {
     if has("Permission denied (publickey") || has("Permission denied, please try again") {
         return "the repository's server refused the SSH key. Add the key's public half to the repository as a deploy key.".into();
     }
+    if has("The requested URL returned error: 30") {
+        return "the address answers by pointing somewhere else, and OpSkills doesn't follow that with a sign-in in hand. Use the address the repository really has.".into();
+    }
+    if has("server certificate verification failed") || has("SSL certificate problem") || has("unable to get local issuer certificate") {
+        return "the server's certificate isn't one this server trusts. For a Git server with a certificate from your own authority, name that authority's file in git.ca_file.".into();
+    }
     if has("couldn't find remote ref") || has("Couldn't find remote ref") {
         return "the repository has no such branch.".into();
     }
@@ -538,6 +544,8 @@ pub(crate) mod tests {
         assert!(explain("git@host: Permission denied (publickey).\nfatal: Could not read from remote repository.").contains("refused the SSH key"));
         assert!(explain("fatal: could not read Username for 'https://x': terminal prompts disabled").contains("wants a sign-in"));
         assert_eq!(explain("fatal: couldn't find remote ref refs/heads/x"), "the repository has no such branch.");
+        assert!(explain("fatal: unable to access 'https://x/moved/': The requested URL returned error: 302").contains("pointing somewhere else"));
+        assert!(explain("fatal: unable to access 'https://x/': SSL certificate problem: unable to get local issuer certificate").contains("git.ca_file"));
         assert_eq!(explain(""), "Git failed and said nothing.");
     }
 }
