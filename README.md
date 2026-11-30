@@ -46,6 +46,7 @@ walks through each, with upgrades, backups and troubleshooting.
 - **Hosts:** a small agent that connects out over HTTPS (`.deb` and `.rpm`), or SSH with
   pinned host keys. Inventory from a list, a URL, a program or a plugin like Amazon EC2.
 - **Automation:** schedules, webhooks, API tokens, and notifications by email or chat.
+  Runbooks as YAML files, to keep in Git and import with a check first.
 - **Teams:** workspaces, users with roles, single sign-on with your identity provider,
   an audit log and an encrypted vault.
 - **Operations:** live output with search, run history, Prometheus metrics, output in

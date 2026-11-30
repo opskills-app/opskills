@@ -278,6 +278,33 @@ mod tests {
     }
 
     #[test]
+    fn texts_made_of_awkward_characters_read_back() {
+        // Short texts drawn from the characters YAML gives a meaning to. The sequence is
+        // fixed, so a text that fails can be found again.
+        let alphabet: Vec<char> = " \n\t-:#'\"\\{}[],&*!|>%@`~=?yYnN01.+xe_<\r\u{85}\u{2028}\u{e9}".chars().collect();
+        let mut seed = 0x2545_F491_4F6C_DD1Du64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..4000 {
+            let len = (next() % 9) as usize;
+            let t: String = (0..len).map(|_| alphabet[(next() % alphabet.len() as u64) as usize]).collect();
+            let value = doc(&[
+                ("k", text(&t)),
+                ("list", Value::Sequence(vec![text(&t), doc(&[("name", text(&t)), ("run", text(&format!("first\n{t}\nlast")))])])),
+                ("keys", Value::Mapping([(text(&t), text("v"))].into_iter().collect())),
+                ("end", text("end")),
+            ]);
+            let written = own(&value);
+            let back: Value = serde_norway::from_str(&written).unwrap_or_else(|e| panic!("{t:?}: {e}\n{written}"));
+            assert_eq!(back, value, "{t:?} was written as\n{written}");
+        }
+    }
+
+    #[test]
     fn numbers_and_switches_stay_what_they_are() {
         let d = doc(&[("a", Value::Number(600.into())), ("b", Value::Bool(true)), ("c", text("600")), ("d", text("true")), ("e", Value::Null), ("f", doc(&[]))]);
         let written = write(&d);
