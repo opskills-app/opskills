@@ -65,7 +65,7 @@ RUN case "$BUILDARCH" in \
       arm64) arch=arm64;  sum=d4eee71839e92c68cbd3b101640bad32d2856fc551acae0635be9118e48c9d9c ;; \
       *) echo "unsupported build platform $BUILDARCH" >&2; exit 1 ;; \
     esac \
- && curl -fsSL -o /tmp/nfpm.tar.gz "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_${arch}.tar.gz" \
+ && curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /tmp/nfpm.tar.gz "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/nfpm_${NFPM_VERSION}_Linux_${arch}.tar.gz" \
  && echo "${sum}  /tmp/nfpm.tar.gz" | sha256sum -c - \
  && tar -xzf /tmp/nfpm.tar.gz -C /usr/local/bin nfpm && rm /tmp/nfpm.tar.gz
 COPY LICENSE /src/LICENSE
