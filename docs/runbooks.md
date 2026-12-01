@@ -33,7 +33,8 @@ YAML file with the same fields, and imported: see [Runbooks as files](runbook-fi
 ## Step types
 
 Every step has a `name` and does exactly one of these things. Pick the type in the
-editor with the switch under the step's name.
+editor with the switch under the step's name. Any step can also have
+[conditions](#conditions), which decide whether it runs.
 
 ### Run a command
 
@@ -268,6 +269,81 @@ Unknown names, missing required values and values that don't fit their type are
 refused with a 400 error that says which input is wrong. The run page shows the
 values a run started with; secret ones appear as `••••••`.
 
+### End the run early
+
+A step can end things where it stands: this host's steps, or the whole run. Put it
+behind a [condition](#conditions), or it ends them every time. In the editor, pick
+**End the run**.
+
+```json
+{"name": "Already there", "end": {"status": "succeeded", "message": "Already at {{ inputs.version }}."},
+ "when": [{"value": "{{ steps.check.outputs.version }}", "op": "equals", "to": "{{ inputs.version }}"}]}
+```
+
+| Field | What it is |
+|---|---|
+| `status` | `succeeded` (the default) or `failed`: how the host, or the run, ends |
+| `message` | Why. It is shown in the output and on the run's page, and may use `{{ ... }}` references |
+| `scope` | `host` (the default): this host's remaining steps are skipped, and other hosts go on. `run`: nothing more starts on any host |
+
+- **This host (`host`).** The host ends as succeeded or failed right there. A host that
+  ends as failed counts like any failed host: the run ends as failed, and the
+  [rollout](#rollout) decides whether the hosts that haven't started still run.
+- **The whole run (`run`).** Steps that are already going on other hosts finish; no
+  further step starts, and hosts that haven't started are skipped. The run ends with the
+  step's status, unless something had already failed: a failure stays a failure. The
+  run's page says which step ended it, on which host, and `GET /runs/{id}` has that in
+  `ended`. A step that is waiting for approval on another host keeps waiting until it is
+  answered or times out.
+- **It can't** retry, continue on error or have a timeout.
+
+## Conditions
+
+A step can say when it runs. In the editor, open **Only when** under the step and add
+conditions; in the API and in files, list them under `when`. Every condition must hold.
+When one doesn't, the step is **skipped**: the output says which condition didn't hold
+and what the value was, and the host goes on with its next step.
+
+```json
+{"name": "Roll back", "run": "./rollback.sh",
+ "when": [{"value": "{{ steps.deploy.status }}", "op": "equals", "to": "failed"}]}
+```
+
+A condition compares a `value` with `to`. Both may use `{{ ... }}` references.
+
+| `op` | Holds when |
+|---|---|
+| `equals`, `not_equals` | The two are, or aren't, the same text |
+| `contains`, `not_contains` | The value has, or hasn't, `to` somewhere in it |
+| `matches`, `not_matches` | The regular expression in `to` is found, or isn't, anywhere in the value; anchor it with `^` and `$` to match all of it |
+| `empty`, `not_empty` | The value is nothing but spaces, or has something in it. These take no `to` |
+| `greater_than`, `less_than` | Both sides are numbers, and the value is the greater, or the lesser |
+
+- **How an earlier step ended** is a value of its own: `{{ steps.<id>.status }}` is
+  `succeeded`, `failed` or `skipped`. With [continue on error](#step-options) on the
+  earlier step, a later one can clean up after a failure, as above.
+- **What nobody set is empty.** In a condition, a step output or shared value that was
+  never set counts as empty, so `empty` and `not_empty` can ask whether it is there.
+  (Anywhere else, a step that reads one doesn't run.)
+- **Another runbook's state.** Instead of `value`, a condition can name a runbook of the
+  same workspace by its slug:
+
+  ```json
+  {"runbook": "nightly-backup", "op": "equals", "to": "succeeded"}
+  ```
+
+  Its state is `running` while it has a run going (queued or waiting for approval
+  counts), otherwise how its last run ended (`succeeded`, `failed` or `cancelled`), or
+  `never`. It takes `equals` and `not_equals`. The state is looked up when the step is
+  reached; a slug that names no runbook fails the step, so a misspelling doesn't pass
+  for "not running".
+- **A condition that can't be checked fails the step:** text where `greater_than` needs
+  a number, or a pattern that a value turned into something that isn't one.
+- **Every kind of step can have conditions,** approval steps and steps that end the run
+  included. A step skipped by its conditions sets no outputs.
+- **Skipped is not failed.** A run whose steps were skipped by their conditions still
+  succeeds.
+
 ## Using values in commands
 
 There are two ways to use an input, or another run value, in a step.
@@ -291,6 +367,8 @@ the quote marks in the value. Write it bare, as above.
 | `{{ run.id }}`, `{{ run.started_by }}` | This run, and who started it |
 | `{{ runbook.id }}`, `{{ runbook.name }}` | This runbook |
 | `{{ steps.<id>.outputs.<name> }}` | What an earlier step handed on; see [Step outputs](#step-outputs) |
+| `{{ steps.<id>.status }}` | How an earlier step on this host ended: `succeeded`, `failed` or `skipped`; see [Conditions](#conditions) |
+| `{{ shared.<name> }}` | A value a step on any host of the run shared; see [Values every host can read](#values-every-host-can-read) |
 
 Saving a runbook checks every reference, so a misspelled input name is caught
 before anything runs. Other uses of double braces, like the Go templates in
@@ -358,6 +436,77 @@ Later steps read it through the step's id:
   set; when two of its steps use the same name, the later one wins.
 - **[HTTP steps](#send-an-http-request)** set `status` and `body`, and offer
   `json.<path>` for a JSON answer.
+
+### Capturing outputs from what a command prints
+
+A command you can't change, or would rather not, can still hand on values: the step
+takes them out of what the command printed. In the editor, open **Capture outputs**
+under a command step; in the API and in files, list them under `capture`.
+
+```json
+{"id": "nginx", "name": "Which nginx", "run": "nginx -v 2>&1",
+ "capture": [{"name": "version", "regex": "nginx/(\\d+\\.\\d+\\.\\d+)"}]}
+```
+
+```json
+{"id": "release", "name": "Latest release", "run": "curl -fsS https://api.acme.example/releases/latest",
+ "capture": [{"name": "tag", "json": "tag_name"}, {"name": "first_asset", "json": "assets.0.name"}]}
+```
+
+| Field | What it is |
+|---|---|
+| `name` | The output's name, read as `{{ steps.<id>.outputs.<name> }}` |
+| `regex` | A regular expression. The first match in everything the step printed gives the value: its first group in brackets, or the whole match when the pattern has no group |
+| `json` | A place in the step's standard output read as JSON: names and positions with dots between them, like `items.0.id` |
+| `shared` | `true` shares the value with every host of the run as `{{ shared.<name> }}`, instead of setting a step output |
+
+- **A pattern looks at both streams,** standard output and errors, in the order they were
+  printed, as one text with line breaks. `(?m)` makes `^` and `$` match at each line,
+  and `(?s)` lets `.` cross lines.
+- **JSON is read from standard output alone,** so warnings on the error stream don't
+  spoil it. The whole of it must be one JSON document.
+- **Nothing found sets nothing.** The output says `Nothing captured for version: ...`
+  and the step still succeeds. A later step that needs the value won't run without it;
+  a [condition](#conditions) can ask whether it is there.
+- **Captures are taken when the command ends,** whether it succeeded or failed, from the
+  last try. An `::output` line for the same name is replaced by the capture.
+- **Limits:** 10 captures a step, and the first 1 MB of what the step printed.
+- **Command steps only.** An HTTP step has its answer as `body` and `json.<path>`
+  already.
+
+### Values every host can read
+
+Outputs belong to one host. A **shared value** belongs to the run: any step that starts
+after it was set reads it, on any host.
+
+```sh
+echo "::share artifact=https://files.acme.example/app-$VERSION.tgz"
+```
+
+```sh
+./install.sh {{ shared.artifact }}
+```
+
+- **Set it** by printing `::share name=value`, like `::output`, or with a
+  [capture](#capturing-outputs-from-what-a-command-prints) marked `shared`. A name is
+  letters, digits or `_`, starting with a letter or `_`.
+- **The last one set wins.** A step gets the values as they are when it starts.
+- **Mind the order.** With hosts running at the same time, a host may reach the step
+  that reads a value before another host has set it. Set it where that can't happen:
+  from the first host of a one-at-a-time [rollout](#rollout), or from a canary. A step
+  that reads a value nobody has set yet doesn't run and fails, as with outputs; a
+  [condition](#conditions) sees it as empty, which is how "build once, install
+  everywhere" is written:
+
+  ```json
+  [{"name": "Build", "run": "./build.sh", "when": [{"value": "{{ shared.artifact }}", "op": "empty"}]},
+   {"name": "Install", "run": "./install.sh {{ shared.artifact }}"}]
+  ```
+
+- **The run keeps them:** its page lists the shared values, and `GET /runs/{id}` has
+  them in `shared`, with secrets hidden as in outputs. Up to 50 values of 4 KB each.
+- **A called runbook's shared values stay in its own run.** What it hands back to the
+  call step are its outputs.
 
 ## Step options
 

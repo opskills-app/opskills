@@ -4,6 +4,8 @@
 //! `{{ host.id }}`, `{{ host.attr.<key> }}` (empty when the host lacks that attribute),
 //! `{{ run.id }}`, `{{ run.started_by }}`, `{{ runbook.id }}`, `{{ runbook.name }}` and, for
 //! what an earlier step on the same host handed on, `{{ steps.<id>.outputs.<name> }}`.
+//! `{{ steps.<id>.status }}` is how that step ended, and `{{ shared.<name> }}` a value a
+//! step on any host of the run shared.
 //! Each one becomes a single, already quoted shell word, so a value can never turn into
 //! extra commands. Text that doesn't match that exact shape, such as `{{.Names}}` in a
 //! `docker ps --format` argument, is left alone.
@@ -92,7 +94,7 @@ pub fn shell_quote(value: &str) -> String {
 fn pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"\{\{\s*(?:(inputs|host|run|runbook)\.(attr\.[A-Za-z0-9._-]+|[A-Za-z0-9_]+)|(steps)\.([A-Za-z0-9_.-]+)|(secrets)\.([A-Za-z0-9_]+))\s*\}\}").unwrap()
+        Regex::new(r"\{\{\s*(?:(inputs|host|run|runbook|shared)\.(attr\.[A-Za-z0-9._-]+|[A-Za-z0-9_]+)|(steps)\.([A-Za-z0-9_.-]+)|(secrets)\.([A-Za-z0-9_]+))\s*\}\}").unwrap()
     })
 }
 
@@ -117,6 +119,17 @@ pub fn references(command: &str) -> Vec<(String, String)> {
 pub fn step_output(name: &str) -> Option<(&str, &str)> {
     let (id, key) = name.split_once(".outputs.")?;
     (valid_step_id(id) && valid_output_key(key)).then_some((id, key))
+}
+
+/// The step id of a `steps` reference to how a step ended, like `deploy.status`.
+pub fn step_status(name: &str) -> Option<&str> {
+    name.strip_suffix(".status").filter(|id| valid_step_id(id))
+}
+
+/// The name of a value shared between a run's hosts: up to 64 letters, digits or
+/// underscores, starting with a letter or an underscore.
+pub fn valid_shared_name(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_') && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
 /// A step id: 1 to 40 lower case letters, digits or underscores.
@@ -181,9 +194,18 @@ pub fn check(command: &str, inputs: &[String]) -> Result<(), String> {
 pub fn check_known(command: &str, known: &Known) -> Result<(), String> {
     let inputs = known.inputs;
     for (scope, name) in references(command) {
+        if scope == "shared" {
+            if known.steps.is_none() {
+                return Err(format!("{{{{ shared.{name} }}}}: shared values can't be used here."));
+            }
+            if !valid_shared_name(&name) {
+                return Err(format!("{{{{ shared.{name} }}}}: a shared value's name starts with a letter or an underscore."));
+            }
+            continue;
+        }
         if scope == "steps" {
-            let Some((id, _)) = step_output(&name) else {
-                return Err(format!("{{{{ steps.{name} }}}} isn't a step output. Write {{{{ steps.<step id>.outputs.<name> }}}}."));
+            let Some(id) = step_output(&name).map(|(id, _)| id).or_else(|| step_status(&name)) else {
+                return Err(format!("{{{{ steps.{name} }}}} isn't a step output. Write {{{{ steps.<step id>.outputs.<name> }}}}, or {{{{ steps.<step id>.status }}}} for how the step ended."));
             };
             let Some(earlier) = known.steps else {
                 return Err(format!("{{{{ steps.{name} }}}}: step outputs can't be used here."));
@@ -245,6 +267,21 @@ pub fn expand_plain(text: &str, values: &BTreeMap<String, String>) -> String {
         .replace_all(text, |c: &regex::Captures| {
             let (scope, name) = parts(c);
             lookup(values, scope, name).unwrap_or_else(|| c[0].to_string())
+        })
+        .into_owned()
+}
+
+/// Fill in a condition's text: like [`expand_plain`], but a step output or shared value
+/// nobody set is empty, so a condition can ask whether one is there.
+pub fn expand_for_condition(text: &str, values: &BTreeMap<String, String>) -> String {
+    pattern()
+        .replace_all(text, |c: &regex::Captures| {
+            let (scope, name) = parts(c);
+            match lookup(values, scope, name) {
+                Some(v) => v,
+                None if scope == "steps" || scope == "shared" => String::new(),
+                None => c[0].to_string(),
+            }
         })
         .into_owned()
 }
@@ -413,5 +450,25 @@ mod tests {
         assert!(check("echo {{ inputs.missing }}", &["service".into()]).is_err());
         assert!(check("echo {{ host.address }}", &[]).is_err());
         assert!(check("docker ps --format '{{.Names}}'", &[]).is_ok());
+    }
+
+    #[test]
+    fn shared_values_and_step_statuses_are_references_too() {
+        let earlier = vec!["deploy".to_string()];
+        let known = Known { inputs: &[], steps: Some(&earlier), secrets: None };
+        assert!(check_known("echo {{ shared.version }} {{ steps.deploy.status }}", &known).is_ok());
+        assert!(check_known("echo {{ steps.build.status }}", &known).unwrap_err().contains("no earlier step has the id build"));
+        assert!(check_known("echo {{ steps.deploy.state }}", &known).unwrap_err().contains("isn't a step output"));
+        assert!(check("echo {{ shared.version }}", &[]).unwrap_err().contains("shared values can't be used here"));
+        assert_eq!(step_status("deploy.status"), Some("deploy"));
+        assert_eq!(step_status("deploy.outputs.status"), None);
+        assert!(valid_shared_name("_build_2") && !valid_shared_name("2build") && !valid_shared_name("my-value") && !valid_shared_name(""));
+
+        let mut v = BTreeMap::new();
+        v.insert("shared.version".to_string(), "2.0; reboot".to_string());
+        v.insert("steps.deploy.status".to_string(), "failed".to_string());
+        assert_eq!(expand("echo {{ shared.version }} {{ steps.deploy.status }}", &v), "echo '2.0; reboot' 'failed'");
+        // In a condition, what nobody set is empty; anything else unknown stays as written.
+        assert_eq!(expand_for_condition("[{{ shared.none }}][{{ steps.x.outputs.y }}][{{ shared.version }}][{{ inputs.z }}]", &v), "[][][2.0; reboot][{{ inputs.z }}]");
     }
 }

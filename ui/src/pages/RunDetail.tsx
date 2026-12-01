@@ -417,10 +417,41 @@ export function RunDetail({ id }: { id: string }) {
         </div>
       )}
 
+      {run.ended && (
+        <div
+          className={cx(
+            "mb-4 flex items-start gap-3 rounded-xl border px-4 py-3 text-sm",
+            run.ended.status === "failed" ? "border-rose-500/40 bg-rose-500/10 text-rose-800 dark:text-rose-200" : "border-line bg-surface-2 text-ink-2",
+          )}
+        >
+          <CircleStop className="mt-0.5 size-4 shrink-0" />
+          <span className="min-w-0 break-words">
+            Ended early as {run.ended.status} by the step "{run.ended.step}" on {run.ended.host}
+            {run.ended.message ? `: ${run.ended.message}` : "."}
+          </span>
+        </div>
+      )}
+
       {(run.skipped_hosts?.length ?? 0) > 0 && (
         <div className="mb-4 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-amber-800 dark:text-amber-200">
           Skipped {run.skipped_hosts!.join(", ")}: only listed by an inventory source, so nothing can reach {run.skipped_hosts!.length === 1 ? "it" : "them"} yet. Install the agent to include {run.skipped_hosts!.length === 1 ? "it" : "them"}.
         </div>
+      )}
+
+      {Object.keys(run.shared ?? {}).length > 0 && (
+        <Card className="mb-4 rounded-2xl px-5 py-4">
+          <div className="text-xs text-muted">Shared values, read by every host as {"{{ shared.<name> }}"}</div>
+          <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
+            {Object.entries(run.shared!).map(([k, v]) => (
+              <div key={k} className="flex min-w-0 items-baseline gap-2">
+                <dt className="font-mono text-xs text-muted">{k}</dt>
+                <dd className="min-w-0 truncate font-medium" title={v}>
+                  {v === "" ? <span className="text-muted">empty</span> : v}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </Card>
       )}
 
       {inputs.length > 0 && (
@@ -490,7 +521,7 @@ export function RunDetail({ id }: { id: string }) {
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{s.name}</span>
                         <span className="block truncate font-mono text-[11px] text-muted">
-                          {s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.http ? `${s.http.method} ${s.http.url}` : s.plugin ? `${s.plugin.name}: ${s.plugin.step}${s.plugin_version ? ` (${s.plugin_version})` : ""}` : s.run.split("\n")[0]}
+                          {s.end ? (s.end.scope === "run" ? "ends the run" : "ends this host's steps") : s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.http ? `${s.http.method} ${s.http.url}` : s.plugin ? `${s.plugin.name}: ${s.plugin.step}${s.plugin_version ? ` (${s.plugin_version})` : ""}` : s.run.split("\n")[0]}
                         </span>
                       </span>
                       <span className="text-right text-xs text-muted tabular-nums">
@@ -504,6 +535,9 @@ export function RunDetail({ id }: { id: string }) {
                       <a href={`#/runs/${s.child_run_id}`} className="ml-[42px] inline-flex items-center gap-1 pb-1 text-[11px] font-medium text-accent hover:underline">
                         Open called run #{runNumber(s.child_run_id)} <ArrowUpRight className="size-3" />
                       </a>
+                    )}
+                    {s.message && (
+                      <p className={cx("mb-1.5 ml-[42px] mr-3 rounded-lg px-2.5 py-1.5 text-[11.5px] leading-snug break-words", s.status === "failed" ? "bg-rose-500/10 text-rose-700 dark:text-rose-300" : "bg-surface-2 text-ink-2")}>{s.message}</p>
                     )}
                     <StepOutputs step={s} />
                   </li>

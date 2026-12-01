@@ -53,6 +53,16 @@ pub struct StepResult {
     /// What the step handed on to later steps, with secrets hidden as in the output.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub outputs: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end: Option<EndStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub when: Vec<Condition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capture: Vec<Capture>,
+    /// Why the step was skipped by its conditions, or what a step that ends the run
+    /// said, with secrets hidden.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
 /// The run and step that started a run through a call step.
@@ -137,6 +147,12 @@ pub struct Run {
     /// Approvals asked for at approval steps, with every answer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub approvals: Vec<Approval>,
+    /// Values its steps shared between hosts, with secrets hidden as in the output.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shared: BTreeMap<String, String>,
+    /// Set when a step ended the whole run early.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<Ended>,
 }
 
 /// What an ad hoc run was asked to do that a run doesn't otherwise keep: enough to run the
@@ -337,6 +353,10 @@ impl Run {
                         plugin_version: None,
                         child_run_id: None,
                         outputs: BTreeMap::new(),
+                        end: s.end.clone(),
+                        when: s.when.clone(),
+                        capture: s.capture.clone(),
+                        message: None,
                     })
                 })
                 .collect(),
@@ -352,6 +372,8 @@ impl Run {
             output_bytes: None,
             starter: None,
             approvals: vec![],
+            shared: BTreeMap::new(),
+            ended: None,
         }
     }
 

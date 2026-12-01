@@ -1,11 +1,14 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, FileText, Globe, Hand, KeyRound, Plus, Puzzle, Save, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, CircleStop, FileText, Globe, Hand, KeyRound, ListFilter, Plus, Puzzle, Save, ScanText, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow, X } from "lucide-react";
 import {
   api,
+  CONDITION_OPS,
+  conditionWords,
   defaultRollout,
   HTTP_METHODS,
   LOCAL_HOST_ID,
   MAX_OUTPUT_LINES,
+  RUNBOOK_STATES,
   runsOnServer,
   secretEnvName,
   stepId,
@@ -13,7 +16,10 @@ import {
   useData,
   type ApprovalStep,
   type CallStep,
+  type Capture,
+  type Condition,
   type CopyStep,
+  type EndStep,
   type FailurePolicy,
   type Host,
   type HttpStep,
@@ -719,6 +725,7 @@ const kindsOfStep: { id: StepKind; label: string; icon: typeof Terminal }[] = [
   { id: "http", label: "HTTP request", icon: Globe },
   { id: "approval", label: "Wait for approval", icon: Hand },
   { id: "plugin", label: "Plugin", icon: Puzzle },
+  { id: "end", label: "End the run", icon: CircleStop },
 ];
 
 /** The change that makes `step` a step of kind `k`, keeping what it had of that kind. */
@@ -729,7 +736,243 @@ function asKind(step: Step, k: StepKind): Partial<Step> {
     http: k === "http" ? (step.http ?? { method: "GET", url: "" }) : undefined,
     approval: k === "approval" ? (step.approval ?? { message: "", required: 1 }) : undefined,
     plugin: k === "plugin" ? (step.plugin ?? { name: "", step: "", settings: {} }) : undefined,
+    end: k === "end" ? (step.end ?? { status: "succeeded", message: "", scope: "host" }) : undefined,
   };
+}
+
+const smallField = "h-10 w-full rounded-lg bg-surface px-3 text-sm outline-none focus:ring-2 focus:ring-accent";
+const monoField = "h-10 w-full rounded-lg bg-surface px-3 font-mono text-[13px] outline-none focus:ring-2 focus:ring-accent";
+
+/** How a runbook's state reads after "is" or "is not". */
+const stateWords: Record<(typeof RUNBOOK_STATES)[number], string> = {
+  running: "running now",
+  succeeded: "succeeded last time",
+  failed: "failed last time",
+  cancelled: "cancelled last time",
+  never: "never run",
+};
+
+/** The conditions a step runs under: all must hold, or the step is skipped. */
+function WhenFields({ step, index, runbooks, onChange }: { step: Step; index: number; runbooks: Runbook[]; onChange: (patch: Partial<Step>) => void }) {
+  const rows = step.when ?? [];
+  const [open, setOpen] = useState(rows.length > 0);
+  const set = (k: number, patch: Partial<Condition>) => onChange({ when: rows.map((c, j) => (j === k ? { ...c, ...patch } : c)) });
+  const n = index + 1;
+  return (
+    <div className="mt-3">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex max-w-full items-center gap-1.5 text-left text-xs font-medium text-muted hover:text-ink">
+        <ListFilter className="size-3.5 shrink-0" /> Only when
+        {!open && rows.length > 0 && <span className="min-w-0 truncate font-normal">: {rows.map(conditionWords).join(", and ")}</span>}
+        <ChevronDown className={cx("size-3.5 shrink-0 transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="mt-3 space-y-3 rounded-xl bg-surface-2/60 p-4">
+          {rows.length === 0 && <p className="text-xs text-muted">This step always runs. With a condition it runs only when the condition holds; otherwise it is skipped and the run goes on.</p>}
+          {rows.map((c, k) => {
+            const aboutRunbook = c.runbook !== undefined;
+            const takesTo = c.op !== "empty" && c.op !== "not_empty";
+            return (
+              <div key={k} className={cx("space-y-2", k > 0 && "border-t border-line pt-3")}>
+                <div className="grid grid-cols-[minmax(0,1fr)_36px] gap-2 sm:grid-cols-[112px_minmax(0,1fr)_36px] sm:items-center">
+                  <select
+                    aria-label={`Step ${n} condition ${k + 1} compares`}
+                    value={aboutRunbook ? "runbook" : "value"}
+                    onChange={(e) => set(k, e.target.value === "runbook" ? { value: undefined, runbook: "", op: "equals", to: "succeeded" } : { runbook: undefined, value: "", op: "equals", to: "" })}
+                    className={smallField}
+                  >
+                    <option value="value">Value</option>
+                    <option value="runbook">Runbook</option>
+                  </select>
+                  {aboutRunbook ? (
+                    <select
+                      aria-label={`Step ${n} condition ${k + 1} runbook`}
+                      value={c.runbook}
+                      onChange={(e) => set(k, { runbook: e.target.value })}
+                      className={`order-3 col-span-2 sm:order-none sm:col-span-1 ${smallField}`}
+                    >
+                      <option value="">Choose a runbook</option>
+                      {c.runbook && !runbooks.some((r) => r.slug === c.runbook) && <option value={c.runbook}>{c.runbook}</option>}
+                      {runbooks.map((r) => (
+                        <option key={r.id} value={r.slug}>
+                          {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      aria-label={`Step ${n} condition ${k + 1} value`}
+                      value={c.value ?? ""}
+                      onChange={(e) => set(k, { value: e.target.value })}
+                      placeholder="{{ inputs.env }}"
+                      spellCheck={false}
+                      className={`order-3 col-span-2 sm:order-none sm:col-span-1 ${monoField}`}
+                    />
+                  )}
+                  <button type="button" onClick={() => onChange({ when: rows.filter((_, j) => j !== k) })} className="justify-self-end rounded-lg p-2 text-muted hover:text-rose-600" aria-label={`Remove condition ${k + 1} of step ${n}`}>
+                    <X className="size-4" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-[170px_minmax(0,1fr)] sm:pr-11">
+                  <select aria-label={`Step ${n} condition ${k + 1} comparison`} value={c.op} onChange={(e) => set(k, { op: e.target.value as Condition["op"] })} className={smallField}>
+                    {CONDITION_OPS.filter((o) => !aboutRunbook || o.id === "equals" || o.id === "not_equals").map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.words}
+                      </option>
+                    ))}
+                  </select>
+                  {aboutRunbook ? (
+                    <select aria-label={`Step ${n} condition ${k + 1} state`} value={c.to ?? "succeeded"} onChange={(e) => set(k, { to: e.target.value })} className={smallField}>
+                      {RUNBOOK_STATES.map((state) => (
+                        <option key={state} value={state}>
+                          {stateWords[state]}
+                        </option>
+                      ))}
+                    </select>
+                  ) : takesTo ? (
+                    <input
+                      aria-label={`Step ${n} condition ${k + 1} compared with`}
+                      value={c.to ?? ""}
+                      onChange={(e) => set(k, { to: e.target.value })}
+                      placeholder={c.op === "matches" || c.op === "not_matches" ? "^2\\.\\d+" : c.op === "greater_than" || c.op === "less_than" ? "10" : "prod"}
+                      spellCheck={false}
+                      className={monoField}
+                    />
+                  ) : null}
+                </div>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => onChange({ when: [...rows, { value: "", op: "equals", to: "" }] })}
+            disabled={rows.length >= 10}
+            className="flex h-9 items-center gap-1.5 rounded-lg border border-dashed border-line-strong px-3 text-xs font-medium text-muted hover:border-accent hover:text-accent disabled:opacity-50"
+          >
+            <Plus className="size-3.5" /> Add a condition
+          </button>
+          <p className="text-xs text-muted">
+            {rows.length > 1 && "Every condition must hold. "}
+            Compare run values like <code className={mono}>{"{{ inputs.env }}"}</code> or <code className={mono}>{"{{ host.name }}"}</code>, an earlier step's output, or how it ended: <code className={mono}>{"{{ steps.<id>.status }}"}</code> is
+            succeeded, failed or skipped. An output or shared value nobody set counts as empty. "matches" takes a regular expression.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Outputs a command step takes from what it printed. */
+function CaptureFields({ step, index, onChange }: { step: Step; index: number; onChange: (patch: Partial<Step>) => void }) {
+  const rows = step.capture ?? [];
+  const [open, setOpen] = useState(rows.length > 0);
+  const set = (k: number, patch: Partial<Capture>) => onChange({ capture: rows.map((c, j) => (j === k ? { ...c, ...patch } : c)) });
+  const n = index + 1;
+  const id = stepId(step, index);
+  return (
+    <div className="mt-3">
+      <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} className="flex max-w-full items-center gap-1.5 text-left text-xs font-medium text-muted hover:text-ink">
+        <ScanText className="size-3.5 shrink-0" /> Capture outputs
+        {!open && rows.length > 0 && <span className="min-w-0 truncate font-normal">: {rows.map((c) => c.name).join(", ")}</span>}
+        <ChevronDown className={cx("size-3.5 shrink-0 transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="mt-3 space-y-3 rounded-xl bg-surface-2/60 p-4">
+          {rows.length === 0 && <p className="text-xs text-muted">Take a value out of what the command prints, without changing the command: with a pattern, or from JSON it prints.</p>}
+          {rows.map((c, k) => {
+            const fromJson = c.json !== undefined;
+            return (
+              <div key={k} className={cx("grid grid-cols-[minmax(0,1fr)_36px] gap-2 sm:grid-cols-[minmax(0,1fr)_150px_36px] sm:items-center", k > 0 && "border-t border-line pt-3")}>
+                <input
+                  aria-label={`Step ${n} capture ${k + 1} name`}
+                  value={c.name}
+                  onChange={(e) => set(k, { name: e.target.value.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64) })}
+                  placeholder="version"
+                  spellCheck={false}
+                  className={monoField}
+                />
+                <select
+                  aria-label={`Step ${n} capture ${k + 1} from`}
+                  value={fromJson ? "json" : "regex"}
+                  onChange={(e) => set(k, e.target.value === "json" ? { regex: undefined, json: "" } : { json: undefined, regex: "" })}
+                  className={`order-3 col-span-2 sm:order-none sm:col-span-1 ${smallField}`}
+                >
+                  <option value="regex">Pattern</option>
+                  <option value="json">JSON place</option>
+                </select>
+                <button type="button" onClick={() => onChange({ capture: rows.filter((_, j) => j !== k) })} className="justify-self-end rounded-lg p-2 text-muted hover:text-rose-600" aria-label={`Remove capture ${k + 1} of step ${n}`}>
+                  <X className="size-4" />
+                </button>
+                <input
+                  aria-label={`Step ${n} capture ${k + 1} ${fromJson ? "place" : "pattern"}`}
+                  value={(fromJson ? c.json : c.regex) ?? ""}
+                  onChange={(e) => set(k, fromJson ? { json: e.target.value } : { regex: e.target.value })}
+                  placeholder={fromJson ? "items.0.id" : "nginx/(\\d+\\.\\d+\\.\\d+)"}
+                  spellCheck={false}
+                  className={`order-4 col-span-2 sm:order-none sm:col-span-3 ${monoField}`}
+                />
+                <label className="order-5 col-span-2 flex items-center gap-2 text-xs text-ink-2 sm:order-none sm:col-span-3">
+                  <input type="checkbox" checked={!!c.shared} onChange={(e) => set(k, { shared: e.target.checked })} className="size-4 accent-accent" />
+                  Share with every host of the run
+                </label>
+              </div>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => onChange({ capture: [...rows, { name: "", regex: "" }] })}
+            disabled={rows.length >= 10}
+            className="flex h-9 items-center gap-1.5 rounded-lg border border-dashed border-line-strong px-3 text-xs font-medium text-muted hover:border-accent hover:text-accent disabled:opacity-50"
+          >
+            <Plus className="size-3.5" /> Add a capture
+          </button>
+          <p className="text-xs text-muted">
+            A pattern is a regular expression looked for in everything the step printed: the value is its first group in brackets, or the whole match. A JSON place is a path into the JSON the command prints. Later steps read it as{" "}
+            <code className={mono}>{`{{ steps.${id}.outputs.<name> }}`}</code>; shared with every host, any host's later steps read <code className={mono}>{"{{ shared.<name> }}"}</code>. Nothing found sets nothing, and the step still succeeds.
+          </p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** A step that ends its host's steps, or the run, here. */
+function EndFields({ end, index, onChange }: { end: EndStep; index: number; onChange: (e: EndStep) => void }) {
+  return (
+    <div className="mt-4 space-y-4">
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <div>
+          <label className={smallLabel} htmlFor={`end-scope-${index}`}>
+            What ends here
+          </label>
+          <select id={`end-scope-${index}`} value={end.scope ?? "host"} onChange={(e) => onChange({ ...end, scope: e.target.value as EndStep["scope"] })} className={`mt-1.5 ${field}`}>
+            <option value="host">This host's steps</option>
+            <option value="run">The whole run</option>
+          </select>
+        </div>
+        <div>
+          <label className={smallLabel} htmlFor={`end-status-${index}`}>
+            It ends as
+          </label>
+          <select id={`end-status-${index}`} value={end.status ?? "succeeded"} onChange={(e) => onChange({ ...end, status: e.target.value as EndStep["status"] })} className={`mt-1.5 ${field}`}>
+            <option value="succeeded">Succeeded</option>
+            <option value="failed">Failed</option>
+          </select>
+        </div>
+      </div>
+      <div>
+        <label className={smallLabel} htmlFor={`end-message-${index}`}>
+          Message
+        </label>
+        <input id={`end-message-${index}`} value={end.message ?? ""} onChange={(e) => onChange({ ...end, message: e.target.value })} placeholder="Already at {{ inputs.version }}." maxLength={500} className={`mt-1.5 ${field}`} />
+        <p className="mt-1.5 text-xs text-muted">
+          {(end.scope ?? "host") === "run"
+            ? "Nothing more starts on any host: steps already going finish, and hosts that haven't started are skipped. The run ends as chosen, unless something already failed."
+            : "The host's remaining steps are skipped and it ends as chosen; other hosts go on."}{" "}
+          Put it behind a condition under Only when, or it ends things every time.
+        </p>
+      </div>
+    </div>
+  );
 }
 
 /** One setting of a plugin's step. A secret setting is one of the runbook's secrets. */
@@ -1275,9 +1518,27 @@ function CallFields({ call, index, runbooks, onChange }: { call: CallStep; index
 
 /** Drop the fields of the kinds a step isn't, so the API sees exactly one. */
 function cleanStep(step: Step): Step {
+  const kind = stepKind(step);
+  // Rows left empty aren't conditions or captures.
+  const when: Condition[] = (step.when ?? [])
+    .filter((c) => (c.runbook !== undefined ? c.runbook.trim() !== "" : (c.value ?? "").trim() !== ""))
+    .map((c) => {
+      const side = c.runbook !== undefined ? { runbook: c.runbook.trim() } : { value: c.value ?? "" };
+      return c.op === "empty" || c.op === "not_empty" ? { ...side, op: c.op } : { ...side, op: c.op, to: c.to ?? "" };
+    });
+  const capture: Capture[] = (kind === "run" ? (step.capture ?? []) : [])
+    .filter((c) => c.name.trim() !== "" || (c.regex ?? c.json ?? "").trim() !== "")
+    .map((c) => ({ name: c.name.trim(), ...(c.json !== undefined ? { json: c.json.trim() } : { regex: c.regex ?? "" }), ...(c.shared ? { shared: true } : {}) }));
   // An id left empty comes from the step's name.
-  const s: Step = { ...step, id: step.id?.trim() || undefined };
-  const kind = stepKind(s);
+  const s: Step = { ...step, id: step.id?.trim() || undefined, when: when.length ? when : undefined, capture: capture.length ? capture : undefined, end: kind === "end" ? step.end : undefined };
+  if (kind === "end") {
+    const e = s.end!;
+    const end: EndStep = { status: e.status ?? "succeeded" };
+    if (e.message?.trim()) end.message = e.message.trim();
+    if (e.scope === "run") end.scope = "run";
+    // A step that ends the run doesn't retry, continue on error or take a timeout.
+    return { id: s.id, name: s.name, run: "", when: s.when, end };
+  }
   if (kind === "http") {
     const h = s.http!;
     const http: HttpStep = { method: h.method, url: h.url.trim() };
@@ -1319,7 +1580,7 @@ function cleanStep(step: Step): Step {
     if (a.timeout_seconds !== undefined && a.timeout_seconds !== null && a.timeout_seconds !== "") approval.timeout_seconds = a.timeout_seconds;
     if (a.allow_starter) approval.allow_starter = true;
     // Approval steps don't retry, continue on error or take a step timeout.
-    return { name: s.name, run: "", approval };
+    return { name: s.name, run: "", when: s.when, approval };
   }
   return { ...s, copy: undefined, call: undefined, approval: undefined, http: undefined, plugin: undefined };
 }
@@ -1549,7 +1810,8 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                 <OutputHint step={step} index={i}>
                   {(ref) => (
                     <>
-                      To hand a value to later steps, print <code className={mono}>{'echo "::output version=1.2.3"'}</code>; they read it as <code className={mono}>{ref("version")}</code>.
+                      To hand a value to later steps, print <code className={mono}>{'echo "::output version=1.2.3"'}</code>; they read it as <code className={mono}>{ref("version")}</code>. With <code className={mono}>::share</code> in
+                      place of <code className={mono}>::output</code>, every host's later steps read it as <code className={mono}>{"{{ shared.version }}"}</code>.
                     </>
                   )}
                 </OutputHint>
@@ -1597,7 +1859,10 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                 </OutputHint>
               )}
               {step.approval && <ApprovalFields approval={step.approval} index={i} onChange={(approval) => setStep(i, { approval })} />}
-              {!step.approval && <StepOptions step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
+              {step.end && <EndFields end={step.end} index={i} onChange={(end) => setStep(i, { end })} />}
+              <WhenFields step={step} index={i} runbooks={(others.data ?? []).filter((r) => r.id !== id)} onChange={(patch) => setStep(i, patch)} />
+              {stepKind(step) === "run" && <CaptureFields step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
+              {!step.approval && !step.end && <StepOptions step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
             </Card>
           ))}
           <button

@@ -30,6 +30,7 @@ use crate::model::{
     Status, StepResult,
     now_ms, resolve_inputs,
 };
+use crate::model::{Condition, EndScope, EndStatus, Ended, MAX_CAPTURED_OUTPUT, MAX_SHARED_VALUES};
 use crate::store::Store;
 use crate::template;
 use crate::vault::Vault;
@@ -180,6 +181,8 @@ impl RunValues {
 enum Halt {
     Failed,
     Cancelled,
+    /// A step ended the run: steps already going finish, nothing more starts.
+    Ended,
 }
 
 pub struct Executor {
@@ -432,15 +435,20 @@ impl Executor {
             rules: &rules,
             timed_out: timed_out.clone(),
             run_limit,
+            states: Mutex::default(),
         };
         for (w, wave) in waves.iter().enumerate() {
             let first = wave.hosts.start;
             let (step0, name0) = (first * per_host, hosts[first].name.as_str());
             if w > 0 && pause > 0 && shared.may_start_hosts() {
                 shared.system(step0, name0, &format!("Waiting {} before the next hosts.", human_duration(pause)));
-                tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_secs(pause)) => {}
-                    _ = wait_cancel(&mut cancel_rx) => {}
+                let until = Instant::now() + Duration::from_secs(pause);
+                // Looks up now and then: a step may end the run while it waits.
+                while shared.may_start_hosts() && Instant::now() < until {
+                    tokio::select! {
+                        _ = tokio::time::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_secs(1))) => {}
+                        _ = wait_cancel(&mut cancel_rx) => break,
+                    }
                 }
             }
             if *cancel_rx.borrow() {
@@ -573,9 +581,51 @@ impl Executor {
             }
             sh.system(i, name, &format!("Step {number}: {}", step.name));
 
+            // What the run's hosts shared so far.
+            {
+                let sink = sh.sink.lock().unwrap();
+                template_values.retain(|k, _| !k.starts_with("shared."));
+                template_values.extend(sink.shared.iter().map(|(k, (value, _))| (format!("shared.{k}"), value.clone())));
+            }
+            // Its conditions: every one must hold, or the step is skipped.
+            let mut unchecked: Option<String> = None;
+            let mut unmet: Option<String> = None;
+            for condition in &step.when {
+                match self.condition_holds(sh, &run_id, condition, &mut template_values, &answers) {
+                    Ok((true, _)) => {}
+                    Ok((false, actual)) => {
+                        let actual = if actual.trim().is_empty() { "empty".to_string() } else { actual };
+                        unmet = Some(format!("Skipped: this step runs only when {}; it is {actual}.", condition.in_words()));
+                        break;
+                    }
+                    Err(why) => {
+                        unchecked = Some(format!("The condition \"{}\" couldn't be checked: {why}", condition.in_words()));
+                        break;
+                    }
+                }
+            }
+            if let Some(why) = unmet {
+                let why = sh.sink.lock().unwrap().mask(&why);
+                sh.system(i, name, &why);
+                if !step.id.is_empty() {
+                    template_values.insert(format!("steps.{}.status", step.id), "skipped".into());
+                }
+                sh.update(self, |r| {
+                    let s = &mut r.steps[i];
+                    s.status = Status::Skipped;
+                    s.started_at = None;
+                    s.message = Some(why);
+                });
+                if let Some(m) = meet {
+                    m.wont_come(number - 1, h);
+                }
+                continue;
+            }
             // An output this step reads must have been set: otherwise it doesn't run.
-            let missing = resolve_outputs(&step, &mut template_values, &answers).err();
+            let missing = unchecked.or_else(|| resolve_outputs(&step, &mut template_values, &answers).err());
             let mut answer: Option<serde_json::Value> = None;
+            // What a step that ends the run says, with values filled in.
+            let mut end_message: Option<String> = None;
 
             // What the step runs: its command, or the script that writes a copied file.
             let prepared = match &step.copy {
@@ -599,14 +649,27 @@ impl Executor {
                 }
                 sh.update(self, |r| r.steps[i].attempts = attempt);
                 // Only what the last attempt set counts.
-                sh.sink.lock().unwrap().clear_outputs(i);
+                {
+                    let mut sink = sh.sink.lock().unwrap();
+                    sink.clear_outputs(i);
+                    if !step.capture.is_empty() {
+                        sink.capturing.insert(i, Captured::default());
+                    }
+                }
                 if let Some(msg) = &missing {
                     if let Some(m) = meet {
                         m.wont_come(number - 1, h);
                     }
                     break JobEnd::not_run(msg.clone());
                 }
-                let result = if let Some(approval) = &step.approval {
+                let result = if let Some(end) = &step.end {
+                    let message = template::expand_plain(&end.message, &template_values);
+                    end_message = Some(message.clone());
+                    match end.status {
+                        EndStatus::Succeeded => JobEnd { end: End::Exited, exit_code: Some(0), error: None },
+                        EndStatus::Failed => JobEnd::not_run(message),
+                    }
+                } else if let Some(approval) = &step.approval {
                     self.approval_step(sh, i, number - 1, &step.name, name, approval, &template_values, &mut cancel_rx).await
                 } else if let Some(http) = &step.http {
                     let (end, json) = self.http_step(sh, i, name, http, &template_values, timeout, &mut cancel_rx).await;
@@ -709,9 +772,22 @@ impl Executor {
                 }
             };
 
-            let (over_limit, outputs) = {
+            let (over_limit, outputs, shared_values) = {
                 let mut sink = sh.sink.lock().unwrap();
-                (sink.limit_hit, sink.take_outputs(i))
+                // What the step's captures find in what it printed.
+                if let Some(captured) = sink.capturing.remove(&i).filter(|_| !matches!(result.end, End::NotRun | End::Cancelled)) {
+                    if captured.cut {
+                        sink.quiet_system(i, name, &format!("The step printed more than {} MB; its captures look at the first {} MB.", MAX_CAPTURED_OUTPUT >> 20, MAX_CAPTURED_OUTPUT >> 20));
+                    }
+                    for capture in &step.capture {
+                        match capture.take(&captured.all, &captured.out) {
+                            Ok(value) if capture.shared => sink.set_shared(i, name, &capture.name, &value, &value),
+                            Ok(value) => sink.set_output(i, name, &capture.name, &value, &value),
+                            Err(why) => sink.quiet_system(i, name, &format!("Nothing captured for {}: {why}.", capture.name)),
+                        }
+                    }
+                }
+                (sink.limit_hit, sink.take_outputs(i), sink.shared.iter().map(|(k, (_, shown))| (k.clone(), shown.clone())).collect::<BTreeMap<String, String>>())
             };
             // Later steps on this host read them as `{{ steps.<id>.outputs.<name> }}`.
             if !step.id.is_empty() {
@@ -732,14 +808,59 @@ impl Executor {
                 End::Cancelled if !over_limit && !past_limit => Status::Cancelled,
                 _ => Status::Failed,
             };
+            // Later steps on this host can ask how this one ended.
+            if !step.id.is_empty() {
+                let word = match status {
+                    Status::Succeeded => "succeeded",
+                    Status::Cancelled => "cancelled",
+                    _ => "failed",
+                };
+                template_values.insert(format!("steps.{}.status", step.id), word.into());
+            }
+            // A step that ends the run got as far as ending it.
+            let ending = step.end.as_ref().filter(|_| missing.is_none());
+            let said = end_message.take().filter(|m| ending.is_some() && !m.is_empty()).map(|m| sh.sink.lock().unwrap().mask(&m));
             sh.update(self, |r| {
                 let s = &mut r.steps[i];
                 s.finished_at = Some(now_ms());
-                // An HTTP step has a status, not an exit code.
-                s.exit_code = if step.http.is_some() { None } else { result.exit_code };
+                // An HTTP step has a status, not an exit code, and a step that ends the run neither.
+                s.exit_code = if step.http.is_some() || step.end.is_some() { None } else { result.exit_code };
                 s.status = status;
                 s.outputs = shown;
+                s.message = said.clone();
+                if r.shared != shared_values {
+                    r.shared = shared_values;
+                }
             });
+            if let Some(end) = ending {
+                let failed = end.status == EndStatus::Failed;
+                let word = if failed { "failed" } else { "succeeded" };
+                {
+                    let mut sink = sh.sink.lock().unwrap();
+                    if let Some(text) = &said {
+                        sink.system(i, name, text);
+                    }
+                    match end.scope {
+                        EndScope::Host => sink.system(i, name, &format!("{name} ends here as {word}; its remaining steps are skipped.")),
+                        EndScope::Run => sink.system(i, name, &format!("The run ends here as {word}; steps already going finish, and nothing more starts.")),
+                    }
+                }
+                host_done = true;
+                host_failed |= failed;
+                if end.scope == EndScope::Run {
+                    {
+                        let mut s = sh.state.lock().unwrap();
+                        s.failed |= failed;
+                        s.halt.get_or_insert(Halt::Ended);
+                    }
+                    sh.update(self, |r| {
+                        if r.ended.is_none() {
+                            r.ended = Some(Ended { step: step.name.clone(), host: name.to_string(), status: end.status, message: said.clone().unwrap_or_default() });
+                        }
+                    });
+                }
+                continue;
+            }
             if status == Status::Succeeded {
                 continue;
             }
@@ -813,6 +934,8 @@ struct Shared<'a> {
     timed_out: Arc<AtomicBool>,
     /// That limit, in seconds.
     run_limit: Option<u64>,
+    /// Other runbooks' states that conditions asked for, kept for a few seconds.
+    states: Mutex<HashMap<String, (Instant, String)>>,
 }
 
 /// A background task that ends with whatever holds this.
@@ -930,6 +1053,53 @@ impl Executor {
     /// The steps among a host's `steps` that a plugin runs once for a group of hosts, by
     /// their place among them. A plugin that isn't there counts for nothing here: its step
     /// says so when a host reaches it.
+    /// Whether `condition` holds on this host now, and the value it looked at.
+    fn condition_holds(&self, sh: &Shared<'_>, run_id: &str, condition: &Condition, values: &mut BTreeMap<String, String>, answers: &BTreeMap<String, serde_json::Value>) -> Result<(bool, String), String> {
+        let mut fill = |text: &str| {
+            json_answers(text, values, answers);
+            template::expand_for_condition(text, values)
+        };
+        let left = match &condition.runbook {
+            Some(slug) => self.runbook_state(sh, run_id, slug)?,
+            None => fill(condition.value.as_deref().unwrap_or_default()),
+        };
+        let right = fill(&condition.to);
+        condition.holds(&left, &right).map(|holds| (holds, left))
+    }
+
+    /// The state of the runbook with `slug` in the run's workspace, for a condition:
+    /// `running` while another run of it is going, otherwise how its last run ended, or
+    /// `never`. Asked for at most every few seconds in one run.
+    fn runbook_state(&self, sh: &Shared<'_>, run_id: &str, slug: &str) -> Result<String, String> {
+        if let Some((at, state)) = sh.states.lock().unwrap().get(slug)
+            && at.elapsed() < Duration::from_secs(5)
+        {
+            return Ok(state.clone());
+        }
+        let workspace = sh.run.lock().unwrap().workspace.clone();
+        let failed = |e: anyhow::Error| format!("the runbook {slug} couldn't be looked up: {e}");
+        let runbook = self
+            .store
+            .runbooks()
+            .map_err(failed)?
+            .into_iter()
+            .find(|r| r.workspace == workspace && r.slug == slug)
+            .ok_or_else(|| format!("this workspace has no runbook with the slug {slug}."))?;
+        let going = self.live.lock().unwrap().iter().any(|(id, live)| live.runbook_id == runbook.id && id != run_id);
+        let state = if going {
+            "running"
+        } else {
+            match self.store.runs_matching(&workspace, None, 1, |r| r.runbook_id == runbook.id && r.id != run_id && r.finished_at.is_some()).map_err(failed)?.first().map(|r| r.status) {
+                Some(Status::Succeeded) => "succeeded",
+                Some(Status::Cancelled) => "cancelled",
+                Some(_) => "failed",
+                None => "never",
+            }
+        };
+        sh.states.lock().unwrap().insert(slug.to_string(), (Instant::now(), state.to_string()));
+        Ok(state.to_string())
+    }
+
     fn group_steps(&self, steps: &[StepResult]) -> Vec<usize> {
         if !steps.iter().any(|s| s.plugin.is_some()) {
             return vec![];
@@ -1779,7 +1949,27 @@ fn step_texts(step: &StepResult) -> Vec<&str> {
     if let Some(plugin) = &step.plugin {
         out.extend(plugin.settings.values().map(String::as_str));
     }
+    if let Some(end) = &step.end {
+        out.push(&end.message);
+    }
     out
+}
+
+/// Put the places in earlier HTTP steps' JSON answers that `text` reads into `values`,
+/// where the answer has them.
+fn json_answers(text: &str, values: &mut BTreeMap<String, String>, answers: &BTreeMap<String, serde_json::Value>) {
+    for (scope, name) in template::references(text) {
+        let key = format!("steps.{name}");
+        if scope != "steps" || values.contains_key(&key) {
+            continue;
+        }
+        if let Some((id, output)) = template::step_output(&name)
+            && let Some(path) = output.strip_prefix("json.")
+            && let Some(value) = answers.get(id).and_then(|answer| crate::http_step::json_at(answer, path))
+        {
+            values.insert(key, value);
+        }
+    }
 }
 
 /// Make sure every step output `step` reads has a value in `values`, taking places in an
@@ -1788,6 +1978,9 @@ fn step_texts(step: &StepResult) -> Vec<&str> {
 fn resolve_outputs(step: &StepResult, values: &mut BTreeMap<String, String>, answers: &BTreeMap<String, serde_json::Value>) -> Result<(), String> {
     for text in step_texts(step) {
         for (scope, name) in template::references(text) {
+            if scope == "shared" && !values.contains_key(&format!("shared.{name}")) {
+                return Err(format!("No step has shared a value named {name} yet. A step can read it once another has printed ::share {name}=<value>."));
+            }
             let key = format!("steps.{name}");
             if scope != "steps" || values.contains_key(&key) {
                 continue;
@@ -1875,10 +2068,41 @@ struct Sink<'a> {
     /// What each step (by its index in the run) handed on so far: each value, and the
     /// same with secrets hidden, for the run's record.
     outputs: HashMap<usize, BTreeMap<String, (String, String)>>,
+    /// What the steps with captures printed, by the step's index in the run.
+    capturing: HashMap<usize, Captured>,
+    /// The values shared between the run's hosts: each value, and the same with secrets
+    /// hidden. The last one set wins.
+    shared: BTreeMap<String, (String, String)>,
+}
+
+/// What a step printed, for its captures: everything in order, and standard output alone.
+#[derive(Default)]
+struct Captured {
+    all: String,
+    out: String,
+    /// It printed more than is kept.
+    cut: bool,
+}
+
+impl Captured {
+    fn add(&mut self, stream: &str, line: &str) {
+        if self.all.len() + line.len() + 1 > MAX_CAPTURED_OUTPUT {
+            self.cut = true;
+            return;
+        }
+        self.all.push_str(line);
+        self.all.push('\n');
+        if stream == "stdout" {
+            self.out.push_str(line);
+            self.out.push('\n');
+        }
+    }
 }
 
 /// A step hands a value to later steps by printing a line that starts with this.
 const OUTPUT_MARK: &str = "::output ";
+/// And shares one with every host of the run with this.
+const SHARE_MARK: &str = "::share ";
 
 pub use crate::model::MASK;
 
@@ -1913,6 +2137,8 @@ impl<'a> Sink<'a> {
             fail_on_limit,
             limit_hit: false,
             outputs: HashMap::new(),
+            capturing: HashMap::new(),
+            shared: BTreeMap::new(),
         }
     }
 
@@ -1941,23 +2167,56 @@ impl<'a> Sink<'a> {
     }
 
     /// One line a step printed, from the step at index `step` on the host named `host`.
-    /// A line like `::output name=value` sets an output and isn't shown.
+    /// A line like `::output name=value` sets an output and isn't shown; `::share
+    /// name=value` does the same for a value every host of the run can read.
     fn push(&mut self, step: usize, host: &str, stream: &str, text: &str) {
-        let Some(rest) = text.strip_prefix(OUTPUT_MARK) else {
+        let (mark, shared) = if text.starts_with(OUTPUT_MARK) {
+            (OUTPUT_MARK, false)
+        } else if text.starts_with(SHARE_MARK) {
+            (SHARE_MARK, true)
+        } else {
+            if let Some(captured) = self.capturing.get_mut(&step) {
+                captured.add(stream, text);
+            }
             return self.line(step, host, stream, text);
         };
-        match rest.split_once('=').map(|(name, value)| (name.trim(), value)) {
-            Some((name, value)) if template::valid_output_name(name) => {
+        let valid = if shared { template::valid_shared_name } else { template::valid_output_name };
+        match text[mark.len()..].split_once('=').map(|(name, value)| (name.trim(), value)) {
+            Some((name, value)) if valid(name) => {
                 // Hide secrets as the line would have them hidden, then take the value again.
                 let masked = self.mask(text);
-                let shown = masked.strip_prefix(OUTPUT_MARK).and_then(|r| r.split_once('=')).filter(|(n, _)| n.trim() == name).map_or(MASK.to_string(), |(_, v)| v.to_string());
-                self.set_output(step, host, name, value, &shown);
+                let shown = masked.strip_prefix(mark).and_then(|r| r.split_once('=')).filter(|(n, _)| n.trim() == name).map_or(MASK.to_string(), |(_, v)| v.to_string());
+                if shared {
+                    self.set_shared(step, host, name, value, &shown);
+                } else {
+                    self.set_output(step, host, name, value, &shown);
+                }
             }
             _ => {
                 self.line(step, host, stream, text);
-                self.quiet_system(step, host, "That line isn't an output: write ::output name=value, with a name of letters, digits, _ or -.");
+                let help = if shared {
+                    "That line isn't a shared value: write ::share name=value, with a name of letters, digits or _."
+                } else {
+                    "That line isn't an output: write ::output name=value, with a name of letters, digits, _ or -."
+                };
+                self.quiet_system(step, host, help);
             }
         }
+    }
+
+    /// Share `value` with every host of the run under `name`; `shown` is for the record.
+    /// Too long or one too many, it isn't kept, and the log says so.
+    fn set_shared(&mut self, step: usize, host: &str, name: &str, value: &str, shown: &str) {
+        let shown = self.mask(shown);
+        let note = if value.len() > MAX_OUTPUT_VALUE {
+            format!("The shared value {name} is longer than {} KB, so it isn't kept.", MAX_OUTPUT_VALUE / 1024)
+        } else if !self.shared.contains_key(name) && self.shared.len() >= MAX_SHARED_VALUES {
+            format!("This run already shares {MAX_SHARED_VALUES} values, so {name} isn't kept.")
+        } else {
+            self.shared.insert(name.to_string(), (value.to_string(), shown));
+            format!("Shared {name} with every host of the run.")
+        };
+        self.quiet_system(step, host, &note);
     }
 
     /// Set an output of the step at index `step`: `value` for later steps, `shown` for
