@@ -94,7 +94,9 @@ pub fn shell_quote(value: &str) -> String {
 fn pattern() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| {
-        Regex::new(r"\{\{\s*(?:(inputs|host|run|runbook|shared)\.(attr\.[A-Za-z0-9._-]+|[A-Za-z0-9_]+)|(steps)\.([A-Za-z0-9_.-]+)|(secrets)\.([A-Za-z0-9_]+))\s*\}\}").unwrap()
+        // The last form is what a step reads about a file input: `inputs.<name>.name`,
+        // `.size` and `.sha256`.
+        Regex::new(r"\{\{\s*(?:(inputs|host|run|runbook|shared)\.(attr\.[A-Za-z0-9._-]+|[A-Za-z0-9_]+)|(steps)\.([A-Za-z0-9_.-]+)|(secrets)\.([A-Za-z0-9_]+)|(inputs)\.([A-Za-z0-9_]+\.(?:name|size|sha256)))\s*\}\}").unwrap()
     })
 }
 
@@ -105,8 +107,10 @@ fn parts<'t>(c: &regex::Captures<'t>) -> (&'t str, &'t str) {
         (at(1), at(2))
     } else if c.get(3).is_some() {
         (at(3), at(4))
-    } else {
+    } else if c.get(5).is_some() {
         (at(5), at(6))
+    } else {
+        (at(7), at(8))
     }
 }
 

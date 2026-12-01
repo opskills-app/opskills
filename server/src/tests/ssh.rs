@@ -466,6 +466,44 @@ async fn a_jump_host_whose_keys_the_source_gives_must_present_one_of_them() {
 }
 
 #[tokio::test]
+async fn a_host_over_ssh_gets_a_runs_file_in_its_work_folder() {
+    let t = Ssh::new().await;
+    t.host("app-1", &host_key(3));
+    add_secret(&t.s, &t.c, "OPS_KEY", KEY_TEXT).await;
+    t.source(json!({"user": "ops", "secret": "OPS_KEY"}), json!([{"name": "app-1", "tags": ["ssh"]}])).await;
+    let rb = create(&t.s, &t.c, json!({"name": "Install", "targets": {"hosts": [], "tags": ["ssh"], "filter": ""}, "inputs": [{"name": "pkg", "type": "file", "required": true}], "steps": [
+        {"name": "Read", "run": "cat {{ inputs.pkg }}; echo \"at=$OPSKILLS_INPUT_PKG\"; echo here=$PWD"},
+        {"name": "Fail", "run": "exit 3"},
+    ]})).await;
+    let req = Request::builder()
+        .method("POST")
+        .uri(format!("/api/v1/runbooks/{rb}/files?name=shop%202.8.1.tgz"))
+        .header(header::COOKIE, &t.c)
+        .header("x-opskills-request", "1")
+        .body(Body::from(b"package bytes\n".to_vec()))
+        .unwrap();
+    let res = t.s.app.clone().oneshot(req).await.unwrap();
+    assert_eq!(res.status(), StatusCode::CREATED);
+    let up: Value = serde_json::from_slice(&res.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let r = start_with(&t.s, &t.c, &rb, json!({"inputs": {"pkg": up["id"]}})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let run = r.json()["id"].as_str().unwrap().to_string();
+    let done = wait_finished(&t.s, &t.c, &run).await;
+    let lines = log_lines(&t.s, &t.c, &run).await;
+    assert_eq!(done["status"], "failed", "{lines:?}");
+    // The file is in the folder the steps run in, as the user they run as.
+    let work = format!("{}/home-app-1/.opskills/work/{run}", t.dir.display());
+    assert!(lines.iter().any(|l| l == "package bytes"), "{lines:?}");
+    assert!(lines.iter().any(|l| l == &format!("at={work}/.opskills-files/pkg/shop_2.8.1.tgz")), "{lines:?}");
+    assert!(lines.iter().any(|l| l == &format!("here={work}")), "{lines:?}");
+    assert!(lines.iter().any(|l| l == "Put the run's file in the work folder: shop 2.8.1.tgz (14 bytes)."), "{lines:?}");
+    // The bytes went on standard input, never on a command line; and the folder is gone.
+    assert!(!t.args_log().contains("package bytes"));
+    assert!(!std::path::Path::new(&work).exists(), "the work folder goes with the run");
+    assert!(std::fs::read_dir(t.s.dir.join("uploads")).map(|d| d.count()).unwrap_or(0) == 0);
+}
+
+#[tokio::test]
 async fn ssh_settings_are_checked() {
     let t = Ssh::new().await;
     assert_eq!(add_secret(&t.s, &t.c, "THERE", KEY_TEXT).await.status, StatusCode::CREATED);

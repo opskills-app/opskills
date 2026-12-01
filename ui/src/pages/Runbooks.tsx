@@ -75,6 +75,8 @@ export function useRunNow() {
 
   async function start(id: string, inputs?: Record<string, string>) {
     const run = await api.startRun(id, inputs);
+    // The page the dialog was opened on may stay: from one run's page to the next.
+    setAsking(null);
     go(`runs/${run.id}`);
   }
 

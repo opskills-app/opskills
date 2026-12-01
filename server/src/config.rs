@@ -189,6 +189,8 @@ pub struct Runs {
     /// On a stop signal, how long to wait for the runs that are going before stopping,
     /// in seconds. Nothing new starts meanwhile. 0 stops at once.
     pub stop_wait_seconds: u64,
+    /// The largest file a run can be given, in megabytes: 1 to 32.
+    pub max_file_mb: u64,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -219,7 +221,7 @@ impl Default for Audit {
 
 impl Default for Runs {
     fn default() -> Self {
-        Self { max_concurrent: 4, stop_wait_seconds: 0 }
+        Self { max_concurrent: 4, stop_wait_seconds: 0, max_file_mb: crate::uploads::MAX_FILE_MB }
     }
 }
 
@@ -292,6 +294,9 @@ fn apply_env(cfg: &mut Config, get: impl Fn(&str) -> Option<String>) -> Result<(
     }
     if let Some(v) = get("OPSKILLS_RUNS__MAX_CONCURRENT") {
         cfg.runs.max_concurrent = v.parse().context("OPSKILLS_RUNS__MAX_CONCURRENT must be a whole number")?;
+    }
+    if let Some(v) = get("OPSKILLS_RUNS__MAX_FILE_MB") {
+        cfg.runs.max_file_mb = v.parse().context("OPSKILLS_RUNS__MAX_FILE_MB must be a whole number of megabytes")?;
     }
     if let Some(v) = get("OPSKILLS_RUNS__STOP_WAIT_SECONDS") {
         cfg.runs.stop_wait_seconds = v.parse().context("OPSKILLS_RUNS__STOP_WAIT_SECONDS must be a whole number of seconds")?;
@@ -381,6 +386,7 @@ pub(crate) fn validate(cfg: &Config) -> Result<()> {
     anyhow::ensure!((1..=720).contains(&cfg.auth.session_hours), "auth.session_hours must be 1 to 720");
     anyhow::ensure!((1..=64).contains(&cfg.runs.max_concurrent), "runs.max_concurrent must be 1 to 64");
     anyhow::ensure!(cfg.runs.stop_wait_seconds <= 86_400, "runs.stop_wait_seconds must be at most 86400 (one day)");
+    anyhow::ensure!((1..=crate::uploads::MAX_FILE_MB).contains(&cfg.runs.max_file_mb), "runs.max_file_mb must be 1 to {}", crate::uploads::MAX_FILE_MB);
     anyhow::ensure!(
         (1..=MAX_AUDIT_RETENTION_DAYS).contains(&cfg.audit.retention_days),
         "audit.retention_days must be 1 to {MAX_AUDIT_RETENTION_DAYS}"

@@ -72,6 +72,7 @@ const kinds: { id: InputKind; label: string }[] = [
   { id: "boolean", label: "Yes or no" },
   { id: "choice", label: "Choice" },
   { id: "secret", label: "Secret" },
+  { id: "file", label: "File" },
 ];
 
 const newInput = (): InputDef => ({ name: "", label: "", description: "", type: "text", required: false, default: null, choices: [], pattern: null });
@@ -100,7 +101,7 @@ function cleanInput(d: InputDef): InputDef {
     name: d.name.trim(),
     choices: d.type === "choice" ? d.choices.map((c) => c.trim()).filter(Boolean) : [],
     pattern: (d.type === "text" || d.type === "secret") && d.pattern?.trim() ? d.pattern : null,
-    default: d.type === "secret" || d.default === null || d.default === "" ? null : d.default,
+    default: d.type === "secret" || d.type === "file" || d.default === null || d.default === "" ? null : d.default,
   };
 }
 
@@ -465,7 +466,7 @@ function ScheduleCard({ s, index, inputs, onChange, onRemove }: { s: Schedule; i
   const repeat = s.cron !== undefined;
   const preview = useCronPreview(s.cron, s.timezone);
   const preset = cronPresets.find((p) => p.cron === s.cron?.trim().replace(/\s+/g, " "));
-  const fillable = inputs.filter((d) => d.type !== "secret");
+  const fillable = inputs.filter((d) => d.type !== "secret" && d.type !== "file");
   return (
     <Card className="space-y-4 p-5 sm:p-6">
       <div className="flex flex-wrap items-center gap-3">
@@ -641,7 +642,12 @@ function InputsEditor({ inputs, onChange }: { inputs: InputDef[]; onChange: (inp
               ))}
             </select>
           </div>
-          {d.type !== "secret" && (
+          {d.type === "file" && (
+            <p className="self-end pb-3 text-xs text-muted">
+              Whoever starts a run uploads the file. It is put on every host of the run before the first step, and a step reads its path as <code className="font-mono">{`{{ inputs.${d.name || "name"} }}`}</code>.
+            </p>
+          )}
+          {d.type !== "secret" && d.type !== "file" && (
             <div>
               <label className={smallLabel} htmlFor={`in-default-${i}`}>
                 Default

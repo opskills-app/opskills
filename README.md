@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.37.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.38.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.37.0
+  opskills/opskills:0.38.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -40,8 +40,8 @@ walks through each, with upgrades, backups and troubleshooting.
 ## What it does
 
 - **Runbooks:** steps that run a command, copy a file, call another runbook, send an
-  HTTP request or wait for approval, with typed inputs, outputs handed from step to
-  step, conditions on steps, retries, timeouts and rollouts across hosts: one by one,
+  HTTP request or wait for approval, with typed inputs (a file among them, put on
+  every host of the run), outputs handed from step to step, conditions on steps, retries, timeouts and rollouts across hosts: one by one,
   in parallel, in batches or in tiers, in an order you choose, with canary hosts
   first. Or run a command once, without a runbook.
 - **Hosts:** a small agent that connects out over HTTPS (`.deb` and `.rpm`), or SSH with

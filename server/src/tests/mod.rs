@@ -48,6 +48,7 @@ mod flow;
 mod output_views;
 mod git_sync;
 mod workspace_archives;
+mod files;
 
 struct TestServer {
     app: Router,

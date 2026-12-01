@@ -29,6 +29,9 @@ use super::{Access, ApiError, ApiResult, CurrentUser, InWorkspace, Scope};
 pub(super) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/runbooks/{id}/runs", post(start_run))
+        // The largest file a run can be given, whatever `runs.max_file_mb` says; a lower
+        // setting is checked when the file is kept.
+        .route("/runbooks/{id}/files", post(upload_file).layer(axum::extract::DefaultBodyLimit::max((crate::uploads::MAX_FILE_MB * 1024 * 1024) as usize)))
         .route("/runs/adhoc", post(run_adhoc))
         .route("/runs/{id}", get(get_run).delete(super::history::delete_run))
         .route("/runs/{id}/logs", get(run_logs))
@@ -42,6 +45,8 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
 
 pub(super) const ACCESS: &[(&str, &str, Access)] = &[
     ("POST", "/runbooks/{id}/runs", Access::Role(Role::Operator, Scope::Runbook)),
+    // A file for a run of the runbook: for those who can start one.
+    ("POST", "/runbooks/{id}/files", Access::Role(Role::Operator, Scope::Runbook)),
     // A command nobody reviewed as a runbook: for those who could write it into one.
     ("POST", "/runs/adhoc", Access::Role(Role::Editor, Scope::Query)),
     ("GET", "/runs/{id}", Access::Role(Role::Viewer, Scope::Run)),
@@ -96,6 +101,32 @@ pub fn start_runbook(st: &AppState, rb: &Runbook, given: &serde_json::Map<String
     let run = started(st.executor.start(run, values, rb.one_at_a_time)?)?;
     audit::record(st, by, Some(&rb.workspace), "run.start", Some(AuditTarget::new("run", &run.id, &rb.name)), Some(format!("{trigger} run")));
     Ok(run)
+}
+
+#[derive(Deserialize)]
+struct FileQuery {
+    /// What the file is called, for the run's page and for the hosts.
+    #[serde(default)]
+    name: String,
+}
+
+/// Take a file for one of the runbook's file inputs: the request's body is the file. The
+/// answer's `id` is the value to give for the input when starting the run. The file
+/// waits an hour for that; a run that takes it keeps it until it ends.
+async fn upload_file(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentUser>, Path(id): Path<String>, Query(q): Query<FileQuery>, body: axum::body::Bytes) -> ApiResult<Response> {
+    let rb = st.store.runbook(&id)?.ok_or_else(|| ApiError::not_found("Runbook"))?;
+    if !rb.inputs.iter().any(|d| d.kind == crate::model::InputKind::File) {
+        return Err(ApiError::new(StatusCode::CONFLICT, format!("{} has no file input, so it takes no file.", rb.name)));
+    }
+    if body.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "The file is empty. Send the file as the request's body."));
+    }
+    if body.len() as u64 > st.uploads.max_bytes() {
+        return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, format!("The file is larger than {} MB, the most a run's file can be on this server.", st.uploads.max_bytes() / 1024 / 1024)));
+    }
+    let (uploads, rb_id, ws, by, name) = (st.uploads.clone(), rb.id.clone(), rb.workspace.clone(), user.user.clone(), q.name.clone());
+    let upload = tokio::task::spawn_blocking(move || uploads.save(&rb_id, &ws, &by, &name, &body)).await.map_err(|e| anyhow::anyhow!("{e}"))?.map_err(|e| anyhow::anyhow!(e))?;
+    Ok((StatusCode::CREATED, Json(json!({ "id": upload.id, "name": upload.name, "size": upload.size, "sha256": upload.sha256, "expires_at": upload.expires_at() }))).into_response())
 }
 
 /// Body of `POST /runs/adhoc`: a command to run now, without a runbook.
@@ -298,6 +329,9 @@ fn values_again(st: &AppState, run: &Run) -> Result<crate::executor::RunValues, 
     if rb.inputs.iter().any(|d| d.kind == crate::model::InputKind::Secret) {
         return Err(format!("{BEFORE}, and the values of secret inputs are not kept. Start it again."));
     }
+    if !run.files.is_empty() {
+        return Err(format!("{BEFORE}, and the files it was given are not kept. Start it again."));
+    }
     let given = run.inputs.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
     st.executor.prepare(&rb, &given).map_err(|e| format!("{BEFORE}, and it can't start now: {e}"))
 }
@@ -320,6 +354,7 @@ fn started(s: crate::executor::Started) -> ApiResult<Run> {
             StatusCode::CONFLICT,
             format!("Run #{} of this runbook is still going, and it runs one at a time. Wait for it to end, or cancel it.", crate::executor::run_number(&id)),
         )),
+        crate::executor::Started::Refused(why) => Err(ApiError::new(StatusCode::CONFLICT, why)),
     }
 }
 
@@ -570,11 +605,12 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
     } else {
         serde_json::from_str(&body).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid retry request: {e}")))?
     };
-    // The earlier values (secret ones were masked, so they're left out), then any given now.
+    // The earlier values (secret ones were masked and files are gone, so they're left
+    // out), then any given now.
     let mut given = serde_json::Map::new();
     for def in &rb.inputs {
         match earlier.inputs.get(&def.name) {
-            Some(v) if def.kind != crate::model::InputKind::Secret && v != crate::model::MASK => {
+            Some(v) if !matches!(def.kind, crate::model::InputKind::Secret | crate::model::InputKind::File) && v != crate::model::MASK => {
                 given.insert(def.name.clone(), serde_json::Value::String(v.clone()));
             }
             _ => {}

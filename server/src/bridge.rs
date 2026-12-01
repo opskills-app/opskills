@@ -211,6 +211,10 @@ impl Bridge {
                 CALLS_SINCE.0, CALLS_SINCE.1, CALLS_SINCE.2
             )));
         }
+        if input.len() > crate::hub::OLD_AGENT_INPUT && parse_version(version).is_none_or(|v| v < crate::hub::LARGE_JOBS_SINCE) {
+            let (a, b, c) = crate::hub::LARGE_JOBS_SINCE;
+            return Err(CallError::Refused(format!("The agent on {name} is version {version}, which takes up to 7 MB of input; more needs {a}.{b}.{c} or later. Upgrade the opskills-agent package on that host.")));
+        }
         let job = Job {
             id: uuid::Uuid::now_v7().to_string(),
             run_id: grant.run_id.clone(),

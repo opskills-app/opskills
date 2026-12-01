@@ -52,6 +52,12 @@ pub struct Job {
     pub raw: bool,
 }
 
+/// The first agent version that reads a job of any size. Agents before it stop reading
+/// at 10 MB, which is an input of about 7 MB once it is base64 in JSON.
+pub const LARGE_JOBS_SINCE: (u64, u64, u64) = (0, 38, 0);
+/// The largest input an agent from before `LARGE_JOBS_SINCE` takes.
+pub const OLD_AGENT_INPUT: usize = 7 * 1024 * 1024;
+
 /// The first agent version that can answer a call (`Job::raw`).
 pub const CALLS_SINCE: (u64, u64, u64) = (0, 32, 0);
 

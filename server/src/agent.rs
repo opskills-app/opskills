@@ -266,7 +266,9 @@ impl Client {
     fn poll(&self, info: &AgentInfo) -> Result<Option<Job>, PollError> {
         let mut res = self.post("/poll", info).map_err(PollError::Other)?;
         match res.status().as_u16() {
-            200 => res.body_mut().read_json::<Job>().map(Some).map_err(|e| PollError::Other(e.to_string())),
+            // A job can carry a file or a call's input: far more than the 10 MB the HTTP
+            // client reads when nothing else is said.
+            200 => res.body_mut().with_config().limit(crate::bridge::MAX_BODY as u64).read_json::<Job>().map(Some).map_err(|e| PollError::Other(e.to_string())),
             204 => Ok(None),
             401 => Err(PollError::Revoked),
             _ => Err(PollError::Other(problem(&mut res))),
