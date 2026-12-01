@@ -45,11 +45,20 @@ async fn test_connection(State(st): State<Arc<AppState>>, Extension(user): Exten
     let (ws, host, target) = ssh_host(&st, &id)?;
     let name = host.host.name.clone();
     let credential = crate::secret_refs::value(&st.store, &st.vault, &ws, &target.secret).map_err(|e| ApiError::new(StatusCode::CONFLICT, format!("The source's SSH secret: {e}.")))?;
-    let (keys, pinned) = match crate::ssh::trusted_keys(&st.cfg.ssh, &st.store, &id, &target).await {
+    let work = st.cfg.data.dir.join("work");
+    let unreachable = |e: String| Json(json!({ "ok": false, "error": format!("Could not reach {name} over SSH ({}): {e}.", target.label()) }));
+    let via = match crate::ssh::via(&st.cfg.ssh, &st.store, &st.vault, &ws, &target).await {
+        Ok(v) => v,
+        Err(e) => {
+            st.store.update_ssh_host(&id, |s| s.last_error = Some(e.clone()))?;
+            return Ok(unreachable(e));
+        }
+    };
+    let (keys, pinned) = match crate::ssh::trusted_keys(&st.cfg.ssh, &st.store, &work, &id, &target, via.as_ref()).await {
         Ok(k) => k,
         Err(e) => {
             st.store.update_ssh_host(&id, |s| s.last_error = Some(e.clone()))?;
-            return Ok(Json(json!({ "ok": false, "error": format!("Could not reach {name} over SSH ({}): {e}.", target.label()) })));
+            return Ok(unreachable(e));
         }
     };
     if let Some(fps) = &pinned {
@@ -65,7 +74,7 @@ async fn test_connection(State(st): State<Arc<AppState>>, Extension(user): Exten
     });
     let (_never, mut cancel) = tokio::sync::watch::channel(false);
     let mut lines: Vec<String> = Vec::new();
-    let (end, contact) = crate::ssh::run_step(&st.cfg.ssh, &st.cfg.data.dir.join("work"), &id, &target, &keys, &credential, &script, Duration::from_secs(60), &mut cancel, |_, l| {
+    let (end, contact) = crate::ssh::run_step(&st.cfg.ssh, &work, &id, &target, &keys, &credential, via.as_ref(), &script, Duration::from_secs(60), &mut cancel, |_, l| {
         if lines.len() < 20 {
             lines.push(l.replace(credential.as_str(), crate::model::MASK));
         }
@@ -99,11 +108,18 @@ async fn test_connection(State(st): State<Arc<AppState>>, Extension(user): Exten
     Ok(Json(json!({ "ok": ok, "output": lines, "error": error, "pinned_now": pinned, "fingerprints": fps })))
 }
 
+/// The keys the host presents now, asked directly or through its source's jump host.
+async fn presented(st: &AppState, ws: &str, target: &crate::model::SshTarget) -> ApiResult<Vec<String>> {
+    let gateway = |e: String| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e}."));
+    let via = crate::ssh::via(&st.cfg.ssh, &st.store, &st.vault, ws, target).await.map_err(gateway)?;
+    crate::ssh::presented_keys(&st.cfg.ssh, &st.cfg.data.dir.join("work"), target, via.as_ref()).await.map_err(gateway)
+}
+
 /// The keys pinned for the host and the ones it presents now.
 async fn host_keys(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult<Json<serde_json::Value>> {
-    let (_, _, target) = ssh_host(&st, &id)?;
+    let (ws, _, target) = ssh_host(&st, &id)?;
     let pinned = st.store.ssh_host(&id)?.fingerprints();
-    let presented = crate::ssh::keyscan(&st.cfg.ssh, &target.address, target.port).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e}.")))?;
+    let presented = presented(&st, &ws, &target).await?;
     let presented: Vec<serde_json::Value> = presented
         .iter()
         .map(|k| json!({ "type": k.split_whitespace().next().unwrap_or(""), "fingerprint": fingerprint(k), "pinned": fingerprint(k).is_some_and(|f| pinned.contains(&f)) }))
@@ -125,7 +141,7 @@ async fn accept_key(State(st): State<Arc<AppState>>, Extension(user): Extension<
         return Err(bad("Give the fingerprints to accept, from the keys the host presents.".into()));
     }
     let (ws, host, target) = ssh_host(&st, &id)?;
-    let presented = crate::ssh::keyscan(&st.cfg.ssh, &target.address, target.port).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, format!("{e}.")))?;
+    let presented = presented(&st, &ws, &target).await?;
     let keep: Vec<String> = presented.into_iter().filter(|k| fingerprint(k).is_some_and(|f| input.fingerprints.contains(&f))).collect();
     if keep.is_empty() {
         return Err(ApiError::new(StatusCode::CONFLICT, "The host doesn't present a key with those fingerprints now. Look at its keys again."));

@@ -43,10 +43,11 @@ impl Ssh {
                 r#"#!/bin/sh
 F='{f}'
 printf '%s\n' "$*" >> "$F/args.log"
-known=""; alias=""; key=""; port=""; user=""
+known=""; alias=""; key=""; port=""; user=""; proxy=""; strict="yes"; auth=""; forward=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    -o) case "$2" in UserKnownHostsFile=*) known="${{2#UserKnownHostsFile=}}";; HostKeyAlias=*) alias="${{2#HostKeyAlias=}}";; esac; shift 2;;
+    -o) case "$2" in UserKnownHostsFile=*) known="${{2#UserKnownHostsFile=}}";; HostKeyAlias=*) alias="${{2#HostKeyAlias=}}";; ProxyCommand=*) proxy="${{2#ProxyCommand=}}";; StrictHostKeyChecking=*) strict="${{2#StrictHostKeyChecking=}}";; PreferredAuthentications=*) auth="${{2#PreferredAuthentications=}}";; esac; shift 2;;
+    -W) forward="$2"; shift 2;;
     -i) key="$2"; shift 2;;
     -p) port="$2"; shift 2;;
     -l) user="$2"; shift 2;;
@@ -57,12 +58,31 @@ while [ $# -gt 0 ]; do
 done
 host="$1"; shift
 remote="$*"
+# A host behind a jump host answers only through it; SSH fills in %h and %p itself.
+if [ -f "$F/$host.behind" ]; then
+  [ -n "$proxy" ] || {{ echo "ssh: connect to host $host port $port: Operation timed out" >&2; exit 255; }}
+  proxy=$(printf '%s' "$proxy" | sed -e "s/%h/$host/g" -e "s/%p/$port/g" -e 's/%%/%/g')
+  /bin/sh -c "$proxy" </dev/null || exit 255
+  grep -q -- "-- $(cat "$F/$host.behind")\$" "$F/args.log" || {{ echo "not through its jump host" >&2; exit 255; }}
+fi
 [ -f "$F/$host.down" ] && {{ echo "ssh: connect to host $host port $port: Connection refused" >&2; exit 255; }}
+if [ "$strict" = accept-new ] && ! grep -q "^$alias " "$known"; then
+  echo "$alias $(cat "$F/$host.hostkey")" >> "$known"
+fi
 if ! grep -qxF "$alias $(cat "$F/$host.hostkey")" "$known"; then
   echo "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@" >&2
   echo "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @" >&2
+  echo "Host key for $alias has changed and you have requested strict checking." >&2
   echo "Host key verification failed." >&2
   exit 255
+fi
+[ "$auth" = none ] && {{ echo "$user@$host: Permission denied (publickey,password)." >&2; exit 255; }}
+if [ -n "$forward" ]; then
+  # A jump host only passes the connection on, after its own sign-in.
+  cmp -s "$key" "$F/$host.authorized" || {{ echo "$user@$host: Permission denied (publickey)." >&2; exit 255; }}
+  to="${{forward#[}}"; to="${{to%%]*}}"
+  [ -f "$F/$to.down" ] && {{ echo "channel 0: open failed: connect failed: Connection refused" >&2; echo "stdio forwarding failed" >&2; exit 255; }}
+  exit 0
 fi
 if [ -n "$key" ]; then
   cmp -s "$key" "$F/$host.authorized" || {{ echo "$user@$host: Permission denied (publickey)." >&2; exit 255; }}
@@ -84,6 +104,7 @@ cd "$F/home-$host" && HOME="$F/home-$host" exec /bin/sh -c "$remote"
                 r##"#!/bin/sh
 F='{f}'
 while [ $# -gt 0 ]; do case "$1" in -T|-p) shift 2;; --) shift; break;; *) break;; esac; done
+[ -f "$F/$1.behind" ] && {{ echo "$1: Connection timed out" >&2; exit 1; }}
 [ -f "$F/$1.down" ] && {{ echo "$1: Connection refused" >&2; exit 1; }}
 echo "# $1:22 SSH-2.0-OpenSSH_9.6"
 echo "$1 $(cat "$F/$1.hostkey")"
@@ -314,14 +335,152 @@ async fn output_is_masked_and_a_cancel_stops_the_remote_step() {
     assert!(!lines.join("\n").contains("fake-key-material"), "{lines:?}");
 }
 
+const JUMP_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----\njump-key-material-9876543210\n-----END OPENSSH PRIVATE KEY-----";
+
+impl Ssh {
+    /// A jump host, and `host` behind it: reachable only through it.
+    fn behind(&self, host: &str, jump: &str, jump_key: &str) {
+        self.host(jump, jump_key);
+        std::fs::write(self.dir.join(format!("{jump}.authorized")), format!("{JUMP_KEY}\n")).unwrap();
+        std::fs::write(self.dir.join(format!("{host}.behind")), jump).unwrap();
+    }
+
+    async fn source_view(&self, id: &str) -> Value {
+        call(&self.s.app, "GET", &format!("/api/v1/inventory/sources/{id}"), None, Some(&self.c), false).await.json()
+    }
+
+    async fn source_audit(&self) -> Vec<String> {
+        let a = call(&self.s.app, "GET", "/api/v1/audit?action=inventory_source.jump", None, Some(&self.c), false).await.json();
+        a["events"].as_array().unwrap().iter().map(|e| e["action"].as_str().unwrap().to_string()).collect()
+    }
+}
+
+#[tokio::test]
+async fn hosts_behind_a_jump_host_are_reached_through_it() {
+    let t = Ssh::new().await;
+    t.host("db-1.internal", &host_key(8));
+    t.behind("db-1.internal", "bastion", &host_key(7));
+    add_secret(&t.s, &t.c, "ssh/OPS_KEY", KEY_TEXT).await;
+    add_secret(&t.s, &t.c, "ssh/BASTION_KEY", JUMP_KEY).await;
+    let jump = json!({"host": "bastion", "port": 2200, "user": "hop", "secret": "ssh/BASTION_KEY"});
+    let src = t.source(json!({"user": "ops", "secret": "ssh/OPS_KEY", "jump": jump}), json!([{"name": "db-1", "hostname": "db-1.internal", "tags": ["ssh"]}])).await;
+    let source_id = src["id"].as_str().unwrap().to_string();
+    assert_eq!(src["ssh"]["jump"], json!({"host": "bastion", "port": 2200, "user": "hop", "secret": "ssh/BASTION_KEY"}));
+    assert_eq!(src["state"]["jump_keys"]["pinned"], json!([]), "nothing is pinned before a connection: {src}");
+    let h = t.host_view("db-1").await;
+    assert_eq!((h["reach"].as_str(), h["ssh"]["jump"].as_str()), (Some("ssh"), Some("hop@bastion:2200")), "{h}");
+    let id = h["id"].as_str().unwrap().to_string();
+
+    // A run: the jump host's key and the host's are pinned on first contact, the host's
+    // through the jump host and before any credential is offered to it.
+    let (done, lines) = t.run(json!([{"name": "a", "run": "echo reached-$(basename $PWD | cut -c1-0)it; echo key=$(cat /dev/null)"}])).await;
+    let all = lines.join("\n");
+    assert_eq!(done["status"], "succeeded", "{all}");
+    assert!(all.contains("reached-it") && all.contains(&format!("Pinned db-1's SSH host key on first contact: {}.", fp(&host_key(8)))), "{all}");
+    assert_eq!(done["hosts"][0]["ssh"]["jump"]["address"], "bastion");
+    let args = t.args_log();
+    let lines_of = |what: &str| args.lines().filter(|l| l.contains(what)).map(str::to_string).collect::<Vec<_>>();
+    let first = lines_of("StrictHostKeyChecking=accept-new");
+    assert_eq!(first.len(), 1, "one connection fetches the key: {args}");
+    assert!(first[0].contains("PreferredAuthentications=none") && !first[0].contains(" -i ") && first[0].ends_with("-- db-1.internal true"), "it offers no credential: {}", first[0]);
+    let through = lines_of("-W [db-1.internal]:22");
+    assert!(through.len() >= 2 && through.iter().all(|l| l.contains("StrictHostKeyChecking=yes") && l.contains("HostKeyAlias=opskills-jump-") && l.contains("-p 2200 -l hop -- bastion")), "{through:?}");
+    assert!(args.lines().any(|l| l.contains("ProxyCommand=") && l.contains("-l ops -- db-1.internal exec sudo -n -H /bin/sh -s")), "{args}");
+    assert!(!args.contains("key-material"), "no key is on a command line: {args}");
+    let view = t.source_view(&source_id).await;
+    assert_eq!((view["state"]["jump_keys"]["pinned"].clone(), view["state"]["jump_keys"]["pinned_by"].as_str()), (json!([fp(&host_key(7))]), Some("first connection")), "{view}");
+    assert_eq!(t.source_audit().await, ["inventory_source.jump_key_pin"]);
+    assert_eq!(t.host_view("db-1").await["ssh"]["fingerprints"], json!([fp(&host_key(8))]));
+
+    // The test button and the keys a host presents go through the jump host too.
+    let r = call(&t.s.app, "POST", &format!("/api/v1/hosts/{id}/ssh/test"), None, Some(&t.c), true).await.json();
+    assert_eq!(r["ok"], true, "{r}");
+    let keys = call(&t.s.app, "GET", &format!("/api/v1/hosts/{id}/ssh/keys"), None, Some(&t.c), false).await.json();
+    assert_eq!((keys["pinned"].clone(), keys["presented"][0]["fingerprint"].clone(), keys["presented"][0]["pinned"].clone()), (json!([fp(&host_key(8))]), json!(fp(&host_key(8))), json!(true)), "{keys}");
+
+    // The jump host presents another key: nothing goes through it, and the host behind
+    // it isn't the one blamed.
+    t.host("bastion", &host_key(9));
+    std::fs::write(t.dir.join("bastion.authorized"), format!("{JUMP_KEY}\n")).unwrap();
+    let (done, lines) = t.run(json!([{"name": "a", "run": "touch should-not-run", "retries": 1}])).await;
+    let all = lines.join("\n");
+    assert_eq!(done["status"], "failed", "{all}");
+    assert!(all.contains("the SSH host key of the jump host hop@bastion:2200 is not the one pinned for it, so nothing was sent through it") && all.contains("the inventory source Fleet"), "{all}");
+    let h = t.host_view("db-1").await;
+    assert_eq!((h["ssh"]["key_changed_at"].clone(), h["ssh"]["fingerprints"].clone()), (Value::Null, json!([fp(&host_key(8))])), "the host keeps its pin: {h}");
+    assert!(t.audit_actions().await.iter().all(|a| a != "host.ssh_key_changed"));
+    // An Admin who knows why forgets the pinned key; the next connection pins the new one.
+    let forget = format!("/api/v1/inventory/sources/{source_id}/ssh/jump-keys");
+    assert_eq!(call(&t.s.app, "DELETE", &forget, None, Some(&t.c), true).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(t.source_view(&source_id).await["state"]["jump_keys"]["pinned"], json!([]));
+    assert_eq!(t.run(json!([{"name": "a", "run": "true"}])).await.0["status"], "succeeded");
+    assert_eq!(t.source_view(&source_id).await["state"]["jump_keys"]["pinned"], json!([fp(&host_key(9))]));
+    assert_eq!(t.source_audit().await, ["inventory_source.jump_key_pin", "inventory_source.jump_key_forget", "inventory_source.jump_key_pin"]);
+
+    // The jump host refuses its key, and the jump host can't reach the host: each says so.
+    std::fs::write(t.dir.join("bastion.authorized"), "another key\n").unwrap();
+    let (done, lines) = t.run(json!([{"name": "a", "run": "true"}])).await;
+    assert_eq!(done["status"], "failed");
+    assert!(lines.join("\n").contains("the jump host hop@bastion:2200 refused the sign-in. Check the key in the secret ssh/BASTION_KEY and the user"), "{lines:?}");
+    std::fs::write(t.dir.join("bastion.authorized"), format!("{JUMP_KEY}\n")).unwrap();
+    std::fs::write(t.dir.join("db-1.internal.down"), "").unwrap();
+    let (done, lines) = t.run(json!([{"name": "a", "run": "true"}])).await;
+    assert_eq!(done["status"], "failed");
+    assert!(lines.join("\n").contains("the jump host hop@bastion:2200 could not connect to db-1.internal port 22"), "{lines:?}");
+    std::fs::remove_file(t.dir.join("db-1.internal.down")).unwrap();
+
+    // Another jump host in the settings: the keys pinned for the first aren't its keys.
+    t.behind("db-1.internal", "bastion-2", &host_key(6));
+    let body = json!({"name": "Fleet", "type": "static", "ssh": {"user": "ops", "secret": "ssh/OPS_KEY", "jump": {"host": "bastion-2", "user": "hop", "secret": "ssh/BASTION_KEY", "host_keys": [fp(&host_key(6))]}}, "hosts": [{"name": "db-1", "hostname": "db-1.internal", "tags": ["ssh"]}]});
+    let r = call(&t.s.app, "PUT", &format!("/api/v1/inventory/sources/{source_id}"), Some(body.clone()), Some(&t.c), true).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert_eq!(r.json()["state"]["jump_keys"]["pinned"], json!([]), "{}", r.body);
+    assert_eq!(t.run(json!([{"name": "a", "run": "true"}])).await.0["status"], "succeeded");
+    let view = t.source_view(&source_id).await;
+    assert_eq!((view["state"]["jump_keys"]["pinned"].clone(), view["state"]["jump_keys"]["pinned_by"].as_str()), (json!([fp(&host_key(6))]), Some("inventory source")), "{view}");
+    // Without a jump host there is nothing to forget, and nothing pinned is kept.
+    let mut direct = body.clone();
+    direct["ssh"].as_object_mut().unwrap().remove("jump");
+    let r = call(&t.s.app, "PUT", &format!("/api/v1/inventory/sources/{source_id}"), Some(direct), Some(&t.c), true).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    assert!(r.json()["state"].get("jump_keys").is_none(), "{}", r.body);
+    assert_eq!(call(&t.s.app, "DELETE", &forget, None, Some(&t.c), true).await.status, StatusCode::CONFLICT);
+    assert!(t.s.state.store.ssh_host(&crate::model::jump_id(&source_id)).unwrap().keys.is_empty());
+}
+
+#[tokio::test]
+async fn a_jump_host_whose_keys_the_source_gives_must_present_one_of_them() {
+    let t = Ssh::new().await;
+    t.host("app-1", &host_key(2));
+    t.behind("app-1", "bastion", &host_key(7));
+    add_secret(&t.s, &t.c, "OPS_KEY", KEY_TEXT).await;
+    add_secret(&t.s, &t.c, "BASTION_KEY", JUMP_KEY).await;
+    let src = t.source(json!({"secret": "OPS_KEY", "jump": {"host": "bastion", "secret": "BASTION_KEY", "host_keys": [fp(&host_key(1))]}}), json!([{"name": "app-1", "tags": ["ssh"]}])).await;
+    let (done, lines) = t.run(json!([{"name": "a", "run": "true"}])).await;
+    assert_eq!(done["status"], "failed");
+    assert!(lines.join("\n").contains("the SSH host keys of the jump host root@bastion") && lines.join("\n").contains("don't match the ones its inventory source gives, so nothing was sent through it"), "{lines:?}");
+    assert_eq!(t.args_log(), "", "nothing connects: not to the jump host, not through it");
+    assert_eq!(t.source_view(src["id"].as_str().unwrap()).await["state"]["jump_keys"]["pinned"], json!([]));
+    // A plugin's call through the bridge takes the same way: see the bridge test for a
+    // host reached directly.
+}
+
 #[tokio::test]
 async fn ssh_settings_are_checked() {
     let t = Ssh::new().await;
+    assert_eq!(add_secret(&t.s, &t.c, "THERE", KEY_TEXT).await.status, StatusCode::CREATED);
     for (ssh, hosts, expect) in [
         (json!({"secret": "MISSING"}), json!([]), "no secret named MISSING"),
         (json!({"secret": "X", "user": "-oProxyCommand=sh"}), json!([]), "is not an SSH user name"),
         (json!({"secret": "X", "auth": "certificate"}), json!([]), "unknown variant"),
-        (json!({"secret": "X", "jump": "bastion"}), json!([]), "unknown field"),
+        (json!({"secret": "X", "jump": "bastion"}), json!([]), "expected struct SshJump"),
+        (json!({"secret": "X", "jump": {"host": "bastion"}}), json!([]), "missing field `secret`"),
+        (json!({"secret": "X", "jump": {"host": "-oProxyCommand=sh", "secret": "X"}}), json!([]), "is not a hostname or IP address SSH can connect to"),
+        (json!({"secret": "X", "jump": {"host": "bastion", "user": "a b", "secret": "X"}}), json!([]), "Jump host: "),
+        (json!({"secret": "THERE", "jump": {"host": "bastion", "secret": "MISSING"}}), json!([]), "no secret named MISSING"),
+        (json!({"secret": "X", "jump": {"host": "bastion", "secret": "X", "password": "x"}}), json!([]), "unknown field"),
+        (json!({"secret": "X", "jump": {"host": "bastion", "secret": "X", "host_keys": ["nope"]}}), json!([]), "Jump host: "),
+        (json!({"secret": "X", "jump": {"host": "bastion", "port": 0, "secret": "X"}}), json!([]), "The jump host's SSH port"),
         (json!({"secret": "X"}), json!([{"name": "a", "ssh": {"host_keys": ["not a key"]}}]), "is not a public key"),
         (json!({"secret": "X"}), json!([{"name": "a", "ssh": {"password": "x"}}]), "unknown field"),
     ] {

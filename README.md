@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.36.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.37.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.36.0
+  opskills/opskills:0.37.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -45,7 +45,8 @@ walks through each, with upgrades, backups and troubleshooting.
   in parallel, in batches or in tiers, in an order you choose, with canary hosts
   first. Or run a command once, without a runbook.
 - **Hosts:** a small agent that connects out over HTTPS (`.deb` and `.rpm`), or SSH with
-  pinned host keys. Inventory from a list, a URL, a program or a plugin like Amazon EC2.
+  pinned host keys, through a jump host where the hosts need one. Inventory from a
+  list, a URL, a program or a plugin like Amazon EC2.
 - **Plugins** add steps and inventory sources: the Ansible plugin runs playbooks on a
   runbook's hosts, through the agents and SSH hosts OpSkills already reaches.
 - **Automation:** schedules, webhooks, API tokens, and notifications by email or chat.

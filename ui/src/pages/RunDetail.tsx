@@ -636,7 +636,7 @@ export function RunDetail({ id }: { id: string }) {
                 }}
                 placeholder="Find in output"
                 aria-label="Find in output"
-                className="w-full min-w-0 bg-transparent text-xs text-white outline-none placeholder:text-white/35"
+                className="w-full min-w-0 bg-transparent text-xs text-ellipsis text-white outline-none placeholder:text-white/35"
               />
               {needle && <span className="text-[11px] whitespace-nowrap text-white/50 tabular-nums">{matches.length ? `${Math.min(matchAt + 1, matches.length)}/${matches.length}` : "0"}</span>}
             </label>

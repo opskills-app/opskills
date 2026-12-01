@@ -559,13 +559,13 @@ impl Executor {
                 host_done = true;
             }
         // A host without the agent: its credential, and the host keys to trust.
-        let mut ssh: Option<(crate::model::SshTarget, String, Vec<String>)> = None;
+        let mut ssh: Option<(crate::model::SshTarget, String, Vec<String>, Option<crate::ssh::Via>)> = None;
         if let Some(target) = &host.ssh
             && !host_done
             && sh.may_start_hosts()
         {
             match self.prepare_ssh(sh, range.start, host, target).await {
-                Ok((credential, keys)) => ssh = Some((target.clone(), credential, keys)),
+                Ok((credential, keys, via)) => ssh = Some((target.clone(), credential, keys, via)),
                 Err(msg) => {
                     sh.system(range.start, name, &msg);
                     host_failed = true;
@@ -727,7 +727,7 @@ impl Executor {
                             run_command(command, &workdir, &full_env, timeout, &mut cancel_rx, |stream, line| sh.sink.lock().unwrap().push(i, name, stream, &line)).await
                         }
                         Ok((command, step_env)) if ssh.is_some() => {
-                            let (target, credential, keys) = ssh.as_ref().expect("checked");
+                            let (target, credential, keys, via) = ssh.as_ref().expect("checked");
                             let script = crate::ssh::remote_script(&crate::ssh::Step {
                                 run_id: &run_id,
                                 number,
@@ -736,7 +736,7 @@ impl Executor {
                                 last: last_on_host,
                                 keep_on_failure: attempt < tries || more_after_failure,
                             });
-                            let (end, contact) = crate::ssh::run_step(&self.ssh, &self.work_root, &host.id, target, keys, credential, &script, timeout, &mut cancel_rx, |stream, line| {
+                            let (end, contact) = crate::ssh::run_step(&self.ssh, &self.work_root, &host.id, target, keys, credential, via.as_ref(), &script, timeout, &mut cancel_rx, |stream, line| {
                                 sh.sink.lock().unwrap().push(i, name, stream, &line)
                             })
                             .await;
@@ -1011,12 +1011,17 @@ impl Shared<'_> {
 impl Executor {
     /// For a host reached over SSH: its credential from the vault (hidden in output from
     /// now on) and the host keys to trust, pinned on first contact.
-    async fn prepare_ssh(&self, sh: &Shared<'_>, step: usize, host: &RunHost, target: &crate::model::SshTarget) -> Result<(String, Vec<String>), String> {
+    async fn prepare_ssh(&self, sh: &Shared<'_>, step: usize, host: &RunHost, target: &crate::model::SshTarget) -> Result<(String, Vec<String>, Option<crate::ssh::Via>), String> {
         let ws = sh.run.lock().unwrap().workspace.clone();
         let credential = crate::secret_refs::value(&self.store, &self.vault, &ws, &target.secret)
             .map_err(|e| format!("Could not reach {} over SSH: {e} (its inventory source's SSH secret).", host.name))?;
         sh.sink.lock().unwrap().add_mask(&credential);
-        match crate::ssh::trusted_keys(&self.ssh, &self.store, &host.id, target).await {
+        // The jump host first, when the host is behind one: its key, and the keys to trust for it.
+        let via = crate::ssh::via(&self.ssh, &self.store, &self.vault, &ws, target).await.map_err(|e| format!("Could not reach {} over SSH ({}): {e}.", host.name, target.label()))?;
+        if let Some(v) = &via {
+            sh.sink.lock().unwrap().add_mask(&v.credential);
+        }
+        match crate::ssh::trusted_keys(&self.ssh, &self.store, &self.work_root, &host.id, target, via.as_ref()).await {
             Ok((keys, pinned)) => {
                 if let Some(fps) = pinned {
                     sh.system(step, &host.name, &format!("Pinned {}'s SSH host key on first contact: {}.", host.name, fps.join(", ")));
@@ -1029,7 +1034,7 @@ impl Executor {
                         Some(fps.join(", ")),
                     );
                 }
-                Ok((credential, keys))
+                Ok((credential, keys, via))
             }
             Err(e) => {
                 let _ = self.store.update_ssh_host(&host.id, |s| s.last_error = Some(e.clone()));

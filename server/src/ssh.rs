@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, watch};
 use crate::config::Ssh as SshConfig;
 use crate::executor::wait_cancel;
 use crate::hub::{End, JobEnd};
-use crate::model::{SshAuth, SshTarget, expected, fingerprint, normalize_key, now_ms};
+use crate::model::{JumpTarget, SshAuth, SshTarget, expected, fingerprint, normalize_key, now_ms};
 use crate::store::Store;
 use crate::template::shell_quote;
 
@@ -126,19 +126,23 @@ fn alias(host_id: &str) -> String {
     format!("opskills-{host_id}")
 }
 
-/// The `ssh` command for one connection to `target`, trusting only `keys`.
-fn command(cfg: &SshConfig, scratch: &Scratch, host_id: &str, target: &SshTarget, keys: &[String], credential: &str, remote: Option<&str>) -> std::io::Result<Command> {
-    let known: String = keys.iter().map(|k| format!("{} {k}\n", alias(host_id))).collect();
-    let known_hosts = scratch.write("known_hosts", &known)?;
-    let mut cmd = Command::new(&cfg.client);
-    cmd.env_clear().env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())).env("HOME", &scratch.0);
-    let o = |opt: String| ["-o".to_string(), opt];
+/// A connection's jump host: where it is, the keys pinned for it, and its private key.
+pub struct Via {
+    pub jump: JumpTarget,
+    pub keys: Vec<String>,
+    pub credential: String,
+}
+
+/// The options every connection of ours has, to a host or to a jump host: no config
+/// file, only the keys in `known_hosts` under `alias`, nothing forwarded, no agent.
+/// `strict` is `yes`, or `accept-new` for the one connection that only fetches a key.
+fn base_options(cfg: &SshConfig, known_hosts: &Path, alias: &str, strict: &str) -> Vec<String> {
     let mut args: Vec<String> = vec!["-F".into(), "/dev/null".into(), "-T".into()];
     for opt in [
-        "StrictHostKeyChecking=yes".to_string(),
+        format!("StrictHostKeyChecking={strict}"),
         format!("UserKnownHostsFile={}", known_hosts.display()),
         "GlobalKnownHostsFile=/dev/null".into(),
-        format!("HostKeyAlias={}", alias(host_id)),
+        format!("HostKeyAlias={alias}"),
         "CheckHostIP=no".into(),
         "UpdateHostKeys=no".into(),
         format!("ConnectTimeout={}", cfg.connect_timeout_seconds.max(1)),
@@ -151,7 +155,54 @@ fn command(cfg: &SshConfig, scratch: &Scratch, host_id: &str, target: &SshTarget
         "IdentitiesOnly=yes".into(),
         "IdentityAgent=none".into(),
     ] {
-        args.extend(o(opt));
+        args.extend(["-o".to_string(), opt]);
+    }
+    args
+}
+
+/// The command SSH runs to reach a host through `via`: our own `ssh` to the jump host,
+/// which only passes the connection on (`-W`). OpenSSH's own `-J` would make that
+/// connection with none of our options, so the jump host's key couldn't be pinned nor
+/// its credential chosen. SSH fills in `%h` and `%p` and hands the line to `/bin/sh`.
+fn proxy_command(cfg: &SshConfig, scratch: &Scratch, via: &Via) -> std::io::Result<String> {
+    let alias = alias(&via.jump.id);
+    let known: String = via.keys.iter().map(|k| format!("{alias} {k}\n")).collect();
+    let known_hosts = scratch.write("jump_known_hosts", &known)?;
+    let key = scratch.write("jump_key", &via.credential)?;
+    let mut words = base_options(cfg, &known_hosts, &alias, "yes");
+    words.extend(["-i".into(), key.display().to_string()]);
+    for opt in ["BatchMode=yes", "PreferredAuthentications=publickey", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no"] {
+        words.extend(["-o".to_string(), opt.to_string()]);
+    }
+    words.extend(["-p".into(), via.jump.port.to_string(), "-l".into(), via.jump.user.clone(), "--".into(), via.jump.address.clone()]);
+    // A `%` of ours must not read as one of SSH's tokens.
+    let word = |w: &str| shell_quote(w).replace('%', "%%");
+    let mut line = format!("{} -W '[%h]:%p'", word(&cfg.client));
+    for w in &words {
+        line.push(' ');
+        line.push_str(&word(w));
+    }
+    Ok(line)
+}
+
+/// A fresh `ssh` command with nothing of the server's environment.
+fn client(cfg: &SshConfig, scratch: &Scratch) -> Command {
+    let mut cmd = Command::new(&cfg.client);
+    cmd.env_clear().env("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())).env("HOME", &scratch.0).env("SHELL", "/bin/sh");
+    cmd
+}
+
+/// The `ssh` command for one connection to `target`, trusting only `keys`, through
+/// `via` when the host is behind a jump host.
+#[allow(clippy::too_many_arguments)]
+fn command(cfg: &SshConfig, scratch: &Scratch, host_id: &str, target: &SshTarget, keys: &[String], credential: &str, via: Option<&Via>, remote: Option<&str>) -> std::io::Result<Command> {
+    let known: String = keys.iter().map(|k| format!("{} {k}\n", alias(host_id))).collect();
+    let known_hosts = scratch.write("known_hosts", &known)?;
+    let mut cmd = client(cfg, scratch);
+    let o = |opt: String| ["-o".to_string(), opt];
+    let mut args = base_options(cfg, &known_hosts, &alias(host_id), "yes");
+    if let Some(via) = via {
+        args.extend(o(format!("ProxyCommand={}", proxy_command(cfg, scratch, via)?)));
     }
     match target.auth {
         SshAuth::Key => {
@@ -205,6 +256,7 @@ pub async fn run_step(
     target: &SshTarget,
     keys: &[String],
     credential: &str,
+    via: Option<&Via>,
     script: &str,
     timeout: Duration,
     cancel_rx: &mut watch::Receiver<bool>,
@@ -214,7 +266,7 @@ pub async fn run_step(
         Ok(s) => s,
         Err(e) => return (JobEnd::not_run(format!("Could not prepare the SSH connection: {e}")), Contact::Failed(e.to_string())),
     };
-    let mut child = match command(cfg, &scratch, host_id, target, keys, credential, None).and_then(|mut c| c.spawn()) {
+    let mut child = match command(cfg, &scratch, host_id, target, keys, credential, via, None).and_then(|mut c| c.spawn()) {
         Ok(c) => c,
         Err(e) => {
             let msg = format!("Could not start {}: {e}. Is the OpenSSH client installed on the OpSkills server?", cfg.client);
@@ -300,6 +352,10 @@ pub async fn run_step(
         return (JobEnd { end, exit_code: None, error: None }, Contact::Stopped);
     }
     let text: Vec<&str> = early.iter().map(|(_, l)| l.as_str()).filter(|l| !l.trim().is_empty() && !l.starts_with("@@@")).collect();
+    // The jump host's trouble first: its changed key reads much like the host's own.
+    if let Some(why) = via.and_then(|v| jump_problem(&text.join("\n"), v, target)) {
+        return (JobEnd::not_run(format!("Could not run the step over SSH ({}): {why}.", target.label())), Contact::Failed(why));
+    }
     if text.iter().any(|l| l.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") || l.contains("Host key verification failed")) {
         return (JobEnd::not_run(String::new()), Contact::KeyChanged);
     }
@@ -322,6 +378,7 @@ pub async fn call(
     target: &SshTarget,
     keys: &[String],
     credential: &str,
+    via: Option<&Via>,
     command_text: &str,
     input: Vec<u8>,
     timeout: Duration,
@@ -332,7 +389,7 @@ pub async fn call(
         Ok(s) => s,
         Err(e) => return (Err(format!("Could not prepare the SSH connection: {e}")), Contact::Failed(e.to_string())),
     };
-    let cmd = match command(cfg, &scratch, host_id, target, keys, credential, Some(command_text)) {
+    let cmd = match command(cfg, &scratch, host_id, target, keys, credential, via, Some(command_text)) {
         Ok(c) => c,
         Err(e) => return (Err(format!("Could not prepare the SSH connection: {e}")), Contact::Failed(e.to_string())),
     };
@@ -342,6 +399,9 @@ pub async fn call(
         // 255 is SSH's own exit code: what it wrote says why.
         (End::Exited, Some(_)) => {
             let text = String::from_utf8_lossy(&raw.stderr);
+            if let Some(why) = via.and_then(|v| jump_problem(&text, v, target)) {
+                return (Err(format!("could not be reached over SSH ({}): {why}", target.label())), Contact::Failed(why));
+            }
             if text.contains("REMOTE HOST IDENTIFICATION HAS CHANGED") || text.contains("Host key verification failed") {
                 return (Err("its SSH host key is no longer the one pinned for it. Nothing was sent to it. If the change is expected, an Admin can accept the new key on the Hosts page.".into()), Contact::KeyChanged);
             }
@@ -441,15 +501,127 @@ pub async fn keyscan(cfg: &SshConfig, address: &str, port: u16) -> Result<Vec<St
     Ok(keys)
 }
 
+/// Why a connection through `via` failed, when what SSH said puts it at the jump host.
+fn jump_problem(said: &str, via: &Via, target: &SshTarget) -> Option<String> {
+    let jump = &via.jump;
+    if said.contains(&alias(&jump.id)) {
+        return Some(format!(
+            "the SSH host key of the jump host {} is not the one pinned for it, so nothing was sent through it. If the change is expected, an Admin can forget the pinned key in the settings of the inventory source {}",
+            jump.label(),
+            jump.source
+        ));
+    }
+    if said.lines().any(|l| l.trim_start().starts_with(&format!("{}@{}: Permission denied", jump.user, jump.address))) {
+        return Some(format!("the jump host {} refused the sign-in. Check the key in the secret {} and the user", jump.label(), jump.secret));
+    }
+    if said.contains("stdio forwarding failed") {
+        return Some(format!("the jump host {} could not connect to {} port {}", jump.label(), target.address, target.port));
+    }
+    None
+}
+
+/// The jump host of `target`, ready for a connection: its key from the vault, and the
+/// host keys to trust for it, pinned on first contact like any host's. `None` when the
+/// host is reached directly.
+pub async fn via(cfg: &SshConfig, store: &Store, vault: &crate::vault::Vault, workspace: &str, target: &SshTarget) -> Result<Option<Via>, String> {
+    let Some(jump) = &target.jump else { return Ok(None) };
+    let credential = crate::secret_refs::value(store, vault, workspace, &jump.secret).map_err(|e| format!("the jump host's SSH secret: {e}"))?;
+    let state = store.ssh_host(&jump.id).map_err(|e| e.to_string())?;
+    if !state.keys.is_empty() {
+        return Ok(Some(Via { jump: jump.clone(), keys: state.keys, credential }));
+    }
+    let found = keyscan(cfg, &jump.address, jump.port).await.map_err(|e| format!("the jump host {}: {e}", jump.label()))?;
+    let keep: Vec<String> = if jump.expected_keys.is_empty() { found.clone() } else { found.iter().filter(|k| expected(k, &jump.expected_keys)).cloned().collect() };
+    if keep.is_empty() {
+        let fps: Vec<String> = found.iter().filter_map(|k| fingerprint(k)).collect();
+        return Err(format!("the SSH host keys of the jump host {} ({}) don't match the ones its inventory source gives, so nothing was sent through it", jump.label(), fps.join(", ")));
+    }
+    let mut pinned_now: Option<Vec<String>> = None;
+    let state = store
+        .update_ssh_host(&jump.id, |s| {
+            if s.keys.is_empty() {
+                s.keys = keep.clone();
+                s.pinned_at = Some(now_ms());
+                s.pinned_by = Some(if jump.expected_keys.is_empty() { "first connection".into() } else { "inventory source".into() });
+                s.key_changed_at = None;
+                pinned_now = Some(keep.iter().filter_map(|k| fingerprint(k)).collect());
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    if let Some(fps) = pinned_now {
+        crate::audit::record_in(
+            store,
+            &crate::audit::By::system("SSH"),
+            Some(workspace),
+            "inventory_source.jump_key_pin",
+            Some(crate::model::AuditTarget::new("inventory_source", &jump.source_id, &jump.source)),
+            Some(format!("{}: {}", jump.label(), fps.join(", "))),
+        );
+    }
+    Ok(Some(Via { jump: jump.clone(), keys: state.keys, credential }))
+}
+
+/// The key a host behind a jump host presents now. `ssh-keyscan` can't go through a
+/// jump host, so this is a connection of ours that stops after the key exchange: it
+/// takes the host's key into an empty known-hosts file and then offers no way to sign
+/// in, so no credential reaches a host whose key isn't trusted yet.
+async fn keys_through(cfg: &SshConfig, work_root: &Path, target: &SshTarget, via: &Via) -> Result<Vec<String>, String> {
+    const ALIAS: &str = "opskills-first-contact";
+    let prepare = || -> std::io::Result<(Scratch, PathBuf, Command)> {
+        let scratch = Scratch::new(work_root)?;
+        let known_hosts = scratch.write("first_known_hosts", "")?;
+        let mut args = base_options(cfg, &known_hosts, ALIAS, "accept-new");
+        for opt in ["HashKnownHosts=no", "BatchMode=yes", "PreferredAuthentications=none", "PubkeyAuthentication=no", "PasswordAuthentication=no", "KbdInteractiveAuthentication=no"] {
+            args.extend(["-o".to_string(), opt.to_string()]);
+        }
+        args.extend(["-o".to_string(), format!("ProxyCommand={}", proxy_command(cfg, &scratch, via)?)]);
+        args.extend(["-p".into(), target.port.to_string(), "-l".into(), target.user.clone(), "--".into(), target.address.clone(), "true".into()]);
+        let mut cmd = client(cfg, &scratch);
+        cmd.args(args).stdin(Stdio::null()).kill_on_drop(true);
+        Ok((scratch, known_hosts, cmd))
+    };
+    let (_scratch, known_hosts, mut cmd) = prepare().map_err(|e| format!("could not prepare the SSH connection: {e}"))?;
+    let wait = cfg.connect_timeout_seconds.max(1) * 2 + 10;
+    let out = tokio::time::timeout(Duration::from_secs(wait), cmd.output())
+        .await
+        .map_err(|_| "fetching its SSH keys through the jump host took too long".to_string())?
+        .map_err(|e| format!("could not start {}: {e}", cfg.client))?;
+    let mut keys: Vec<String> = Vec::new();
+    for line in std::fs::read_to_string(&known_hosts).unwrap_or_default().lines() {
+        if let Some(k) = line.strip_prefix(ALIAS).and_then(|rest| normalize_key(rest.trim()))
+            && !keys.contains(&k)
+        {
+            keys.push(k);
+        }
+    }
+    if keys.is_empty() {
+        let said = String::from_utf8_lossy(&out.stderr);
+        if let Some(why) = jump_problem(&said, via, target) {
+            return Err(why);
+        }
+        let err = said.lines().rev().find(|l| !l.trim().is_empty() && !l.starts_with("@@@")).unwrap_or("no answer").to_string();
+        return Err(format!("could not get its SSH host keys through the jump host {}: {err}", via.jump.label()));
+    }
+    Ok(keys)
+}
+
+/// The public keys `target` presents now: asked directly, or through its jump host.
+pub async fn presented_keys(cfg: &SshConfig, work_root: &Path, target: &SshTarget, via: Option<&Via>) -> Result<Vec<String>, String> {
+    match via {
+        None => keyscan(cfg, &target.address, target.port).await,
+        Some(via) => keys_through(cfg, work_root, target, via).await,
+    }
+}
+
 /// The keys to trust for `host_id`: the pinned ones, or on first contact the keys it
 /// presents now, checked against those its source gives. Returns the keys and, when
 /// they were just pinned, their fingerprints.
-pub async fn trusted_keys(cfg: &SshConfig, store: &Store, host_id: &str, target: &SshTarget) -> Result<(Vec<String>, Option<Vec<String>>), String> {
+pub async fn trusted_keys(cfg: &SshConfig, store: &Store, work_root: &Path, host_id: &str, target: &SshTarget, via: Option<&Via>) -> Result<(Vec<String>, Option<Vec<String>>), String> {
     let state = store.ssh_host(host_id).map_err(|e| e.to_string())?;
     if !state.keys.is_empty() {
         return Ok((state.keys, None));
     }
-    let found = keyscan(cfg, &target.address, target.port).await?;
+    let found = presented_keys(cfg, work_root, target, via).await?;
     let keep: Vec<String> = if target.expected_keys.is_empty() { found.clone() } else { found.iter().filter(|k| expected(k, &target.expected_keys)).cloned().collect() };
     if keep.is_empty() {
         let fps: Vec<String> = found.iter().filter_map(|k| fingerprint(k)).collect();

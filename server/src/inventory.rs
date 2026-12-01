@@ -393,6 +393,7 @@ pub fn workspace_hosts(st: &AppState, ws: &str) -> anyhow::Result<Vec<InvHost>> 
                             secret: s.secret.clone(),
                             sudo: s.sudo,
                             expected_keys: per_host.host_keys,
+                            jump: s.jump.as_ref().map(|j| crate::model::JumpTarget::of(&src.id, &src.name, j)),
                         }
                     });
                     out.push(InvHost {
