@@ -239,7 +239,7 @@ pub fn source(src: &InventorySource) -> String {
         m.put("interval_seconds", number(*interval_seconds));
     }
     m.off("enabled", *enabled);
-    if let Some(SourceSsh { user, port, auth, secret, sudo }) = ssh {
+    if let Some(SourceSsh { user, port, auth, secret, sudo, jump }) = ssh {
         let mut s = Map::default();
         if user != "root" {
             s.put("user", text(user));
@@ -252,6 +252,19 @@ pub fn source(src: &InventorySource) -> String {
         }
         s.put("secret", text(secret));
         s.off("sudo", *sudo);
+        if let Some(crate::model::SshJump { host, port, user, secret, host_keys }) = jump {
+            let mut j = Map::default();
+            j.put("host", text(host));
+            if *port != 22 {
+                j.put("port", number(u64::from(*port)));
+            }
+            if user != "root" {
+                j.put("user", text(user));
+            }
+            j.put("secret", text(secret));
+            j.texts("host_keys", host_keys);
+            s.put("jump", j.done());
+        }
         m.put("ssh", s.done());
     }
     crate::yaml::write(&m.done())
@@ -492,7 +505,7 @@ mod tests {
             attributes: [("env".to_string(), "prod".to_string())].into(),
             ssh: Some(HostSsh { address: Some("10.0.0.5".into()), user: Some("ops".into()), port: Some(2201), host_keys: vec!["SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA".into()] }),
         };
-        let ssh = SourceSsh { user: "deploy".into(), port: 2222, auth: SshAuth::Password, secret: "ssh/DEPLOY_PASSWORD".into(), sudo: false };
+        let ssh = SourceSsh { user: "deploy".into(), port: 2222, auth: SshAuth::Password, secret: "ssh/DEPLOY_PASSWORD".into(), sudo: false, jump: Some(crate::model::SshJump { host: "bastion.acme.example".into(), port: 2200, user: "hop".into(), secret: "ssh/BASTION_KEY".into(), host_keys: vec!["SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB".into()] }) };
         let kinds = vec![
             SourceKind::Static { hosts: vec![host, SourceHost { name: "web-2".into(), hostname: String::new(), tags: vec![], attributes: BTreeMap::new(), ssh: None }] },
             SourceKind::Static { hosts: vec![] },
@@ -513,7 +526,7 @@ mod tests {
             }
         }
         // What has its usual value is left out.
-        let plain = source(&source_of(SourceKind::Url { url: "https://cmdb.acme.example/hosts.json".into(), header: None, secret: None }, Some(SourceSsh { user: "root".into(), port: 22, auth: SshAuth::Key, secret: "ssh/OPS_KEY".into(), sudo: true })));
+        let plain = source(&source_of(SourceKind::Url { url: "https://cmdb.acme.example/hosts.json".into(), header: None, secret: None }, Some(SourceSsh { user: "root".into(), port: 22, auth: SshAuth::Key, secret: "ssh/OPS_KEY".into(), sudo: true, jump: None })));
         assert_eq!(plain, "opskills: inventory-source/v1\nname: Web servers\ntype: url\nurl: https://cmdb.acme.example/hosts.json\nssh:\n  secret: ssh/OPS_KEY\n");
         // What isn't a source's file says why.
         assert!(read_source("name: x\ntype: static\nhosts: []\n").unwrap_err().contains("no `opskills: inventory-source/v1` line"));

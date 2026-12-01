@@ -139,6 +139,7 @@ fn host_views(st: &AppState, viewer: &CurrentUser, ws: &str) -> ApiResult<Vec<Ho
                     "user": t.user,
                     "auth": t.auth,
                     "sudo": t.sudo && t.user != "root",
+                    "jump": t.jump.as_ref().map(|j| j.label()),
                     "fingerprints": s.fingerprints(),
                     "pinned_at": s.pinned_at,
                     "pinned_by": s.pinned_by,

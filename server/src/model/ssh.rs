@@ -32,6 +32,56 @@ pub struct SourceSsh {
     /// Run steps as root with `sudo -n` when the user isn't root.
     #[serde(default = "yes")]
     pub sudo: bool,
+    /// Reach the hosts through this host: for hosts only it can connect to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<SshJump>,
+}
+
+/// A jump host (a bastion): OpSkills connects to it, and through it to the source's
+/// hosts. It only passes the connection on: nothing runs on it, and the hosts' own
+/// credential never reaches it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SshJump {
+    pub host: String,
+    #[serde(default = "default_port")]
+    pub port: u16,
+    #[serde(default = "default_user")]
+    pub user: String,
+    /// The vault secret with the private key that signs in to the jump host.
+    pub secret: String,
+    /// The jump host's public keys or their fingerprints. When given, the first
+    /// connection must match one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub host_keys: Vec<String>,
+}
+
+impl SshJump {
+    fn validate(&mut self) -> Result<(), String> {
+        self.host = self.host.trim().to_string();
+        validate_address(&self.host).map_err(|e| format!("Jump host: {e}"))?;
+        self.user = self.user.trim().to_string();
+        validate_user(&self.user).map_err(|e| format!("Jump host: {e}"))?;
+        if self.port == 0 {
+            return Err("The jump host's SSH port must be 1 to 65535.".into());
+        }
+        crate::model::SecretRef::parse(&self.secret).map_err(|e| format!("Jump host's SSH secret: {e}"))?;
+        validate_host_keys(&mut self.host_keys).map_err(|e| format!("Jump host: {e}."))
+    }
+}
+
+/// Check and tidy a list of public keys or fingerprints someone expects a host to have.
+fn validate_host_keys(keys: &mut [String]) -> Result<(), String> {
+    if keys.len() > 10 {
+        return Err("at most 10 host keys".into());
+    }
+    for k in keys.iter_mut() {
+        *k = k.trim().to_string();
+        if !(k.starts_with("SHA256:") && k.len() == 50 || public_key_parts(k).is_some()) {
+            return Err(format!("{k:?} is not a public key like \"ssh-ed25519 AAAA...\" or a fingerprint like \"SHA256:...\""));
+        }
+    }
+    Ok(())
 }
 
 fn default_user() -> String {
@@ -52,6 +102,9 @@ impl SourceSsh {
             return Err("The SSH port must be 1 to 65535.".into());
         }
         crate::model::SecretRef::parse(&self.secret).map_err(|e| format!("SSH secret: {e}"))?;
+        if let Some(jump) = self.jump.as_mut() {
+            jump.validate()?;
+        }
         Ok(())
     }
 }
@@ -88,16 +141,7 @@ impl HostSsh {
         if self.port == Some(0) {
             return Err("the SSH port must be 1 to 65535".into());
         }
-        if self.host_keys.len() > 10 {
-            return Err("at most 10 host keys".into());
-        }
-        for k in &mut self.host_keys {
-            *k = k.trim().to_string();
-            if !(k.starts_with("SHA256:") && k.len() == 50 || public_key_parts(k).is_some()) {
-                return Err(format!("{k:?} is not a public key like \"ssh-ed25519 AAAA...\" or a fingerprint like \"SHA256:...\""));
-            }
-        }
-        Ok(())
+        validate_host_keys(&mut self.host_keys)
     }
 }
 
@@ -133,6 +177,9 @@ pub struct SshTarget {
     /// Keys or fingerprints the source expects the host to have.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub expected_keys: Vec<String>,
+    /// The host the connection goes through, when the source names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jump: Option<JumpTarget>,
 }
 
 impl SshTarget {
@@ -140,6 +187,50 @@ impl SshTarget {
     pub fn label(&self) -> String {
         if self.port == 22 { format!("{}@{}", self.user, self.address) } else { format!("{}@{}:{}", self.user, self.address, self.port) }
     }
+}
+
+/// The jump host of a connection. No secret values: its key is read from the vault when
+/// a connection starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct JumpTarget {
+    /// What its pinned host keys are kept under: one jump host per source.
+    pub id: String,
+    /// The source that names it, for messages and the audit log.
+    pub source_id: String,
+    pub source: String,
+    pub address: String,
+    pub port: u16,
+    pub user: String,
+    /// The vault secret with its private key.
+    pub secret: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub expected_keys: Vec<String>,
+}
+
+impl JumpTarget {
+    /// The jump host a source's settings name.
+    pub fn of(source_id: &str, source: &str, jump: &SshJump) -> JumpTarget {
+        JumpTarget {
+            id: jump_id(source_id),
+            source_id: source_id.into(),
+            source: source.into(),
+            address: jump.host.clone(),
+            port: jump.port,
+            user: jump.user.clone(),
+            secret: jump.secret.clone(),
+            expected_keys: jump.host_keys.clone(),
+        }
+    }
+
+    /// `user@address:port`, for messages.
+    pub fn label(&self) -> String {
+        if self.port == 22 { format!("{}@{}", self.user, self.address) } else { format!("{}@{}:{}", self.user, self.address, self.port) }
+    }
+}
+
+/// What a source's jump host's pinned keys are kept under.
+pub fn jump_id(source_id: &str) -> String {
+    format!("jump-{source_id}")
 }
 
 /// A host's pinned SSH keys and how its last connection went.

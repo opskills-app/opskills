@@ -349,15 +349,15 @@ export function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollou
               {rollout.mode === "tiers" ? "Tiers go" : "Going"}
             </label>
             <select id="ro-order" value={rollout.order ?? "ascending"} onChange={(e) => set({ order: e.target.value as Rollout["order"] })} className={`mt-1.5 ${field}`}>
-              <option value="ascending">Lowest first (1, 2, a, b)</option>
-              <option value="descending">Highest first (b, a, 2, 1)</option>
+              <option value="ascending">Lowest first</option>
+              <option value="descending">Highest first</option>
             </select>
           </div>
         )}
       </div>
       {rollout.mode !== "tiers" && (
         <p className="-mt-2 text-xs text-muted">
-          <code className="font-mono">name</code>, or a host attribute like rank. Numbers go by size, then other values as text; hosts without the value run last. Left empty, hosts run as the Hosts page lists them.
+          <code className="font-mono">name</code>, or a host attribute like rank. Lowest first runs 1 before 2, then a before b: numbers by size, then other values as text. Hosts without the value run last. Left empty, hosts run as the Hosts page lists them.
         </p>
       )}
       {rollout.mode === "batches" && (

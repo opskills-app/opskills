@@ -145,6 +145,13 @@ function SourceEditor({ source, plugins: installed, onClose, onSaved }: { source
   const [sshAuth, setSshAuth] = useState<"key" | "password">(source?.ssh?.auth ?? "key");
   const [sshSecret, setSshSecret] = useState(source?.ssh?.secret ?? "");
   const [sshSudo, setSshSudo] = useState(source?.ssh?.sudo ?? true);
+  const [jumpOn, setJumpOn] = useState(!!source?.ssh?.jump);
+  const [jumpHost, setJumpHost] = useState(source?.ssh?.jump?.host ?? "");
+  const [jumpPort, setJumpPort] = useState(String(source?.ssh?.jump?.port ?? 22));
+  const [jumpUser, setJumpUser] = useState(source?.ssh?.jump?.user ?? "root");
+  const [jumpSecret, setJumpSecret] = useState(source?.ssh?.jump?.secret ?? "");
+  const [jumpKeys, setJumpKeys] = useState((source?.ssh?.jump?.host_keys ?? []).join("\n"));
+  const [pinned, setPinned] = useState(source?.state.jump_keys?.pinned ?? []);
   const [hosts, setHosts] = useState(source?.type === "static" ? JSON.stringify({ hosts: source.hosts?.map(({ name, hostname, tags, attributes, ssh }) => ({ name, hostname, tags, attributes, ssh })) ?? [] }, null, 2) : exampleHosts);
   const [url, setUrl] = useState(source?.type === "url" ? source.url : "");
   const [header, setHeader] = useState(source?.type === "url" ? (source.header ?? "") : "");
@@ -158,7 +165,12 @@ function SourceEditor({ source, plugins: installed, onClose, onSaved }: { source
   const locked = source?.type === "program" && !serverAdmin;
 
   function input(): SourceInput {
-    const ssh = sshOn ? { user: sshUser.trim(), port: Number(sshPort) || 22, auth: sshAuth, secret: sshSecret.trim(), sudo: sshSudo } : null;
+    const hostKeys = jumpKeys
+      .split("\n")
+      .map((k) => k.trim())
+      .filter(Boolean);
+    const jump = jumpOn ? { host: jumpHost.trim(), port: Number(jumpPort) || 22, user: jumpUser.trim(), secret: jumpSecret.trim(), ...(hostKeys.length ? { host_keys: hostKeys } : {}) } : undefined;
+    const ssh = sshOn ? { user: sshUser.trim(), port: Number(sshPort) || 22, auth: sshAuth, secret: sshSecret.trim(), sudo: sshSudo, ...(jump ? { jump } : {}) } : null;
     const common = { name, interval_seconds: Number(interval) || 300, enabled, ssh };
     if (kind === "static") {
       let doc: unknown;
@@ -418,6 +430,89 @@ function SourceEditor({ source, plugins: installed, onClose, onSaved }: { source
                 Run steps as root with sudo (needs passwordless sudo; not used when the user is root)
               </label>
               {kind !== "program" && <p className="text-xs text-muted">A host may also set its own {'"ssh": {"user", "port", "host_keys"}'}; host keys given there are checked before the first connection.</p>}
+              <div className="rounded-xl bg-surface-2/60 p-4">
+                <label className="flex items-center gap-2 text-sm font-medium">
+                  <input type="checkbox" checked={jumpOn} onChange={(e) => setJumpOn(e.target.checked)} className="size-4 accent-[var(--color-accent)]" />
+                  Through a jump host
+                </label>
+                <p className={hint}>
+                  For hosts only another host can reach, like a bastion. OpSkills signs in to the jump host with a key of its own and connects through it; nothing runs on it, and the hosts' credential never reaches it. Its host key is
+                  pinned too.
+                </p>
+                {jumpOn && (
+                  <div className="mt-4 space-y-4">
+                    <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_120px]">
+                      <div>
+                        <label className={label} htmlFor="jump-host">
+                          Jump host
+                        </label>
+                        <input id="jump-host" required value={jumpHost} onChange={(e) => setJumpHost(e.target.value)} placeholder="bastion.example.com" spellCheck={false} className={`mt-2 ${field}`} />
+                      </div>
+                      <div>
+                        <label className={label} htmlFor="jump-port">
+                          Port
+                        </label>
+                        <input id="jump-port" type="number" min={1} max={65535} value={jumpPort} onChange={(e) => setJumpPort(e.target.value)} className={`mt-2 ${field}`} />
+                      </div>
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-[180px_minmax(0,1fr)]">
+                      <div>
+                        <label className={label} htmlFor="jump-user">
+                          User
+                        </label>
+                        <input id="jump-user" value={jumpUser} onChange={(e) => setJumpUser(e.target.value)} className={`mt-2 ${field}`} />
+                      </div>
+                      <div>
+                        <label className={label} htmlFor="jump-secret">
+                          Private key from the vault
+                        </label>
+                        <input id="jump-secret" required value={jumpSecret} onChange={(e) => setJumpSecret(e.target.value)} placeholder="ssh/BASTION_KEY" className={`mt-2 ${field}`} />
+                      </div>
+                    </div>
+                    <div>
+                      <label className={label} htmlFor="jump-keys">
+                        Its host keys, if you know them
+                      </label>
+                      <textarea
+                        id="jump-keys"
+                        value={jumpKeys}
+                        onChange={(e) => setJumpKeys(e.target.value)}
+                        rows={2}
+                        spellCheck={false}
+                        placeholder="SHA256:... or ssh-ed25519 AAAA..., one per line"
+                        className="mt-2 w-full rounded-xl bg-surface-2 px-4 py-3 font-mono text-xs outline-none focus:ring-2 focus:ring-accent"
+                      />
+                      <p className={hint}>Left empty, the key it presents at the first connection is pinned. Given, that connection must match one of them.</p>
+                    </div>
+                    {source?.ssh?.jump && (
+                      <div data-testid="jump-pinned" className="text-xs text-muted">
+                        {pinned.length === 0 ? (
+                          "No host key is pinned for it yet; the next connection pins one."
+                        ) : (
+                          <>
+                            Pinned for it{source.state.jump_keys?.pinned_by ? ` by ${source.state.jump_keys.pinned_by}` : ""}: <span className="font-mono break-all text-ink-2">{pinned.join(", ")}</span>{" "}
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                if (!confirm("Forget the host key pinned for this jump host? The next connection pins the key it presents then. Do this only when you know why its key changed.")) return;
+                                try {
+                                  await api.forgetJumpKeys(source.id);
+                                  setPinned([]);
+                                } catch (e) {
+                                  setError(e instanceof Error ? e.message : String(e));
+                                }
+                              }}
+                              className="font-medium text-accent hover:underline"
+                            >
+                              Forget it
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>
@@ -508,6 +603,7 @@ export function InventorySources({ onChange }: { onChange: () => void }) {
                         {s.type === "program" && ` · ${s.command}`}
                         {s.type === "plugin" && ` · ${(plugins.data ?? []).find((p) => p.name === s.plugin)?.title ?? s.plugin}`}
                         {s.ssh && ` · SSH as ${s.ssh.user}`}
+                        {s.ssh?.jump && ` through ${s.ssh.jump.host}`}
                       </span>
                     </span>
                     <span className="mt-0.5 block text-xs text-muted">
@@ -719,6 +815,8 @@ export function SshHostDialog({ host, onClose, onChange }: { host: Host; onClose
           <dt className="text-muted">Connects to</dt>
           <dd className="font-mono text-xs break-all">
             {ssh.user}@{ssh.address}:{ssh.port}
+            {ssh.jump && <span className="font-sans text-muted"> through the jump host </span>}
+            {ssh.jump}
           </dd>
           <dt className="text-muted">Signs in with</dt>
           <dd>

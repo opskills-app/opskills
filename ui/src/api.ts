@@ -499,6 +499,8 @@ export interface HostSshView {
   auth: "key" | "password";
   /** Steps run as root with sudo. */
   sudo: boolean;
+  /** The jump host the connection goes through, as `user@host`, when its source names one. */
+  jump?: string | null;
   /** Pinned host key fingerprints; empty until the first connection. */
   fingerprints: string[];
   pinned_at: number | null;
@@ -517,6 +519,19 @@ export interface SourceSsh {
   /** Vault secret with the private key or password. */
   secret: string;
   sudo: boolean;
+  /** Reach the hosts through this host. */
+  jump?: SshJump | null;
+}
+
+/** A jump host: OpSkills connects to it, and through it to a source's hosts. */
+export interface SshJump {
+  host: string;
+  port?: number;
+  user?: string;
+  /** Vault secret with the private key that signs in to the jump host. */
+  secret: string;
+  /** Its public keys or their fingerprints; when given, the first connection must match one. */
+  host_keys?: string[];
 }
 
 /** A host as an inventory source lists it. */
@@ -631,7 +646,14 @@ export type InventorySource = SourceKind & {
   updated_at: number;
   updated_by?: string | null;
   ssh?: SourceSsh | null;
-  state: { last_attempt: number | null; last_success: number | null; error: string | null; host_count: number };
+  state: {
+    last_attempt: number | null;
+    last_success: number | null;
+    error: string | null;
+    host_count: number;
+    /** The host keys pinned for the source's jump host, when it has one. */
+    jump_keys?: { pinned: string[]; pinned_at: number | null; pinned_by: string | null };
+  };
   hosts?: (SourceHost & { id: string; first_seen: number })[];
 };
 
@@ -1421,6 +1443,7 @@ export const api = {
   createInventorySource: (s: SourceInput) => request<InventorySource>("POST", "/inventory/sources", s),
   updateInventorySource: (id: string, s: SourceInput) => request<InventorySource>("PUT", `/inventory/sources/${encodeURIComponent(id)}`, s),
   deleteInventorySource: (id: string) => request<void>("DELETE", `/inventory/sources/${encodeURIComponent(id)}`),
+  forgetJumpKeys: (id: string) => request<void>("DELETE", `/inventory/sources/${encodeURIComponent(id)}/ssh/jump-keys`),
   refreshInventorySource: (id: string, acceptEmpty = false) => request<InventorySource>("POST", `/inventory/sources/${encodeURIComponent(id)}/refresh`, { accept_empty: acceptEmpty }),
   testSsh: (id: string) =>
     request<{ ok: boolean; output?: string[]; error: string | null; pinned_now: string[] | null; fingerprints?: string[] }>("POST", `/hosts/${encodeURIComponent(id)}/ssh/test`),

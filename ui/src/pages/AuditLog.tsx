@@ -82,6 +82,8 @@ const LABELS: Record<string, string> = {
   "inventory_source.hosts_change": "An inventory source's hosts changed",
   "inventory_source.refresh_failed": "An inventory source failed to refresh",
   "inventory_source.recovered": "An inventory source works again",
+  "inventory_source.jump_key_pin": "Pinned a jump host's SSH key",
+  "inventory_source.jump_key_forget": "Forgot a jump host's pinned SSH key",
   "plugin.install": "Installed a plugin",
   "plugin.update": "Updated a plugin",
   "plugin.remove": "Removed a plugin",

@@ -176,7 +176,8 @@ impl Bridge {
         let unreachable = |why: String| CallError::Unreachable(format!("{}: {why}", host.name));
         let credential =
             crate::secret_refs::value(&self.store, &self.vault, &grant.workspace, &target.secret).map_err(|e| unreachable(format!("its SSH secret can't be used: {e} (its inventory source's SSH secret).")))?;
-        let (keys, pinned) = crate::ssh::trusted_keys(&self.ssh, &self.store, &host.id, target).await.map_err(|e| {
+        let via = crate::ssh::via(&self.ssh, &self.store, &self.vault, &grant.workspace, target).await.map_err(|e| unreachable(format!("could not be reached over SSH ({}): {e}.", target.label())))?;
+        let (keys, pinned) = crate::ssh::trusted_keys(&self.ssh, &self.store, &self.work_root, &host.id, target, via.as_ref()).await.map_err(|e| {
             let _ = self.store.update_ssh_host(&host.id, |s| s.last_error = Some(e.clone()));
             unreachable(format!("could not be reached over SSH ({}): {e}.", target.label()))
         })?;
@@ -191,7 +192,7 @@ impl Bridge {
             );
         }
         let (_keep, mut never) = watch::channel(false);
-        let (result, contact) = crate::ssh::call(&self.ssh, &self.work_root, &host.id, target, &keys, &credential, command, input, timeout, &mut never, MAX_BYTES).await;
+        let (result, contact) = crate::ssh::call(&self.ssh, &self.work_root, &host.id, target, &keys, &credential, via.as_ref(), command, input, timeout, &mut never, MAX_BYTES).await;
         crate::ssh::record_contact(&self.store, &grant.workspace, &host.id, &host.name, &contact, &keys);
         match result {
             Ok((exit_code, output)) => Ok(Answer { exit_code, output }),
