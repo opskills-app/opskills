@@ -52,6 +52,7 @@ use it, and an `https://` address marks the session cookie `Secure`. See
 |---|---|---|
 | `auth.session_hours` | `OPSKILLS_AUTH__SESSION_HOURS` | `8` (how long a sign-in lasts) |
 | `runs.max_concurrent` | `OPSKILLS_RUNS__MAX_CONCURRENT` | `4` (runs at the same time; others wait in the queue) |
+| `runs.max_file_mb` | `OPSKILLS_RUNS__MAX_FILE_MB` | `32` (the largest [file a run can be given](runbooks.md#file-inputs), in megabytes; 1 to 32) |
 | `runs.stop_wait_seconds` | `OPSKILLS_RUNS__STOP_WAIT_SECONDS` | `0` (on a stop, [wait this long](maintenance.md#let-the-server-wait-when-it-stops) for the runs that are going; up to 86400) |
 | `audit.retention_days` | `OPSKILLS_AUDIT__RETENTION_DAYS` | `90` (days of [audit log](audit.md) to keep, 1 to 90) |
 

@@ -93,6 +93,12 @@ impl Schedule {
         if let Some(k) = self.inputs.keys().find(|k| defs.iter().any(|d| &d.name == *k && d.kind == InputKind::Secret)) {
             return Err(format!("{k} is a secret input; schedules can't hold secrets."));
         }
+        if let Some(d) = defs.iter().find(|d| d.kind == InputKind::File && d.required) {
+            return Err(format!("the runbook has a required file input, {}, and a schedule has nobody to give the file.", d.name));
+        }
+        if let Some(k) = self.inputs.keys().find(|k| defs.iter().any(|d| &d.name == *k && d.kind == InputKind::File)) {
+            return Err(format!("{k} is a file input; a schedule can't give a file."));
+        }
         let given = self.inputs.iter().map(|(k, v)| (k.clone(), serde_json::Value::String(v.clone()))).collect();
         resolve_inputs(defs, &given)?;
         Ok(())

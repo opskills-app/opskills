@@ -129,6 +129,10 @@ pub struct Run {
     /// Targeted hosts this run left out because its targets pick only some, by chance.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_picked: Vec<String>,
+    /// The files the run was given, by input: what they were called, their size and
+    /// their SHA-256. The files themselves go when the run ends.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<RunFile>,
     pub steps: Vec<StepResult>,
     pub error: Option<String>,
     pub log_lines: u64,
@@ -298,6 +302,16 @@ fn local_name() -> String {
     LOCAL_HOST_NAME.into()
 }
 
+/// A file a run was given.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RunFile {
+    /// The file input it is the value of.
+    pub input: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RunHost {
     pub id: String,
@@ -376,6 +390,7 @@ impl Run {
             hosts,
             skipped_hosts: vec![],
             not_picked: vec![],
+            files: vec![],
             error: None,
             log_lines: 0,
             parent: None,

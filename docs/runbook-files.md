@@ -218,7 +218,7 @@ last column.
 | `one_at_a_time` | `true` refuses a start while a run of it is going | Off |
 | `targets` | `hosts` (names, or `local`), `tags`, `filter`, `pick` | The OpSkills server |
 | `rollout` | `mode`, `max_parallel`, `batch_size`, `canary`, `pause_seconds`, `on_host_failure`, `order_by`, `order` | One host after another, as the workspace lists them |
-| `inputs` | Each with `name`, and `label`, `description`, `type`, `required`, `choices`, `default`, `pattern` | None |
+| `inputs` | Each with `name`, and `label`, `description`, `type` (`text`, `number`, `boolean`, `choice`, `secret` or `file`), `required`, `choices`, `default`, `pattern` | None |
 | `secrets` | Names of vault secrets | None |
 | `steps` | Required. Each has a `name` and one of `run`, `copy`, `call`, `http`, `approval`, `plugin`, `refresh`, `end`; and `id`, `when`, `capture`, `output`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error` | |
 | `on_step_failure` | `stop` or `finish_then_fail` | `stop` |

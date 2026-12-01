@@ -238,7 +238,24 @@ export interface Step {
   continue_on_error?: boolean;
 }
 
-export type InputKind = "text" | "number" | "boolean" | "choice" | "secret";
+export type InputKind = "text" | "number" | "boolean" | "choice" | "secret" | "file";
+
+/** A file a run was given for a file input. */
+export interface RunFile {
+  input: string;
+  name: string;
+  size: number;
+  sha256: string;
+}
+
+/** A file uploaded for a run: its `id` is the value to give for the file input. */
+export interface UploadedFile {
+  id: string;
+  name: string;
+  size: number;
+  sha256: string;
+  expires_at: number;
+}
 
 /** A value filled in when starting a run. */
 export interface InputDef {
@@ -783,6 +800,8 @@ export interface Run {
   skipped_hosts?: string[];
   /** Targeted hosts this run left out because its targets pick only some, by chance. */
   not_picked?: string[];
+  /** The files the run was given; the files themselves go when the run ends. */
+  files?: RunFile[];
   steps: StepResult[];
   error: string | null;
   log_lines: number;
@@ -1435,7 +1454,27 @@ export const api = {
   updateSharedSecret: (name: string, s: { name?: string; kind?: SecretKind; description?: string; value?: string; all_workspaces?: boolean; workspaces?: string[] }) =>
     request<SharedSecret>("PUT", `/shared-secrets/${secretPath(name)}`, s),
   deleteSharedSecret: (name: string) => request<void>("DELETE", `/shared-secrets/${secretPath(name)}`),
-  system: () => request<{ version: string; public_url: string | null; license: string; source_url: string; setup_done: boolean; sign_in?: SignInOptions }>("GET", "/system"),
+  system: () => request<{ version: string; public_url: string | null; license: string; source_url: string; setup_done: boolean; sign_in?: SignInOptions; max_file_mb?: number }>("GET", "/system"),
+  /** Send a file for one of a runbook's file inputs; a run that starts within the hour can take it. */
+  uploadRunFile: async (runbookId: string, file: File): Promise<UploadedFile> => {
+    const res = await fetch(`/api/v1${withWorkspace(`/runbooks/${encodeURIComponent(runbookId)}/files?name=${encodeURIComponent(file.name)}`)}`, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-OpSkills-Request": "1", "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    if (res.status === 401) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
+    if (!res.ok) {
+      let detail = res.status === 413 ? "The file is too large for a run." : res.statusText || "The upload failed";
+      try {
+        detail = (await res.json()).detail ?? detail;
+      } catch {
+        /* not JSON */
+      }
+      throw new ApiError(res.status, detail);
+    }
+    return (await res.json()) as UploadedFile;
+  },
   hosts: (filter?: string) => request<Host[]>("GET", filter ? `/hosts?filter=${encodeURIComponent(filter)}` : "/hosts"),
   updateHost: (id: string, h: { name?: string; tags?: string[]; attributes?: Record<string, string> }) => request<Host>("PUT", `/hosts/${encodeURIComponent(id)}`, h),
   inventorySources: () => request<InventorySource[]>("GET", "/inventory/sources"),

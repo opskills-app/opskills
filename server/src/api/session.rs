@@ -47,6 +47,8 @@ async fn system(State(st): State<Arc<AppState>>) -> Json<serde_json::Value> {
         "public_url": st.cfg.server.public_url,
         "license": "AGPL-3.0-only",
         "source_url": format!("{}/tree/v{}", crate::SOURCE_URL, crate::VERSION),
+        // The largest file a run can be given here, for a start dialog to say so first.
+        "max_file_mb": st.uploads.max_bytes() / 1024 / 1024,
         // False until an admin has replaced the generated password; the sign-in page only
         // explains where to find that password while this is false.
         "setup_done": setup_done(&st),

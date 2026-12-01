@@ -855,7 +855,13 @@ pub enum InputKind {
     Choice,
     /// Like text, but masked in output and never stored with the run.
     Secret,
+    /// A file, uploaded when the run starts and put on every host of the run.
+    File,
 }
+
+/// What a step can read about a file input besides its path: `{{ inputs.<name>.name }}`
+/// and so on.
+pub const FILE_FACTS: &[&str] = &["name", "size", "sha256"];
 
 /// A value the person starting a run fills in.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -882,6 +888,7 @@ pub struct InputDef {
 }
 
 pub const MAX_INPUTS: usize = 30;
+pub const MAX_FILE_INPUTS: usize = 5;
 const MAX_INPUT_VALUE: usize = 4096;
 
 /// An input value for one run. Held only in memory.
@@ -890,6 +897,9 @@ pub struct InputValue {
     pub name: String,
     pub value: String,
     pub secret: bool,
+    /// A file input: `value` is the upload's id until the run takes the file, then the
+    /// file's name; on a host, the steps get its path there.
+    pub file: bool,
 }
 
 impl InputValue {
@@ -943,6 +953,15 @@ impl InputDef {
                     Err(format!("{who} must be one of: {}.", self.choices.join(", ")))
                 }
             }
+            // The id an upload answered with; whether it is there is checked when the run starts.
+            InputKind::File => {
+                let id = value.trim();
+                if id.len() == 36 && id.chars().all(|c| c.is_ascii_hexdigit() || c == '-') {
+                    Ok(id.to_string())
+                } else {
+                    Err(format!("{who} is a file: upload it first, and give the id the upload answers with."))
+                }
+            }
         }
     }
 
@@ -989,6 +1008,12 @@ impl InputDef {
         if self.kind == InputKind::Secret && self.default.is_some() {
             return Err(format!("Input {n}: a secret input can't have a default. Use a vault secret for fixed values."));
         }
+        if self.kind == InputKind::File && self.default.as_deref().is_some_and(|d| !d.is_empty()) {
+            return Err(format!("Input {n}: a file input can't have a default. Copy a fixed file with a copy step."));
+        }
+        if self.kind == InputKind::File {
+            self.default = None;
+        }
         if let Some(d) = self.default.take()
             && (!d.is_empty() || self.kind == InputKind::Text) {
                 self.default = Some(self.check_value(&d).map_err(|e| format!("Default for {e}"))?);
@@ -1018,7 +1043,7 @@ pub fn resolve_inputs(defs: &[InputDef], given: &serde_json::Map<String, serde_j
             (None, None) if def.required => return Err(format!("{} is required.", def.display())),
             (None, None) => String::new(),
         };
-        out.push(InputValue { name: def.name.clone(), value, secret: def.kind == InputKind::Secret });
+        out.push(InputValue { name: def.name.clone(), value, secret: def.kind == InputKind::Secret, file: def.kind == InputKind::File });
     }
     Ok(out)
 }
@@ -1301,7 +1326,14 @@ impl RunbookInput {
             inputs.push(def);
         }
         self.inputs = inputs;
-        let input_names: Vec<String> = self.inputs.iter().map(|d| d.name.clone()).collect();
+        // A file input also has `{{ inputs.<name>.name }}`, `.size` and `.sha256`.
+        let mut input_names: Vec<String> = self.inputs.iter().map(|d| d.name.clone()).collect();
+        for d in self.inputs.iter().filter(|d| d.kind == InputKind::File) {
+            input_names.extend(FILE_FACTS.iter().map(|fact| format!("{}.{fact}", d.name)));
+        }
+        if self.inputs.iter().filter(|d| d.kind == InputKind::File).count() > MAX_FILE_INPUTS {
+            return Err(format!("A runbook can have at most {MAX_FILE_INPUTS} file inputs."));
+        }
         if let Some(limit) = self.output_limit
             && !(MIN_OUTPUT_LINES..=MAX_OUTPUT_LINES).contains(&limit.lines) {
                 return Err(format!("The output limit must be {MIN_OUTPUT_LINES} to {MAX_OUTPUT_LINES} lines."));

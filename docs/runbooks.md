@@ -273,6 +273,7 @@ opens a form when you press **Run**.
 | `boolean` | `true` or `false` | Shown as Yes and No |
 | `choice` | One of the listed `choices` | 1 to 100 choices |
 | `secret` | Text, like a one-off token | Masked in the output and never stored with the run; can't have a default |
+| `file` | A file, uploaded when the run starts | Put on every host of the run; see [File inputs](#file-inputs). Can't have a default |
 
 Each input has a `name` (lower case letters, digits and underscores, starting with a
 letter, like `service_name`), and optionally a `label`, a `description` (help text
@@ -298,6 +299,59 @@ curl -X POST https://ops.example.com/api/v1/runbooks/<id>/runs \
 Unknown names, missing required values and values that don't fit their type are
 refused with a 400 error that says which input is wrong. The run page shows the
 values a run started with; secret ones appear as `••••••`.
+
+### File inputs
+
+An input of type `file` takes a file from whoever starts the run: a package to install,
+a certificate to put in place, a list to work through. The form has a file field for it.
+
+```json
+"inputs": [{"name": "pkg", "label": "Package", "type": "file", "required": true}],
+"steps": [{"name": "Install", "run": "tar -xzf {{ inputs.pkg }} -C /opt/shop"}]
+```
+
+- **The file is on every host of the run before its first step,** in the run's work
+  folder there: on the OpSkills server, on hosts with the agent and on hosts over SSH
+  alike. No step has to copy it. Only the user the steps run as can read it.
+- **A step reads it by its path:** `{{ inputs.pkg }}`, or `$OPSKILLS_INPUT_PKG`. Three
+  more values say what it is: `{{ inputs.pkg.name }}` (what it was called),
+  `{{ inputs.pkg.size }}` (bytes) and `{{ inputs.pkg.sha256 }}`. On the host the file
+  keeps its name, with anything but letters, digits, dots, dashes and underscores
+  turned into underscores.
+- **It goes when the run ends:** from the hosts with the run's work folder, whatever
+  way the run ended, and from the server. To keep it, have a step copy it somewhere.
+- **The run keeps its name, size and SHA-256,** on its page and as `files` in the API,
+  so you can tell later what exactly was installed.
+- **An optional file that isn't given** is an empty value, like any empty input:
+  `test -n {{ inputs.pkg }}` tells.
+- **Up to 32 MB a file,** or less with [`runs.max_file_mb`](configuration.md), and at
+  most 5 file inputs a runbook.
+
+Through the API a file is sent first, on its own, and the run is then given the `id`
+the upload answers with:
+
+```bash
+id=$(curl -sS -X POST "https://ops.example.com/api/v1/runbooks/<id>/files?name=shop-2.8.1.tgz" \
+  -H "Authorization: Bearer $OPSKILLS_TOKEN" --data-binary @shop-2.8.1.tgz | jq -r .id)
+curl -X POST https://ops.example.com/api/v1/runbooks/<id>/runs \
+  -H "Authorization: Bearer $OPSKILLS_TOKEN" -H 'Content-Type: application/json' \
+  -d "{\"inputs\": {\"pkg\": \"$id\"}}"
+```
+
+The upload takes the role that can start the runbook (Operator), and answers with
+`id`, `name`, `size`, `sha256` and `expires_at`. An upload waits an hour for its run and
+is then removed; one run takes it, and a second one is refused.
+
+Good to know:
+
+- **A retry asks for the file again,** like a secret: the file went with the run.
+- **Schedules can't give a file.** A runbook with a required file input can't have a
+  schedule; with an optional one, a scheduled run has no file. A webhook can't give
+  one either, and a runbook called by another gets none.
+- **Hosts with the agent need agent 0.33.0 or later** to take a file, and 0.38.0 or
+  later for a file over 7 MB. Older ones fail the host with a message saying so.
+- A file's content is never in the run's output unless a step prints it, and never in
+  the audit log.
 
 ### End the run early
 

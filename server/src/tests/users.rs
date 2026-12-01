@@ -151,6 +151,7 @@ fn the_role_table_is_the_agreed_one() {
         ("GET", "/runs/{id}/logs", R(Role::Viewer, Run)),
         ("GET", "/hosts", R(Role::Viewer, Query)),
         ("POST", "/runbooks/{id}/runs", R(Role::Operator, Runbook)),
+        ("POST", "/runbooks/{id}/files", R(Role::Operator, Runbook)),
         ("POST", "/runs/{id}/cancel", R(Role::Operator, Run)),
         ("POST", "/runs/{id}/retry", R(Role::Operator, Run)),
         ("DELETE", "/runs/{id}", R(Role::Editor, Run)),

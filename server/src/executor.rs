@@ -83,6 +83,8 @@ pub enum Started {
     Run(Box<Run>),
     /// Nothing started: this run of the same runbook is still going.
     Busy(String),
+    /// Nothing started, and why: a file it was given can't be used.
+    Refused(String),
 }
 
 struct Live {
@@ -128,6 +130,19 @@ pub struct RunValues {
     /// The same values by the runbook's reference, for copy steps.
     pub secret_refs: Vec<(String, String)>,
     pub inputs: Vec<InputValue>,
+    /// The files given for file inputs: still uploads, until the run starts and takes them.
+    pub files: Vec<FileValue>,
+}
+
+/// A file a run was given for one of its file inputs.
+#[derive(Clone, Debug)]
+pub struct FileValue {
+    pub input: String,
+    /// The upload with its bytes.
+    pub upload: String,
+    pub name: String,
+    pub size: u64,
+    pub sha256: String,
 }
 
 impl RunValues {
@@ -171,6 +186,13 @@ impl RunValues {
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
         v.extend(self.inputs.iter().map(|i| (format!("inputs.{}", i.name), i.value.clone())));
+        // What a step can read about a file besides its path; empty for a file not given.
+        for i in self.inputs.iter().filter(|i| i.file) {
+            let file = self.files.iter().find(|f| f.input == i.name);
+            v.insert(format!("inputs.{}.name", i.name), file.map(|f| f.name.clone()).unwrap_or_default());
+            v.insert(format!("inputs.{}.size", i.name), file.map(|f| f.size.to_string()).unwrap_or_default());
+            v.insert(format!("inputs.{}.sha256", i.name), file.map(|f| f.sha256.clone()).unwrap_or_default());
+        }
         v.extend(host.attributes.iter().map(|(k, val)| (format!("host.attr.{k}"), val.clone())));
         v
     }
@@ -205,7 +227,13 @@ pub struct Executor {
     bridge: Arc<crate::bridge::Bridge>,
     /// Refreshes a workspace's inventory sources by name, for the step that asks.
     refresher: std::sync::OnceLock<Refresher>,
+    /// The files runs are given, from their upload until their run ends.
+    uploads: Arc<crate::uploads::Uploads>,
 }
+
+/// A host reached over SSH, ready for a connection: where it is, its credential, the
+/// host keys to trust, and its jump host when it is behind one.
+type SshReady = (crate::model::SshTarget, String, Vec<String>, Option<crate::ssh::Via>);
 
 type Refresher = Box<dyn Fn(&str, &[String], &crate::audit::By) -> Result<Vec<crate::inventory::Refreshed>, String> + Send + Sync>;
 
@@ -228,6 +256,7 @@ impl Executor {
         pauses: Arc<crate::pause::Pauses>,
         plugin_dirs: crate::plugins::PluginDirs,
         bridge: Arc<crate::bridge::Bridge>,
+        uploads: Arc<crate::uploads::Uploads>,
     ) -> Arc<Self> {
         Arc::new(Executor {
             store,
@@ -244,13 +273,22 @@ impl Executor {
             notifier,
             metrics,
             refresher: Default::default(),
+            uploads,
         })
     }
 
     /// Check input values against `rb` and decrypt the secrets it lists. The result
     /// lives only in memory, for one run.
     pub fn prepare(&self, rb: &Runbook, given: &serde_json::Map<String, serde_json::Value>) -> Result<RunValues, StartError> {
-        let inputs = resolve_inputs(&rb.inputs, given).map_err(StartError::BadInput)?;
+        let mut inputs = resolve_inputs(&rb.inputs, given).map_err(StartError::BadInput)?;
+        // A file input's value is an upload: from here on the run knows it by its name.
+        let mut files = Vec::new();
+        for input in inputs.iter_mut().filter(|i| i.file && !i.value.is_empty()) {
+            let label = rb.inputs.iter().find(|d| d.name == input.name).map(|d| if d.label.is_empty() { d.name.clone() } else { d.label.clone() }).unwrap_or_default();
+            let upload = self.uploads.check(&input.value, &rb.id).map_err(|why| StartError::BadInput(format!("{label}: {} {why}", input.value)))?;
+            files.push(FileValue { input: input.name.clone(), upload: upload.id, name: upload.name.clone(), size: upload.size, sha256: upload.sha256 });
+            input.value = upload.name;
+        }
         let mut secrets = Vec::new();
         let mut secret_refs = Vec::new();
         for reference in &rb.secrets {
@@ -265,7 +303,7 @@ impl Executor {
             secrets.push((crate::model::secret_env_name(&resolved).to_string(), value.clone()));
             secret_refs.push((reference.clone(), value));
         }
-        Ok(RunValues { secrets, secret_refs, inputs })
+        Ok(RunValues { secrets, secret_refs, inputs, files })
     }
 
     /// Subscribe to a live run. Returns the lines so far and a receiver for what follows,
@@ -325,7 +363,7 @@ impl Executor {
     }
 
     /// `start`, also giving the started run's live state.
-    fn start_live(self: &Arc<Self>, run: Run, values: RunValues, alone: bool) -> anyhow::Result<(Started, Option<Arc<Live>>)> {
+    fn start_live(self: &Arc<Self>, mut run: Run, values: RunValues, alone: bool) -> anyhow::Result<(Started, Option<Arc<Live>>)> {
         let (tx, _) = broadcast::channel(4096);
         let (cancel, cancel_rx) = watch::channel(false);
         let live = Arc::new(Live { runbook_id: run.runbook_id.clone(), called: run.parent.is_some(), tx, cancel, lines: Mutex::new(Vec::new()), gates: Mutex::default(), outputs: Mutex::default() });
@@ -334,6 +372,16 @@ impl Executor {
             if alone && let Some((busy, _)) = all.iter().find(|(_, l)| l.runbook_id == run.runbook_id && !l.called) {
                 return Ok((Started::Busy(busy.clone()), None));
             }
+            // The run takes its files: no other run can, and they stay until it ends.
+            for (n, file) in values.files.iter().enumerate() {
+                if let Err(why) = self.uploads.take(&file.upload, &run.runbook_id, &run.id) {
+                    for taken in &values.files[..n] {
+                        self.uploads.remove(&taken.upload);
+                    }
+                    return Ok((Started::Refused(format!("The file {} {why}", file.name)), None));
+                }
+            }
+            run.files = values.files.iter().map(|f| crate::model::RunFile { input: f.input.clone(), name: f.name.clone(), size: f.size, sha256: f.sha256.clone() }).collect();
             self.store.put_run(&run)?;
             all.insert(run.id.clone(), live.clone());
         }
@@ -344,6 +392,8 @@ impl Executor {
             let id = run.id.clone();
             me.clone().execute(run, values, live, cancel_rx).await;
             me.live.lock().unwrap().remove(&id);
+            // Its files go with it.
+            me.uploads.remove_for(&id);
             if let Ok(Some(done)) = me.store.run(&id) {
                 me.metrics.run_finished(&done);
             }
@@ -532,7 +582,7 @@ impl Executor {
             sh.update(self, |r| range.clone().for_each(|i| r.steps[i].status = Status::Skipped));
             return;
         }
-        let (run_id, run_timeout, finish_anyway, limit_lines, env, mut template_values, exact_order) = {
+        let (run_id, run_timeout, finish_anyway, limit_lines, mut env, mut template_values, exact_order) = {
             let r = sh.run.lock().unwrap();
             (r.id.clone(), r.timeout_seconds, r.on_step_failure == FailurePolicy::FinishThenFail, r.output_limit.lines, sh.values.env(&r, host), sh.values.template_values(&r, host), r.exact_order)
         };
@@ -559,7 +609,7 @@ impl Executor {
                 host_done = true;
             }
         // A host without the agent: its credential, and the host keys to trust.
-        let mut ssh: Option<(crate::model::SshTarget, String, Vec<String>, Option<crate::ssh::Via>)> = None;
+        let mut ssh: Option<SshReady> = None;
         if let Some(target) = &host.ssh
             && !host_done
             && sh.may_start_hosts()
@@ -569,6 +619,35 @@ impl Executor {
                 Err(msg) => {
                     sh.system(range.start, name, &msg);
                     host_failed = true;
+                    host_done = true;
+                }
+            }
+        }
+        // The run's files, in this host's work folder before its first step: there, each
+        // file input is the file's path.
+        let mut files_here = false;
+        if !sh.values.files.is_empty() && !host_done && sh.may_start_hosts() {
+            match self.deliver_files(sh, &run_id, host, &workdir, ssh.as_ref(), &mut cancel_rx).await {
+                Ok(paths) => {
+                    files_here = true;
+                    for (file, path) in sh.values.files.iter().zip(paths) {
+                        let variable = format!("OPSKILLS_INPUT_{}", file.input.to_ascii_uppercase());
+                        match env.iter_mut().find(|(k, _)| *k == variable) {
+                            Some((_, v)) => *v = path.clone(),
+                            None => env.push((variable, path.clone())),
+                        }
+                        template_values.insert(format!("inputs.{}", file.input), path);
+                    }
+                    let list: Vec<String> = sh.values.files.iter().map(|f| format!("{} ({})", f.name, human_bytes(f.size))).collect();
+                    sh.system(range.start, name, &format!("Put {} in the work folder: {}.", if list.len() == 1 { "the run's file" } else { "the run's files" }, list.join(", ")));
+                }
+                Err(msg) => {
+                    if *cancel_rx.borrow() {
+                        sh.stopped();
+                    } else {
+                        sh.system(range.start, name, &msg);
+                        host_failed = true;
+                    }
                     host_done = true;
                 }
             }
@@ -910,6 +989,11 @@ impl Executor {
         } else if plugin_home.exists() {
             let _ = std::fs::remove_dir_all(&plugin_home);
         }
+        // A host that got files and then not its last step (a cancel, a skipped step)
+        // would keep them: the work folder goes now, whatever happened.
+        if files_here && !local {
+            self.remove_work_folder(&run_id, host, ssh.as_ref()).await;
+        }
         // A called run has one host: what it set goes back to the calling step.
         if sh.live.called {
             *sh.live.outputs.lock().unwrap() = handed_on;
@@ -1041,6 +1125,101 @@ impl Executor {
                 Err(format!("Could not reach {} over SSH ({}): {e}.", host.name, target.label()))
             }
         }
+    }
+
+    /// Put the run's files in `host`'s work folder for the run, and say where each is
+    /// there, in the order of the run's files. On the server that is a copy; on a host
+    /// with the agent, a step of ours that writes what it is given; over SSH, a call
+    /// that does the same. The folder is the one the host's steps run in.
+    async fn deliver_files(&self, sh: &Shared<'_>, run_id: &str, host: &RunHost, workdir: &std::path::Path, ssh: Option<&SshReady>, cancel_rx: &mut watch::Receiver<bool>) -> Result<Vec<String>, String> {
+        const WAIT: Duration = Duration::from_secs(300);
+        let name = &host.name;
+        let mut paths = Vec::new();
+        for file in &sh.values.files {
+            let bytes = std::fs::read(self.uploads.path(&file.upload)).map_err(|e| format!("The file {} is no longer on the OpSkills server ({e}), so it couldn't be put on {name}.", file.name))?;
+            // Both parts are plain names: the input's, and the file's made safe for a host.
+            let folder = format!(".opskills-files/{}", file.input);
+            let rel = format!("{folder}/{}", crate::uploads::host_name(&file.name));
+            let failed = |why: String| format!("The file {} couldn't be put on {name}: {why}", file.name);
+            let path = if host.id == LOCAL_HOST_ID {
+                use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+                let put = || -> std::io::Result<()> {
+                    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(workdir.join(&folder))?;
+                    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(workdir.join(&rel))?;
+                    std::io::Write::write_all(&mut f, &bytes)
+                };
+                put().map_err(|e| failed(format!("{e}.")))?;
+                workdir.join(&rel).display().to_string()
+            } else if let Some((target, credential, keys, via)) = ssh {
+                // The same folder the steps' script makes, as the same user.
+                let folder_of_run = format!("\"${{HOME:-/tmp}}/.opskills/work/{}\"", run_id.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '-'), ""));
+                let command = format!("umask 077; w={folder_of_run}; mkdir -p \"$w/{folder}\" && cat > \"$w/{rel}\" && printf '%s' \"$w/{rel}\"");
+                let (result, contact) = crate::ssh::call(&self.ssh, &self.work_root, &host.id, target, keys, credential, via.as_ref(), &command, bytes, WAIT, cancel_rx, 8192).await;
+                self.ssh_contact(sh, host, &contact, keys);
+                match result {
+                    Ok((0, out)) => String::from_utf8_lossy(&out.stdout).trim().to_string(),
+                    Ok((code, out)) => return Err(failed(format!("the host answered with exit code {code}: {}", String::from_utf8_lossy(&out.stderr).lines().last().unwrap_or("").trim()))),
+                    Err(why) => return Err(failed(format!("it {why}"))),
+                }
+            } else {
+                // A step of ours with the file as its input, in the run's own folder there.
+                let agent = self.store.stored_host(&host.id).ok().flatten().map(|h| h.host.agent_version).unwrap_or_default();
+                if crate::model::parse_version(&agent).is_none_or(|v| v < crate::hub::PLUGINS_SINCE) {
+                    let (a, b, c) = crate::hub::PLUGINS_SINCE;
+                    return Err(failed(format!("the agent there is version {agent}, and a file for a run needs {a}.{b}.{c} or later. Upgrade the opskills-agent package on that host.")));
+                }
+                if bytes.len() > crate::hub::OLD_AGENT_INPUT && crate::model::parse_version(&agent).is_none_or(|v| v < crate::hub::LARGE_JOBS_SINCE) {
+                    let (a, b, c) = crate::hub::LARGE_JOBS_SINCE;
+                    return Err(failed(format!("the agent there is version {agent}, which takes files up to 7 MB; a larger one needs {a}.{b}.{c} or later. Upgrade the opskills-agent package on that host.")));
+                }
+                let job = Job {
+                    id: uuid::Uuid::now_v7().to_string(),
+                    run_id: run_id.to_string(),
+                    step: 0,
+                    command: format!("umask 077; mkdir -p '{folder}' && cat > '{rel}' && pwd"),
+                    env: vec![],
+                    timeout_seconds: WAIT.as_secs(),
+                    last: false,
+                    keep_on_failure: true,
+                    stdin: Some(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes)),
+                    raw: false,
+                };
+                let mut said: Vec<(&'static str, String)> = Vec::new();
+                let end = self.follow_job(&host.id, job, WAIT, cancel_rx, |stream, line| said.push((stream, line))).await;
+                let folder_there = said.iter().rev().find(|(stream, line)| *stream == "stdout" && line.starts_with('/')).map(|(_, line)| line.trim_end_matches('/').to_string());
+                match (end.end, end.exit_code, folder_there) {
+                    (End::Exited, Some(0), Some(there)) => format!("{there}/{rel}"),
+                    (End::Cancelled, ..) => return Err(failed("the run was cancelled.".into())),
+                    _ => {
+                        let why = end.error.or_else(|| said.iter().rev().find(|(stream, _)| *stream == "stderr").map(|(_, l)| l.clone())).unwrap_or_else(|| "the host didn't take it.".into());
+                        return Err(failed(why));
+                    }
+                }
+            };
+            if path.is_empty() {
+                return Err(failed("the host didn't say where it put it.".into()));
+            }
+            paths.push(path);
+        }
+        Ok(paths)
+    }
+
+    /// Remove the run's work folder on a host that got files, when the run is done
+    /// with the host. It doesn't wait long: a host that is gone keeps its folder.
+    async fn remove_work_folder(&self, run_id: &str, host: &RunHost, ssh: Option<&SshReady>) {
+        const WAIT: Duration = Duration::from_secs(20);
+        let (_keep, mut never) = watch::channel(false);
+        let clean = async {
+            if let Some((target, credential, keys, via)) = ssh {
+                let folder = format!("\"${{HOME:-/tmp}}/.opskills/work/{}\"", run_id.replace(|c: char| !(c.is_ascii_alphanumeric() || c == '-'), ""));
+                let _ = crate::ssh::call(&self.ssh, &self.work_root, &host.id, target, keys, credential, via.as_ref(), &format!("rm -rf {folder}"), Vec::new(), WAIT, &mut never, 1024).await;
+            } else {
+                // The agent removes a run's folder after the step it is told is the last.
+                let job = Job { id: uuid::Uuid::now_v7().to_string(), run_id: run_id.to_string(), step: 0, command: "true".into(), env: vec![], timeout_seconds: WAIT.as_secs(), last: true, keep_on_failure: false, stdin: None, raw: false };
+                let _ = self.follow_job(&host.id, job, WAIT, &mut never, |_, _| {}).await;
+            }
+        };
+        let _ = tokio::time::timeout(WAIT, clean).await;
     }
 
     /// Keep how a connection to `host` went, for the Hosts page.
@@ -2116,6 +2295,15 @@ fn failure_message(result: &JobEnd, timeout: Duration) -> String {
 }
 
 /// "45 seconds", "1 minute", "1 hour 30 minutes".
+/// A size as people say it: `512 bytes`, `4.2 KB`, `31.5 MB`.
+pub fn human_bytes(bytes: u64) -> String {
+    match bytes {
+        0..=1023 => format!("{bytes} byte{}", if bytes == 1 { "" } else { "s" }),
+        1024..=1_048_575 => format!("{:.1} KB", bytes as f64 / 1024.0),
+        _ => format!("{:.1} MB", bytes as f64 / 1_048_576.0),
+    }
+}
+
 pub fn human_duration(secs: u64) -> String {
     let unit = |n: u64, word: &str| if n == 1 { format!("1 {word}") } else { format!("{n} {word}s") };
     let parts: Vec<String> = [(secs / 86_400, "day"), (secs % 86_400 / 3600, "hour"), (secs % 3600 / 60, "minute"), (secs % 60, "second")]

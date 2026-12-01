@@ -47,6 +47,8 @@ pub struct AppState {
     pub git: Arc<crate::git_sync::Locks>,
     /// Calls from plugins' steps to the hosts of their runs.
     pub bridge: Arc<crate::bridge::Bridge>,
+    /// The files runs are given, from their upload until their run ends.
+    pub uploads: Arc<crate::uploads::Uploads>,
 }
 
 impl AppState {
@@ -72,7 +74,8 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
     let notifier = crate::notify::Notifier::new(&cfg, store.clone(), vault.clone(), metrics.clone());
     let pauses = crate::pause::Pauses::load(&store).context("reading the pauses")?;
     let bridge = crate::bridge::Bridge::new(store.clone(), vault.clone(), hub.clone(), cfg.ssh.clone(), work_root.clone(), &cfg.server.listen);
-    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone(), pauses.clone(), crate::plugins::PluginDirs::of(&cfg), bridge.clone());
+    let uploads = Arc::new(crate::uploads::Uploads::new(&cfg.data.dir, cfg.runs.max_file_mb));
+    let executor = Executor::new(store.clone(), hub.clone(), vault.clone(), notifier.clone(), work_root, cfg.runs.max_concurrent, cfg.ssh.clone(), metrics.clone(), pauses.clone(), crate::plugins::PluginDirs::of(&cfg), bridge.clone(), uploads.clone());
     let state = Arc::new(AppState {
         cfg,
         server_id: fs.server_id.clone(),
@@ -89,6 +92,7 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
         pauses,
         git: Default::default(),
         bridge,
+        uploads,
     });
     // The bridge lists a workspace's hosts the way a run's targets are found.
     let weak = Arc::downgrade(&state);
@@ -121,6 +125,7 @@ pub async fn serve(cfg: Config, fs: firststart::State) -> Result<()> {
     crate::output::spawn(state.clone());
     crate::pause::spawn(state.clone());
     crate::git_sync::spawn(state.clone());
+    crate::uploads::spawn(state.clone());
     let metrics_listen = state.cfg.metrics.enabled.then(|| state.cfg.metrics.listen.clone()).flatten();
     if let Some(addr) = metrics_listen {
         let app = Router::new().route("/metrics", get(metrics)).with_state(state.clone()).layer(TraceLayer::new_for_http());

@@ -32,6 +32,7 @@ pub mod sigv4;
 pub mod s3;
 pub mod store;
 pub mod template;
+pub mod uploads;
 pub mod vault;
 pub mod web;
 pub mod workspace_file;

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, BookPlus, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Download, Filter, Loader2, Redo2, RotateCcw, Search, Server, Trash2, TriangleAlert, VolumeX, WrapText, X } from "lucide-react";
 import { api, isActive, type LogLine, type Run, type Runbook, type StepResult, type ViewKind } from "../api";
 import { MarkedText, renderView } from "../components/OutputView";
-import { clock, duration, runDuration, runNumber, timeAgo } from "../format";
+import { clock, duration, runDuration, runNumber, size, timeAgo } from "../format";
 import { Button, Card, CardHeader, cx, ErrorNote, StatusPill } from "../components/ui";
 import { RunNotices } from "../components/Notifications";
 import { Approvals } from "../components/Approvals";
@@ -301,7 +301,8 @@ export function RunDetail({ id }: { id: string }) {
     try {
       // A command run without a runbook has no inputs to ask for again.
       const rb = run!.adhoc ? null : await api.runbook(run!.runbook_id);
-      if (rb?.inputs?.some((d) => d.type === "secret")) {
+      // Secrets aren't kept and files are gone with the run: both are asked for again.
+      if (rb?.inputs?.some((d) => d.type === "secret" || d.type === "file")) {
         setRetryAsk(rb);
       } else {
         const again = await api.retryRun(run!.id);
@@ -358,6 +359,7 @@ export function RunDetail({ id }: { id: string }) {
           title={`Retry ${unfinished.length} host${unfinished.length === 1 ? "" : "s"} of run #${runNumber(run.id)}`}
           onStart={async (inputs) => {
             const again = await api.retryRun(run.id, inputs);
+            setRetryAsk(null);
             go(`runs/${again.id}`);
           }}
           onClose={() => setRetryAsk(null)}
@@ -501,14 +503,22 @@ export function RunDetail({ id }: { id: string }) {
         <Card className="mb-4 rounded-2xl px-5 py-4">
           <div className="text-xs text-muted">Inputs</div>
           <dl className="mt-2 flex flex-wrap gap-x-6 gap-y-2 text-sm">
-            {inputs.map(([k, v]) => (
-              <div key={k} className="flex min-w-0 items-baseline gap-2">
-                <dt className="font-mono text-xs text-muted">{k}</dt>
-                <dd className="min-w-0 truncate font-medium" title={v}>
-                  {v === "" ? <span className="text-muted">empty</span> : v}
-                </dd>
-              </div>
-            ))}
+            {inputs.map(([k, v]) => {
+              const file = (run.files ?? []).find((f) => f.input === k);
+              return (
+                <div key={k} className="flex min-w-0 items-baseline gap-2">
+                  <dt className="font-mono text-xs text-muted">{k}</dt>
+                  <dd className="min-w-0 truncate font-medium" title={file ? `${file.name}, ${file.size} bytes, SHA-256 ${file.sha256}` : v}>
+                    {v === "" ? <span className="text-muted">empty</span> : v}
+                    {file && (
+                      <span data-testid={`run-file-${k}`} className="ml-2 text-xs font-normal text-muted">
+                        {size(file.size)}, SHA-256 <span className="font-mono">{file.sha256.slice(0, 12)}</span>
+                      </span>
+                    )}
+                  </dd>
+                </div>
+              );
+            })}
           </dl>
         </Card>
       )}
