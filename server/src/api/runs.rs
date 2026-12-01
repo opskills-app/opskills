@@ -85,8 +85,9 @@ pub fn start_runbook(st: &AppState, rb: &Runbook, given: &serde_json::Map<String
         StartError::Conflict(m) => ApiError::new(StatusCode::CONFLICT, m),
         StartError::Internal(e) => e.into(),
     })?;
-    let (hosts, skipped) = run_hosts(st, rb)?;
+    let (hosts, skipped, not_picked) = run_hosts(st, rb)?;
     let mut run = Run::new(rb, &by.label(), hosts, &values.inputs);
+    run.not_picked = not_picked;
     run.starter = (by.actor != audit::SYSTEM).then(|| by.actor.clone());
     // A run started with an API token counts as an API run.
     let trigger = if trigger == "manual" && by.via.as_deref().is_some_and(|v| v.starts_with("token ")) { "api" } else { trigger };
@@ -215,9 +216,10 @@ async fn run_adhoc(State(st): State<Arc<AppState>>, Extension(user): Extension<C
         StartError::Conflict(m) => ApiError::new(StatusCode::CONFLICT, m),
         StartError::Internal(e) => e.into(),
     })?;
-    let (hosts, skipped) = run_hosts(&st, &rb)?;
+    let (hosts, skipped, not_picked) = run_hosts(&st, &rb)?;
     let by = By::user(&user);
     let mut run = Run::new(&rb, &by.label(), hosts, &values.inputs);
+    run.not_picked = not_picked;
     run.starter = Some(user.user.clone());
     run.trigger = ADHOC_TRIGGER.into();
     run.adhoc = Some(Adhoc { targets: rb.targets.clone() });
@@ -280,7 +282,7 @@ fn values_again(st: &AppState, run: &Run) -> Result<crate::executor::RunValues, 
                 targets: adhoc.targets.clone(),
                 timeout_seconds: Some(run.timeout_seconds),
                 run_timeout_seconds: run.run_timeout_seconds,
-                rollout: run.rollout,
+                rollout: run.rollout.clone(),
                 secrets: run.secrets.clone(),
             },
         )
@@ -333,13 +335,32 @@ pub fn reachable_hosts(st: &AppState, workspace: &str) -> anyhow::Result<Vec<Run
         .collect())
 }
 
-/// The hosts a run of `rb` goes to, in order: the server first if targeted, then the
-/// workspace's hosts by its targets, with their attributes. Targeted hosts nothing can
-/// reach yet (listed only by an inventory source) are left out and named.
-fn run_hosts(st: &AppState, rb: &Runbook) -> ApiResult<(Vec<RunHost>, Vec<String>)> {
+/// Keep `n` of `hosts`, chosen by chance, in the order they came in. Returns them and
+/// the names of the others.
+fn pick_hosts(hosts: Vec<RunHost>, n: usize) -> (Vec<RunHost>, Vec<String>) {
+    if hosts.len() <= n {
+        return (hosts, vec![]);
+    }
+    // Every host draws a number; the lowest `n` are in.
+    let mut drawn: Vec<(u64, usize)> = (0..hosts.len()).map(|i| (u64::from_le_bytes(crate::firststart::random_bytes::<8>()), i)).collect();
+    drawn.sort_unstable();
+    let chosen: std::collections::HashSet<usize> = drawn[..n].iter().map(|(_, i)| *i).collect();
+    let (mut kept, mut left) = (Vec::new(), Vec::new());
+    for (i, h) in hosts.into_iter().enumerate() {
+        if chosen.contains(&i) { kept.push(h) } else { left.push(h.name) }
+    }
+    (kept, left)
+}
+
+/// The hosts a run of `rb` goes to, in the order they run: those its targets match and
+/// something can reach, fewer when the targets pick some by chance, ordered as its
+/// rollout says. With them, the names of matched hosts nothing can reach, and of those
+/// the pick left out. Without an order of the rollout's, the server comes first if
+/// targeted, then the workspace's hosts as it lists them.
+fn run_hosts(st: &AppState, rb: &Runbook) -> ApiResult<(Vec<RunHost>, Vec<String>, Vec<String>)> {
     let local = RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), tags: vec![], ssh: None };
     if rb.targets.is_server() {
-        return Ok((vec![local], vec![]));
+        return Ok((vec![local], vec![], vec![]));
     }
     let mut out = Vec::new();
     let mut skipped = Vec::new();
@@ -364,7 +385,12 @@ fn run_hosts(st: &AppState, rb: &Runbook) -> ApiResult<(Vec<RunHost>, Vec<String
         };
         return Err(ApiError::new(StatusCode::CONFLICT, why));
     }
-    Ok((out, skipped))
+    let (mut out, not_picked) = match rb.targets.pick {
+        Some(n) => pick_hosts(out, n as usize),
+        None => (out, vec![]),
+    };
+    rb.rollout.order_hosts(&mut out);
+    Ok((out, skipped, not_picked))
 }
 
 async fn get_run(State(st): State<Arc<AppState>>, Path(id): Path<String>) -> ApiResult<Json<Run>> {
@@ -517,7 +543,7 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
                     targets: adhoc.targets.clone(),
                     timeout_seconds: Some(earlier.timeout_seconds),
                     run_timeout_seconds: earlier.run_timeout_seconds,
-                    rollout: earlier.rollout,
+                    rollout: earlier.rollout.clone(),
                     secrets: earlier.secrets.clone(),
                 },
             )?
@@ -538,6 +564,7 @@ async fn retry_run(State(st): State<Arc<AppState>>, Extension(user): Extension<C
     if kept.is_empty() {
         return Err(conflict("The hosts to retry have all been removed."));
     }
+    rb.rollout.order_hosts(&mut kept);
     let start: StartRunInput = if body.trim().is_empty() {
         StartRunInput::default()
     } else {

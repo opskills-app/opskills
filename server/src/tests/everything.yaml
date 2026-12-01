@@ -14,12 +14,15 @@ targets:
   tags:
     - web
   filter: tags:web !name:db-*
+  pick: 5
 rollout:
   mode: batches
   batch_size: "25%"
   canary: 1
   pause_seconds: 30
   on_host_failure: continue
+  order_by: rack
+  order: descending
 inputs:
   - name: version
     label: Version
@@ -129,6 +132,13 @@ steps:
     run: curl -fsS {{ steps.deploy.outputs.url }}/health
   - name: Wait for a yes
     approval: {}
+  - name: Refresh the inventory
+    refresh:
+      sources:
+        - Cloud
+        - Racks
+  - name: Refresh everything
+    refresh: {}
   - name: Stop everything
     when:
       - value: "{{ steps.deploy.status }}"

@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ArrowLeft, CircleStop, Copy, Eye, FileText, Globe, Hand, ListFilter, Pencil, Play, Puzzle, ScanText, Terminal, Trash2, Workflow } from "lucide-react";
-import { api, conditionWords, LOCAL_HOST_ID, MAX_OUTPUT_LINES, outputWords, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step, type StepPlugin } from "../api";
+import { ArrowLeft, CircleStop, Copy, Eye, FileText, Globe, Hand, ListFilter, Pencil, Play, Puzzle, RefreshCw, ScanText, Terminal, Trash2, Workflow } from "lucide-react";
+import { api, conditionWords, LOCAL_HOST_ID, MAX_OUTPUT_LINES, outputWords, refreshWords, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step, type StepPlugin } from "../api";
 import { inputLabel } from "../components/StartRun";
 import { RunbookFileCard } from "../components/RunbookFiles";
 import { WebhooksCard } from "../components/Webhooks";
@@ -14,11 +14,21 @@ import { useCan, useFollowWorkspace } from "../session";
 export function rolloutText(r: Rollout | undefined) {
   if (!r) return "One host at a time";
   const secs = typeof r.pause_seconds === "number" ? r.pause_seconds : 0;
+  const way = r.order === "descending" ? ", highest first" : "";
   const parts = [
-    r.mode === "parallel" ? (r.max_parallel ? `Up to ${r.max_parallel} hosts at once` : "All hosts at once") : r.mode === "batches" ? `In batches of ${r.batch_size}` : "One host at a time",
+    r.mode === "parallel"
+      ? r.max_parallel
+        ? `Up to ${r.max_parallel} hosts at once`
+        : "All hosts at once"
+      : r.mode === "batches"
+        ? `In batches of ${r.batch_size}`
+        : r.mode === "tiers"
+          ? `In tiers by ${r.order_by}${way}${r.max_parallel ? `, up to ${r.max_parallel} hosts of a tier at once` : ""}`
+          : "One host at a time",
   ];
+  if (r.order_by && r.mode !== "tiers") parts.push(`in the order of ${r.order_by}${way}`);
   if (r.canary) parts.push(`after ${r.canary} canary host${r.canary === 1 ? "" : "s"}`);
-  if (secs && (r.canary || r.mode === "batches")) parts.push(`${duration(secs * 1000)} apart`);
+  if (secs && (r.canary || r.mode === "batches" || r.mode === "tiers")) parts.push(`${duration(secs * 1000)} apart`);
   return parts.join(", ");
 }
 
@@ -58,6 +68,13 @@ function StepBody({ step, plugins, hosts }: { step: Step; plugins?: StepPlugin[]
     );
   }
   const runbooks = useData(() => (step.call ? api.runbooks() : Promise.resolve([] as Runbook[])), [step.call?.runbook]);
+  if (step.refresh) {
+    return (
+      <p className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-ink-2">
+        <RefreshCw className="size-4 text-muted" /> {refreshWords(step.refresh)}, once for the run. Runs that start after it find the new hosts.
+      </p>
+    );
+  }
   if (step.approval) {
     const a = step.approval;
     const role = a.role ?? ((a.users ?? []).length ? undefined : "operator");
@@ -228,7 +245,8 @@ function RunOnSummary({ rb, hosts }: { rb: Runbook; hosts: Host[] }) {
     <span className="text-right">
       {[...named, ...tagged, ...filtered].join(", ")}
       <a href="#/hosts" className="block text-xs text-muted hover:text-accent">
-        {count} host{count === 1 ? "" : "s"} now{listed ? `, ${listed} listed only (skipped)` : ""}
+        {rb.targets.pick && rb.targets.pick < count ? `${rb.targets.pick} of ${count} hosts, chosen for each run` : `${count} host${count === 1 ? "" : "s"} now`}
+        {listed ? `, ${listed} listed only (skipped)` : ""}
       </a>
     </span>
   );

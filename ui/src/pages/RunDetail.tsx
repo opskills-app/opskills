@@ -475,6 +475,12 @@ export function RunDetail({ id }: { id: string }) {
         </div>
       )}
 
+      {(run.not_picked?.length ?? 0) > 0 && (
+        <div data-testid="not-picked" className="mb-4 rounded-xl bg-surface-2 px-4 py-3 text-sm text-ink-2">
+          This run was to go to {run.hosts.length} of {run.hosts.length + run.not_picked!.length} hosts, chosen by chance. Left out this time: {run.not_picked!.join(", ")}.
+        </div>
+      )}
+
       {Object.keys(run.shared ?? {}).length > 0 && (
         <Card className="mb-4 rounded-2xl px-5 py-4">
           <div className="text-xs text-muted">Shared values, read by every host as {"{{ shared.<name> }}"}</div>
@@ -558,7 +564,7 @@ export function RunDetail({ id }: { id: string }) {
                       <span className="min-w-0 flex-1">
                         <span className="block truncate font-medium">{s.name}</span>
                         <span className="block truncate font-mono text-[11px] text-muted">
-                          {s.end ? (s.end.scope === "run" ? "ends the run" : "ends this host's steps") : s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.http ? `${s.http.method} ${s.http.url}` : s.plugin ? `${s.plugin.name}: ${s.plugin.step}${s.plugin_version ? ` (${s.plugin_version})` : ""}` : s.run.split("\n")[0]}
+                          {s.end ? (s.end.scope === "run" ? "ends the run" : "ends this host's steps") : s.refresh ? "refreshes the inventory" : s.copy ? `copy to ${s.copy.to}` : s.call ? "calls a runbook" : s.approval ? "waits for approval" : s.http ? `${s.http.method} ${s.http.url}` : s.plugin ? `${s.plugin.name}: ${s.plugin.step}${s.plugin_version ? ` (${s.plugin_version})` : ""}` : s.run.split("\n")[0]}
                         </span>
                       </span>
                       <span className="text-right text-xs text-muted tabular-nums">
@@ -613,8 +619,9 @@ export function RunDetail({ id }: { id: string }) {
               </select>
             )}
             <div className="flex-1" />
-            <label className="flex h-7 items-center gap-1.5 rounded-md bg-white/5 px-2">
-              <Search className="size-3.5 text-white/40" />
+            {/* It gives way before the buttons go to a second row, and takes room when there is some. */}
+            <label className="flex h-7 max-w-40 min-w-0 grow basis-24 items-center gap-1.5 rounded-md bg-white/5 px-2">
+              <Search className="size-3.5 shrink-0 text-white/40" />
               <input
                 value={q}
                 onChange={(e) => {
@@ -629,7 +636,7 @@ export function RunDetail({ id }: { id: string }) {
                 }}
                 placeholder="Find in output"
                 aria-label="Find in output"
-                className="w-28 bg-transparent text-xs text-white outline-none placeholder:text-white/35"
+                className="w-full min-w-0 bg-transparent text-xs text-white outline-none placeholder:text-white/35"
               />
               {needle && <span className="text-[11px] whitespace-nowrap text-white/50 tabular-nums">{matches.length ? `${Math.min(matchAt + 1, matches.length)}/${matches.length}` : "0"}</span>}
             </label>
@@ -663,7 +670,7 @@ export function RunDetail({ id }: { id: string }) {
               <Clock3 className="size-3.5" />
             </ToggleButton>
             <ToggleButton on={follow} onClick={() => setFollow((f) => !f)} title="Follow new output">
-              <ArrowDownToLine className="size-3.5" /> Follow
+              <ArrowDownToLine className="size-3.5" />
             </ToggleButton>
             <a
               href={`/api/v1/runs/${encodeURIComponent(run.id)}/logs.txt?${new URLSearchParams({

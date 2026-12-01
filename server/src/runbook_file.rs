@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_norway::{Mapping, Value};
 
-use crate::model::{Capture, Color, Condition, EndScope, EndStep, Highlight, OutputOptions};
+use crate::model::{Capture, Color, Condition, EndScope, EndStep, Highlight, HostOrder, OutputOptions, RefreshStep};
 use crate::model::{
     ApprovalStep, CallStep, CopyStep, FailurePolicy, HttpStep, InputDef, InputKind, LimitAction, Notification, OutputLimit, PluginStep, Rollout, RolloutMode, Runbook, RunbookInput, Schedule, Step,
     Targets, WebhookAuth, WebhookHeader, DEFAULT_STEP_TIMEOUT, LOCAL_HOST_ID, RUNBOOK_FILE_FORMAT,
@@ -151,16 +151,17 @@ fn moment(ms: u64) -> Value {
 }
 
 fn targets(t: &Targets, names: &Names) -> Map {
-    let Targets { hosts, tags, filter } = t;
+    let Targets { hosts, tags, filter, pick } = t;
     let mut m = Map::default();
     m.texts("hosts", &hosts.iter().map(|id| names.host_out(id)).collect::<Vec<_>>());
     m.texts("tags", tags);
     m.text("filter", filter);
+    m.opt_number("pick", pick.map(u64::from));
     m
 }
 
 fn rollout(r: &Rollout) -> Map {
-    let Rollout { mode, max_parallel, batch_size, canary, pause_seconds, on_host_failure } = r;
+    let Rollout { mode, max_parallel, batch_size, canary, pause_seconds, on_host_failure, order_by, order } = r;
     let mut m = Map::default();
     if *mode != RolloutMode::default() {
         m.put("mode", word(mode));
@@ -173,6 +174,10 @@ fn rollout(r: &Rollout) -> Map {
     m.number("pause_seconds", *pause_seconds);
     if let Some(what) = on_host_failure {
         m.put("on_host_failure", word(what));
+    }
+    m.opt_text("order_by", order_by);
+    if *order != HostOrder::default() {
+        m.put("order", word(order));
     }
     m
 }
@@ -194,7 +199,7 @@ fn input(def: &InputDef) -> Value {
 }
 
 fn step(s: &Step, names: &Names) -> Value {
-    let Step { id, name, run, copy, call, approval, http, plugin, end, when, capture, output, timeout_seconds, retries, retry_delay_seconds, continue_on_error } = s;
+    let Step { id, name, run, copy, call, approval, http, plugin, end, when, capture, output, timeout_seconds, retries, retry_delay_seconds, continue_on_error, refresh } = s;
     let mut m = Map::default();
     m.opt_text("id", id);
     m.put("name", text(name));
@@ -265,6 +270,11 @@ fn step(s: &Step, names: &Names) -> Value {
         p.pairs("settings", settings);
         p.flag("all_hosts", *all_hosts);
         m.put("plugin", p.done());
+    }
+    if let Some(RefreshStep { sources }) = refresh {
+        let mut r = Map::default();
+        r.texts("sources", sources);
+        m.put("refresh", r.done());
     }
     if let Some(EndStep { status, message, scope }) = end {
         let mut e = Map::default();

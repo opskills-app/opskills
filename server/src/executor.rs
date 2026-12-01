@@ -203,9 +203,18 @@ pub struct Executor {
     plugin_dirs: crate::plugins::PluginDirs,
     /// Gives a plugin's step its way to the hosts, when the plugin asks for one.
     bridge: Arc<crate::bridge::Bridge>,
+    /// Refreshes a workspace's inventory sources by name, for the step that asks.
+    refresher: std::sync::OnceLock<Refresher>,
 }
 
+type Refresher = Box<dyn Fn(&str, &[String], &crate::audit::By) -> Result<Vec<crate::inventory::Refreshed>, String> + Send + Sync>;
+
 impl Executor {
+    /// How a step refreshes the inventory; set once the whole server is put together.
+    pub fn set_refresher(&self, refresher: impl Fn(&str, &[String], &crate::audit::By) -> Result<Vec<crate::inventory::Refreshed>, String> + Send + Sync + 'static) {
+        let _ = self.refresher.set(Box::new(refresher));
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: Arc<Store>,
@@ -234,6 +243,7 @@ impl Executor {
             live: Mutex::new(HashMap::new()),
             notifier,
             metrics,
+            refresher: Default::default(),
         })
     }
 
@@ -421,7 +431,7 @@ impl Executor {
         let hosts = if run.hosts.is_empty() { vec![RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), tags: vec![], ssh: None }] } else { run.hosts.clone() };
         let per_host = run.steps.len() / hosts.len();
         let group_steps = self.group_steps(&run.steps[..per_host]);
-        let waves = run.rollout.waves(hosts.len());
+        let waves = run.rollout.waves_for(&hosts);
         let pause = run.rollout.pause_seconds;
         let shared = Shared {
             stop_on_host_failure: run.rollout.stops_on_host_failure(run.on_step_failure),
@@ -437,6 +447,7 @@ impl Executor {
             timed_out: timed_out.clone(),
             run_limit,
             states: Mutex::default(),
+            refreshed: Default::default(),
         };
         for (w, wave) in waves.iter().enumerate() {
             let first = wave.hosts.start;
@@ -673,6 +684,8 @@ impl Executor {
                     }
                 } else if let Some(approval) = &step.approval {
                     self.approval_step(sh, i, number - 1, &step.name, name, approval, &template_values, &mut cancel_rx).await
+                } else if let Some(refresh) = &step.refresh {
+                    self.refresh_step(sh, i, number - 1, attempt, name, refresh, timeout, &mut cancel_rx).await
                 } else if let Some(http) = &step.http {
                     let (end, json) = self.http_step(sh, i, name, http, &template_values, timeout, &mut cancel_rx).await;
                     answer = json;
@@ -827,7 +840,7 @@ impl Executor {
                 let s = &mut r.steps[i];
                 s.finished_at = Some(now_ms());
                 // An HTTP step has a status, not an exit code, and a step that ends the run neither.
-                s.exit_code = if step.http.is_some() || step.end.is_some() { None } else { result.exit_code };
+                s.exit_code = if step.http.is_some() || step.end.is_some() || step.refresh.is_some() { None } else { result.exit_code };
                 s.status = status;
                 s.outputs = shown;
                 s.message = said.clone();
@@ -939,6 +952,9 @@ struct Shared<'a> {
     run_limit: Option<u64>,
     /// Other runbooks' states that conditions asked for, kept for a few seconds.
     states: Mutex<HashMap<String, (Instant, String)>>,
+    /// How each refresh step went, by its place among a host's steps: it is done once
+    /// for the run, and every host's step reports the same.
+    refreshed: tokio::sync::Mutex<HashMap<usize, Result<Vec<String>, String>>>,
 }
 
 /// A background task that ends with whatever holds this.
@@ -1498,6 +1514,84 @@ impl Executor {
             (JobEnd { end: End::Exited, exit_code: Some(0), error: None }, json)
         } else {
             (JobEnd::not_run(format!("The answer was {}; this step expects {}.", res.status_line(), http.expected())), json)
+        }
+    }
+
+    /// A step that refreshes inventory sources: done once for the run, by the first host
+    /// to reach it, while the others wait and then report what it found. A retry does it
+    /// again. It changes what later runs find, not this run's hosts.
+    #[allow(clippy::too_many_arguments)]
+    async fn refresh_step(self: &Arc<Self>, sh: &Shared<'_>, i: usize, step_index: usize, attempt: u32, host: &str, refresh: &crate::model::RefreshStep, timeout: Duration, cancel_rx: &mut watch::Receiver<bool>) -> JobEnd {
+        let cancelled = JobEnd { end: End::Cancelled, exit_code: None, error: None };
+        let mut done = tokio::select! {
+            guard = sh.refreshed.lock() => guard,
+            _ = wait_cancel(cancel_rx) => return cancelled,
+        };
+        let earlier = done.get(&step_index).filter(|_| attempt == 1).cloned();
+        let result = match earlier {
+            Some(result) => {
+                sh.sink.lock().unwrap().note(i, host, "The inventory was refreshed once for this run; this is what it found.");
+                result
+            }
+            None => {
+                let (workspace, run_id) = {
+                    let r = sh.run.lock().unwrap();
+                    (r.workspace.clone(), r.id.clone())
+                };
+                let what = match refresh.sources.len() {
+                    0 => "every inventory source of the workspace".to_string(),
+                    1 => format!("the inventory source {}", refresh.sources[0]),
+                    n => format!("{n} inventory sources"),
+                };
+                sh.sink.lock().unwrap().note(i, host, &format!("Refreshing {what}. Runs that start after this find the hosts it lists; this run keeps its own."));
+                let (me, names) = (self.clone(), refresh.sources.clone());
+                let by = crate::audit::By::system(format!("run #{}", run_number(&run_id)));
+                let working = tokio::task::spawn_blocking(move || match me.refresher.get() {
+                    Some(refresh) => refresh(&workspace, &names, &by),
+                    None => Err("This server can't refresh the inventory from a step.".into()),
+                });
+                let found = tokio::select! {
+                    found = working => found.unwrap_or_else(|e| Err(format!("The refresh couldn't be done: {e}."))),
+                    // The refresh itself goes on and ends on its own.
+                    _ = tokio::time::sleep(timeout) => return JobEnd { end: End::TimedOut, exit_code: None, error: None },
+                    _ = wait_cancel(cancel_rx) => return cancelled,
+                };
+                let result = found.and_then(|sources| {
+                    let lines: Vec<String> = sources
+                        .iter()
+                        .map(|(name, r)| match r {
+                            Ok(1) => format!("{name}: 1 host"),
+                            Ok(n) => format!("{name}: {n} hosts"),
+                            Err(e) => format!("{name}: failed: {e}"),
+                        })
+                        .collect();
+                    let failed = sources.iter().filter(|(_, r)| r.is_err()).count();
+                    match failed {
+                        0 => Ok(lines),
+                        _ => Err(format!("{}\n{failed} of {} inventory sources couldn't be refreshed; they keep the hosts of their last good refresh.", lines.join("\n"), sources.len())),
+                    }
+                });
+                done.insert(step_index, result.clone());
+                result
+            }
+        };
+        drop(done);
+        let mut sink = sh.sink.lock().unwrap();
+        match result {
+            Ok(lines) => {
+                for l in &lines {
+                    sink.line(i, host, "stdout", l);
+                }
+                JobEnd { end: End::Exited, exit_code: Some(0), error: None }
+            }
+            Err(why) => {
+                let mut lines: Vec<&str> = why.lines().collect();
+                let last = lines.pop().unwrap_or("The inventory couldn't be refreshed.");
+                for l in lines {
+                    sink.line(i, host, "stdout", l);
+                }
+                JobEnd::not_run(last)
+            }
         }
     }
 

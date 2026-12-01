@@ -142,7 +142,9 @@ EOF
 
 Each source refreshes on its interval (default 5 minutes, from 30 seconds to a day),
 right after you add or change it, and when you select the refresh icon. The list
-shows how many hosts it has, when it last refreshed, and its last error.
+shows how many hosts it has, when it last refreshed, and its last error. A runbook can
+ask too, with a step that [refreshes the inventory](runbooks.md#refresh-the-inventory):
+after it starts machines, say, and before it runs something on them.
 
 When a refresh fails (the URL is down, answers an error or bad JSON, the program
 fails or times out):
@@ -200,4 +202,5 @@ program source needs a server admin.
 (everything, from agents, Admins, sources and rules), `own_tags` and
 `own_attributes` (what an Admin set), `rule_tags`, and `stale`. To change a host's
 tags with `PUT /hosts/{id}`, start from `own_tags`, not `tags`. Runs have
-`hosts[].attributes` and `skipped_hosts`.
+`hosts[].attributes`, `skipped_hosts` and, when their targets pick some hosts by chance,
+`not_picked`.

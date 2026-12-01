@@ -249,6 +249,56 @@ pub fn refresh(st: &AppState, src: &InventorySource, by: By, accept_empty: bool)
     state
 }
 
+/// How refreshing one source for a run's step went: its name, and the hosts it lists now
+/// or why it failed.
+pub type Refreshed = (String, Result<usize, String>);
+
+/// Refresh the sources of `workspace` called `names` now, or every source that is on when
+/// `names` is empty, one after another. A name nobody has, or a source that is off, is an
+/// error before anything is refreshed. Blocking.
+pub fn refresh_named(st: &AppState, workspace: &str, names: &[String], by: &By) -> Result<Vec<Refreshed>, String> {
+    let all: Vec<InventorySource> = st.store.inventory_sources().map_err(|e| e.to_string())?.into_iter().filter(|s| s.workspace == workspace).collect();
+    let mut sources: Vec<InventorySource> = Vec::new();
+    if names.is_empty() {
+        sources = all.into_iter().filter(|s| s.enabled).collect();
+        if sources.is_empty() {
+            return Err("This workspace has no inventory source that is on, so there is nothing to refresh.".into());
+        }
+    } else {
+        for name in names {
+            match all.iter().find(|s| s.name.eq_ignore_ascii_case(name)) {
+                None => return Err(format!("This workspace has no inventory source called {name}.")),
+                Some(s) if !s.enabled => return Err(format!("The inventory source {} is off, so its hosts aren't used. Switch it on, or take it out of this step.", s.name)),
+                Some(s) => sources.push(s.clone()),
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for src in sources {
+        // The loop may be refreshing it right now: wait for that, so two don't overlap.
+        let waiting = std::time::Instant::now();
+        while !running().lock().unwrap_or_else(|e| e.into_inner()).insert(src.id.clone()) {
+            if waiting.elapsed() > Duration::from_secs(600) {
+                return Err(format!("The inventory source {} has been refreshing for ten minutes; this step didn't wait longer.", src.name));
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        struct Done(String);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                running().lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+            }
+        }
+        let _done = Done(src.id.clone());
+        let state = refresh(st, &src, By { actor: by.actor.clone(), via: by.via.clone() }, false);
+        out.push((src.name.clone(), match state.error {
+            Some(e) => Err(e),
+            None => Ok(state.hosts.len()),
+        }));
+    }
+    Ok(out)
+}
+
 /// The workspace of the source that lists the host `id`, if a source lists it.
 pub fn source_host_workspace(st: &AppState, id: &str) -> anyhow::Result<Option<String>> {
     for src in st.store.inventory_sources()? {

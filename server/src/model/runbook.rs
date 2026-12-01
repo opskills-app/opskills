@@ -325,6 +325,34 @@ pub fn check_http_url(url: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// A step that asks inventory sources for their hosts now, on the OpSkills server, once
+/// for the run however many hosts it has. It changes the hosts later runs find, not the
+/// hosts of the run it is in.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshStep {
+    /// The workspace's sources by name; every source that is on when left empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+}
+
+impl RefreshStep {
+    fn validate(&mut self) -> Result<(), String> {
+        let mut names: Vec<String> = Vec::new();
+        for name in std::mem::take(&mut self.sources) {
+            let name = validate_source_name(&name)?;
+            if !names.iter().any(|n| n.eq_ignore_ascii_case(&name)) {
+                names.push(name);
+            }
+        }
+        if names.len() > MAX_SOURCES {
+            return Err(format!("A step can refresh at most {MAX_SOURCES} sources."));
+        }
+        self.sources = names;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Step {
@@ -349,6 +377,9 @@ pub struct Step {
     /// Ends this host's steps, or the run, here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<EndStep>,
+    /// Refreshes inventory sources, once for the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<RefreshStep>,
     /// The step runs only when every one of these holds; otherwise it is skipped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub when: Vec<Condition>,
@@ -462,6 +493,23 @@ pub enum RolloutMode {
     Parallel,
     /// Groups of `batch_size` hosts, one group after another.
     Batches,
+    /// Hosts with the same `order_by` value together, one value after another.
+    Tiers,
+}
+
+/// Which way `order_by` sorts the hosts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostOrder {
+    #[default]
+    Ascending,
+    Descending,
+}
+
+impl HostOrder {
+    fn is_ascending(&self) -> bool {
+        *self == HostOrder::Ascending
+    }
 }
 
 /// What a failed host means for the hosts that haven't started yet.
@@ -520,12 +568,12 @@ impl<'de> Deserialize<'de> for BatchSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rollout {
     #[serde(default)]
     pub mode: RolloutMode,
-    /// Parallel mode: the most hosts at once; 0 means all of them.
+    /// Parallel and tiers modes: the most hosts at once; 0 means all of them (of a tier).
     #[serde(default)]
     pub max_parallel: u32,
     /// Batches mode: hosts per batch.
@@ -540,7 +588,102 @@ pub struct Rollout {
     /// Unset: stop when the runbook stops at a failed step, continue when it finishes then fails.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_host_failure: Option<HostFailure>,
+    /// The hosts run in the order of this attribute's value, or of their `name`: numbers
+    /// first, by size, then other values as text; hosts without it last, by name. Unset:
+    /// the order the workspace lists its hosts in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order_by: Option<String>,
+    #[serde(default, skip_serializing_if = "HostOrder::is_ascending")]
+    pub order: HostOrder,
 }
+
+/// Where a host stands in an order: by its value, or after every host that has one.
+#[derive(Clone, Debug, PartialEq)]
+enum Rank {
+    Number(f64, String),
+    Text(String),
+    Missing,
+}
+
+impl Rank {
+    fn of(host: &RunHost, key: &str) -> Rank {
+        let value = if key == ORDER_BY_NAME { Some(host.name.as_str()) } else { host.attributes.get(key).map(String::as_str) };
+        match value.map(str::trim).filter(|v| !v.is_empty()) {
+            None => Rank::Missing,
+            Some(v) => match v.parse::<f64>().ok().filter(|n| n.is_finite()) {
+                Some(n) => Rank::Number(n, v.to_string()),
+                None => Rank::Text(v.to_string()),
+            },
+        }
+    }
+
+    /// Numbers by size, before text; text the way people read it (`web-2` before `web-10`).
+    fn cmp(&self, other: &Rank) -> std::cmp::Ordering {
+        use std::cmp::Ordering::*;
+        match (self, other) {
+            (Rank::Number(a, x), Rank::Number(b, y)) => a.total_cmp(b).then_with(|| x.cmp(y)),
+            (Rank::Number(..), _) => Less,
+            (_, Rank::Number(..)) => Greater,
+            (Rank::Text(a), Rank::Text(b)) => natural_cmp(a, b),
+            (Rank::Text(_), Rank::Missing) => Less,
+            (Rank::Missing, Rank::Text(_)) => Greater,
+            (Rank::Missing, Rank::Missing) => Equal,
+        }
+    }
+
+    /// Whether two hosts are of one tier: the same number, or the same text.
+    fn same_tier(&self, other: &Rank) -> bool {
+        match (self, other) {
+            (Rank::Number(a, _), Rank::Number(b, _)) => a == b,
+            (a, b) => a == b,
+        }
+    }
+
+    fn shown(&self) -> Option<&str> {
+        match self {
+            Rank::Number(_, v) | Rank::Text(v) => Some(v),
+            Rank::Missing => None,
+        }
+    }
+}
+
+/// Text in the order people read it: runs of digits compare as numbers, so `web-2` comes
+/// before `web-10`. Equal that way, the plain order decides.
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    let (mut x, mut y) = (a.chars().peekable(), b.chars().peekable());
+    loop {
+        match (x.peek().copied(), y.peek().copied()) {
+            (None, None) => return a.cmp(b),
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(c), Some(d)) if c.is_ascii_digit() && d.is_ascii_digit() => {
+                let digits = |it: &mut std::iter::Peekable<std::str::Chars>| {
+                    let mut s = String::new();
+                    while let Some(n) = it.peek().copied().filter(char::is_ascii_digit) {
+                        s.push(n);
+                        it.next();
+                    }
+                    s.trim_start_matches('0').to_string()
+                };
+                let (m, n) = (digits(&mut x), digits(&mut y));
+                let by_size = m.len().cmp(&n.len()).then_with(|| m.cmp(&n));
+                if by_size != std::cmp::Ordering::Equal {
+                    return by_size;
+                }
+            }
+            (Some(c), Some(d)) => {
+                if c != d {
+                    return c.cmp(&d);
+                }
+                x.next();
+                y.next();
+            }
+        }
+    }
+}
+
+/// `order_by` for the hosts' names; anything else is an attribute.
+pub const ORDER_BY_NAME: &str = "name";
 
 /// Hosts that run together, and how many of them at once.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -554,7 +697,15 @@ pub struct Wave {
 pub const MAX_ROLLOUT_HOSTS: u32 = 1000;
 
 impl Rollout {
-    pub(super) fn validate(&self) -> Result<(), String> {
+    pub(super) fn validate(&mut self) -> Result<(), String> {
+        self.order_by = self.order_by.take().map(|k| k.trim().to_string()).filter(|k| !k.is_empty());
+        match &self.order_by {
+            Some(key) if key != ORDER_BY_NAME => validate_attribute_key(key).map_err(|e| format!("Rollout: order_by is name or a host attribute. {e}"))?,
+            Some(_) => {}
+            None if self.order != HostOrder::Ascending => return Err("Rollout: order needs order_by, the attribute to order the hosts by.".into()),
+            None if self.mode == RolloutMode::Tiers => return Err("Rollout: tiers need order_by, the attribute whose values are the tiers, like role.".into()),
+            None => {}
+        }
         if self.max_parallel > MAX_ROLLOUT_HOSTS || self.canary > MAX_ROLLOUT_HOSTS {
             return Err(format!("Rollout: max_parallel and canary must be at most {MAX_ROLLOUT_HOSTS}."));
         }
@@ -571,8 +722,8 @@ impl Rollout {
             (_, Some(_)) => return Err("Rollout: batch_size only applies to the batches mode.".into()),
             (_, None) => {}
         }
-        if self.mode != RolloutMode::Parallel && self.max_parallel != 0 {
-            return Err("Rollout: max_parallel only applies to the parallel mode.".into());
+        if !matches!(self.mode, RolloutMode::Parallel | RolloutMode::Tiers) && self.max_parallel != 0 {
+            return Err("Rollout: max_parallel only applies to the parallel and tiers modes.".into());
         }
         Ok(())
     }
@@ -599,7 +750,8 @@ impl Rollout {
         if !rest.is_empty() {
             match self.mode {
                 RolloutMode::Sequential => waves.push(Wave { label: String::new(), hosts: rest, concurrency: 1 }),
-                RolloutMode::Parallel => {
+                // Tiers without the hosts to tell them apart (see `waves_for`) are one tier.
+                RolloutMode::Parallel | RolloutMode::Tiers => {
                     let cap = if self.max_parallel == 0 { rest.len() } else { self.max_parallel as usize };
                     waves.push(Wave { label: String::new(), hosts: rest.clone(), concurrency: cap.min(rest.len()) });
                 }
@@ -617,6 +769,79 @@ impl Rollout {
             waves[0].label.clear();
         }
         waves
+    }
+
+    /// Put a run's hosts in the order `order_by` asks for. Hosts with equal values keep
+    /// the order they came in.
+    pub fn order_hosts(&self, hosts: &mut [RunHost]) {
+        let Some(key) = &self.order_by else { return };
+        let descending = self.order == HostOrder::Descending;
+        hosts.sort_by_cached_key(|h| Ordered { rank: Rank::of(h, key), name: h.name.clone(), descending });
+    }
+
+    /// The waves of a run on `hosts`, which are in their order already. In tiers mode,
+    /// the hosts after the canary go one `order_by` value after another: a tier's hosts
+    /// together (up to `max_parallel`), and the next tier when all of them have ended.
+    pub fn waves_for(&self, hosts: &[RunHost]) -> Vec<Wave> {
+        let (RolloutMode::Tiers, Some(key)) = (self.mode, &self.order_by) else { return self.waves(hosts.len()) };
+        let total = hosts.len();
+        let canary = (self.canary as usize).min(total);
+        let mut waves = Vec::new();
+        if canary > 0 {
+            waves.push(Wave { label: "Canary".into(), hosts: 0..canary, concurrency: canary });
+        }
+        let ranks: Vec<Rank> = hosts.iter().map(|h| Rank::of(h, key)).collect();
+        let mut tiers: Vec<std::ops::Range<usize>> = Vec::new();
+        for i in canary..total {
+            match tiers.last_mut() {
+                Some(t) if ranks[t.start].same_tier(&ranks[i]) => t.end = i + 1,
+                _ => tiers.push(i..i + 1),
+            }
+        }
+        let count = tiers.len();
+        for (k, tier) in tiers.into_iter().enumerate() {
+            let what = match ranks[tier.start].shown() {
+                Some(v) => format!("{key} {v}"),
+                None => format!("no {key}"),
+            };
+            let cap = if self.max_parallel == 0 { tier.len() } else { (self.max_parallel as usize).min(tier.len()) };
+            waves.push(Wave { label: format!("Tier {} of {count}: {what}", k + 1), hosts: tier, concurrency: cap });
+        }
+        if waves.len() == 1 {
+            waves[0].label.clear();
+        }
+        waves
+    }
+}
+
+/// A host's place in an order: hosts without the value last whichever way it goes, and
+/// the name settling the rest.
+struct Ordered {
+    rank: Rank,
+    name: String,
+    descending: bool,
+}
+
+impl PartialEq for Ordered {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == std::cmp::Ordering::Equal
+    }
+}
+impl Eq for Ordered {}
+impl PartialOrd for Ordered {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for Ordered {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        let missing = (self.rank == Rank::Missing, other.rank == Rank::Missing);
+        let by_value = match missing {
+            (false, false) if self.descending => other.rank.cmp(&self.rank),
+            _ => self.rank.cmp(&other.rank),
+        };
+        // A tier's hosts, and the hosts without the value, go by name.
+        if self.rank.same_tier(&other.rank) || missing == (true, true) { natural_cmp(&self.name, &other.name) } else { by_value }
     }
 }
 
@@ -929,9 +1154,21 @@ pub struct Targets {
     /// A host filter expression, like `tags:web !name:db-*`. Never matches the server.
     #[serde(default)]
     pub filter: String,
+    /// Run on this many of the hosts above, chosen by chance for each run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<u32>,
 }
 
 impl Targets {
+    /// A pick is 1 to 1000 hosts, of hosts the targets name.
+    pub fn check_pick(&self) -> Result<(), String> {
+        match self.pick {
+            Some(n) if n == 0 || n > MAX_ROLLOUT_HOSTS => Err(format!("Targets: pick is 1 to {MAX_ROLLOUT_HOSTS} hosts.")),
+            Some(_) if self.is_server() => Err("Targets: pick chooses among hosts, so name hosts, tags or a filter too.".into()),
+            _ => Ok(()),
+        }
+    }
+
     pub fn is_server(&self) -> bool {
         self.hosts.is_empty() && self.tags.is_empty() && self.filter.trim().is_empty()
     }
@@ -1047,6 +1284,7 @@ impl RunbookInput {
         if self.targets.hosts.len() > 200 || self.targets.tags.len() > 20 {
             return Err("A runbook can target at most 200 hosts and 20 tags.".into());
         }
+        self.targets.check_pick()?;
         if tags.len() > 20 {
             return Err("A runbook can have at most 20 tags.".into());
         }
@@ -1152,9 +1390,10 @@ impl RunbookInput {
                 + usize::from(step.approval.is_some())
                 + usize::from(step.http.is_some())
                 + usize::from(step.plugin.is_some())
-                + usize::from(step.end.is_some());
+                + usize::from(step.end.is_some())
+                + usize::from(step.refresh.is_some());
             if kinds > 1 {
-                return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, send an HTTP request, wait for approval, run a plugin's step, or end the run."));
+                return Err(format!("Step {n} must do one thing: run a command, copy a file, call a runbook, send an HTTP request, wait for approval, run a plugin's step, refresh the inventory, or end the run."));
             }
             if step.when.len() > MAX_CONDITIONS {
                 return Err(format!("Step {n} can have at most {MAX_CONDITIONS} conditions."));
@@ -1191,6 +1430,8 @@ impl RunbookInput {
                     return Err(format!("Step {n} waits for approval, so it can't retry, continue on error or have a step timeout; give the approval a timeout instead."));
                 }
                 approval.validate(&known).map_err(|e| format!("Step {n}: {e}"))?;
+            } else if let Some(refresh) = step.refresh.as_mut() {
+                refresh.validate().map_err(|e| format!("Step {n}: {e}"))?;
             } else if let Some(http) = step.http.as_mut() {
                 http.validate(&Known { secrets: Some(&secret_names), ..known }).map_err(|e| format!("Step {n}: {e}"))?;
             } else if let Some(plugin) = step.plugin.as_mut() {

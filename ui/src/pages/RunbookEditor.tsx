@@ -1,5 +1,5 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, CircleStop, Eye, FileText, Globe, Hand, KeyRound, ListFilter, Plus, Puzzle, Save, ScanText, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, CircleStop, Eye, FileText, Globe, Hand, KeyRound, ListFilter, Plus, Puzzle, RefreshCw, Save, ScanText, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow, X } from "lucide-react";
 import {
   api,
   CONDITION_OPS,
@@ -36,6 +36,7 @@ import {
   type InputKind,
   type PluginSettingDef,
   type PluginStep,
+  type RefreshStep,
   type Rollout,
   type Runbook,
   type RunbookInput,
@@ -247,9 +248,27 @@ export function RunOn({ targets, onChange, onHosts, setOnHosts }: { targets: Tar
               )}
             </p>
           </div>
+          <div>
+            <label className="text-xs font-medium text-muted" htmlFor="rb-pick">
+              Only some of them
+            </label>
+            <input
+              id="rb-pick"
+              type="number"
+              min={1}
+              max={1000}
+              value={targets.pick ?? ""}
+              onChange={(e) => onChange({ ...targets, pick: Number(e.target.value) >= 1 ? Math.floor(Number(e.target.value)) : undefined })}
+              placeholder="All of them"
+              className="mt-2 h-10 w-full rounded-xl bg-surface-2 px-3 text-sm outline-none focus:ring-2 focus:ring-accent"
+            />
+            <p className="mt-1.5 text-xs text-muted">A number of hosts. Each run goes to that many of the hosts above, chosen by chance, and says which it left out.</p>
+          </div>
           <p className={cx("text-xs", count ? "text-muted" : "text-amber-700 dark:text-amber-300")}>
             {count
-              ? `Runs on ${count} host${count === 1 ? "" : "s"} now. Choose how below, under Rollout.`
+              ? targets.pick && targets.pick < count
+                ? `Runs on ${targets.pick} of ${count} hosts, chosen anew for each run. Choose how below, under Rollout.`
+                : `Runs on ${count} host${count === 1 ? "" : "s"} now. Choose how below, under Rollout.`
               : skipped.length
                 ? "No host the agent reaches matches yet."
                 : "Pick at least one host or tag, or enter a filter that matches a host."}
@@ -275,19 +294,21 @@ export function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollou
     { id: "sequential", label: "One by one", hint: "Each host runs all steps, then the next host starts." },
     { id: "parallel", label: "In parallel", hint: "Many hosts at once, up to the limit you set." },
     { id: "batches", label: "In batches", hint: "A group of hosts at a time; the next group starts when it's done." },
+    { id: "tiers", label: "In tiers", hint: "Hosts with the same value of an attribute together; the next value starts when all of them are done. Replicas, then the primary." },
   ];
+  const many = rollout.mode === "parallel" || rollout.mode === "tiers";
   return (
     <Card className="space-y-4 p-6">
       <div>
         <p className="text-sm font-medium">Rollout</p>
-        <div role="radiogroup" aria-label="Rollout" className="mt-3 grid grid-cols-3 gap-1 rounded-xl bg-surface-2 p-1">
+        <div role="radiogroup" aria-label="Rollout" className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-surface-2 p-1">
           {modes.map((m) => (
             <button
               key={m.id}
               type="button"
               role="radio"
               aria-checked={rollout.mode === m.id}
-              onClick={() => set({ mode: m.id, batch_size: m.id === "batches" ? (rollout.batch_size ?? "25%") : undefined, max_parallel: m.id === "parallel" ? rollout.max_parallel : 0 })}
+              onClick={() => set({ mode: m.id, batch_size: m.id === "batches" ? (rollout.batch_size ?? "25%") : undefined, max_parallel: m.id === "parallel" || m.id === "tiers" ? rollout.max_parallel : 0 })}
               className={cx("h-9 rounded-lg text-xs font-medium", rollout.mode === m.id ? "bg-surface text-accent shadow-sm" : "text-muted hover:text-ink")}
             >
               {m.label}
@@ -296,13 +317,48 @@ export function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollou
         </div>
         <p className="mt-2 text-xs text-muted">{modes.find((m) => m.id === rollout.mode)?.hint}</p>
       </div>
-      {rollout.mode === "parallel" && (
+      {rollout.mode === "tiers" && (
+        <div>
+          <label className={smallLabel} htmlFor="ro-tier">
+            Tiers by
+          </label>
+          <input id="ro-tier" required value={rollout.order_by ?? ""} placeholder="role" onChange={(e) => set({ order_by: e.target.value })} spellCheck={false} className={`mt-1.5 font-mono ${field}`} />
+          <p className="mt-1.5 text-xs text-muted">A host attribute, like role or rank. Each of its values is a tier, in the order below; hosts without it are the last tier.</p>
+        </div>
+      )}
+      {many && (
         <div>
           <label className={smallLabel} htmlFor="ro-max">
-            Most hosts at once
+            {rollout.mode === "tiers" ? "Most hosts of a tier at once" : "Most hosts at once"}
           </label>
           <input id="ro-max" type="number" min={0} max={1000} value={rollout.max_parallel || ""} placeholder="All of them" onChange={(e) => set({ max_parallel: Number(e.target.value) || 0 })} className={`mt-1.5 ${field}`} />
         </div>
+      )}
+      <div className="grid grid-cols-2 gap-3">
+        {rollout.mode !== "tiers" && (
+          <div>
+            <label className={smallLabel} htmlFor="ro-order-by">
+              Order hosts by
+            </label>
+            <input id="ro-order-by" value={rollout.order_by ?? ""} placeholder="As listed" onChange={(e) => set({ order_by: e.target.value })} spellCheck={false} className={`mt-1.5 font-mono ${field}`} />
+          </div>
+        )}
+        {(rollout.order_by ?? "").trim() !== "" && (
+          <div className={rollout.mode === "tiers" ? "col-span-2" : undefined}>
+            <label className={smallLabel} htmlFor="ro-order">
+              {rollout.mode === "tiers" ? "Tiers go" : "Going"}
+            </label>
+            <select id="ro-order" value={rollout.order ?? "ascending"} onChange={(e) => set({ order: e.target.value as Rollout["order"] })} className={`mt-1.5 ${field}`}>
+              <option value="ascending">Lowest first (1, 2, a, b)</option>
+              <option value="descending">Highest first (b, a, 2, 1)</option>
+            </select>
+          </div>
+        )}
+      </div>
+      {rollout.mode !== "tiers" && (
+        <p className="-mt-2 text-xs text-muted">
+          <code className="font-mono">name</code>, or a host attribute like rank. Numbers go by size, then other values as text; hosts without the value run last. Left empty, hosts run as the Hosts page lists them.
+        </p>
       )}
       {rollout.mode === "batches" && (
         <div>
@@ -327,7 +383,7 @@ export function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollou
           <input id="ro-pause" value={typeof rollout.pause_seconds === "number" ? durationText(rollout.pause_seconds) : rollout.pause_seconds} placeholder="No pause" onChange={(e) => set({ pause_seconds: durationValue(e.target.value) ?? 0 })} className={`mt-1.5 ${field}`} />
         </div>
       </div>
-      <p className="-mt-2 text-xs text-muted">Canary hosts run first, on their own. The pause comes after the canary and between batches, like 30s or 5m.</p>
+      <p className="-mt-2 text-xs text-muted">Canary hosts are the first in the order, and run on their own. The pause comes after the canary and between batches or tiers, like 30s or 5m.</p>
       <div>
         <label className={smallLabel} htmlFor="ro-fail">
           If a host fails
@@ -354,7 +410,11 @@ export function RolloutCard({ rollout, stepPolicy, onChange }: { rollout: Rollou
 export function cleanRollout(r: Rollout | undefined): Rollout {
   if (!r) return { ...defaultRollout };
   const out: Rollout = { mode: r.mode, canary: Number(r.canary) || 0, pause_seconds: typeof r.pause_seconds === "string" ? (durationValue(r.pause_seconds) ?? 0) : (r.pause_seconds ?? 0) };
-  if (r.mode === "parallel") out.max_parallel = Number(r.max_parallel) || 0;
+  if (r.mode === "parallel" || r.mode === "tiers") out.max_parallel = Number(r.max_parallel) || 0;
+  if (r.order_by?.trim()) {
+    out.order_by = r.order_by.trim();
+    if (r.order === "descending") out.order = "descending";
+  }
   if (r.mode === "batches") {
     const b = String(r.batch_size ?? "").trim();
     out.batch_size = /^\d+$/.test(b) ? Number(b) : b;
@@ -734,6 +794,7 @@ const kindsOfStep: { id: StepKind; label: string; icon: typeof Terminal }[] = [
   { id: "http", label: "HTTP request", icon: Globe },
   { id: "approval", label: "Wait for approval", icon: Hand },
   { id: "plugin", label: "Plugin", icon: Puzzle },
+  { id: "refresh", label: "Refresh inventory", icon: RefreshCw },
   { id: "end", label: "End the run", icon: CircleStop },
 ];
 
@@ -746,6 +807,7 @@ function asKind(step: Step, k: StepKind): Partial<Step> {
     approval: k === "approval" ? (step.approval ?? { message: "", required: 1 }) : undefined,
     plugin: k === "plugin" ? (step.plugin ?? { name: "", step: "", settings: {} }) : undefined,
     end: k === "end" ? (step.end ?? { status: "succeeded", message: "", scope: "host" }) : undefined,
+    refresh: k === "refresh" ? (step.refresh ?? {}) : undefined,
   };
 }
 
@@ -940,6 +1002,28 @@ function CaptureFields({ step, index, onChange }: { step: Step; index: number; o
           </p>
         </div>
       )}
+    </div>
+  );
+}
+
+/** A step that asks inventory sources for their hosts now. */
+function RefreshFields({ refresh, index, onChange }: { refresh: RefreshStep; index: number; onChange: (r: RefreshStep) => void }) {
+  return (
+    <div className="mt-4">
+      <label className={smallLabel} htmlFor={`refresh-sources-${index}`}>
+        Sources
+      </label>
+      <input
+        id={`refresh-sources-${index}`}
+        value={refresh.sources_text ?? (refresh.sources ?? []).join(", ")}
+        onChange={(e) => onChange({ ...refresh, sources_text: e.target.value })}
+        placeholder="Every source that is on"
+        className={`mt-1.5 ${field}`}
+      />
+      <p className="mt-1.5 text-xs text-muted">
+        Names of this workspace's inventory sources, separated by commas; left empty, every source that is on. They are asked for their hosts now, on the OpSkills server, once for the run however many hosts it has, and the
+        step fails when a source fails. Runs that start after it find the new hosts, like a runbook this one calls next; this run keeps the hosts it started with.
+      </p>
     </div>
   );
 }
@@ -1602,12 +1686,12 @@ function OutputFields({ step, index, onChange }: { step: Step; index: number; on
             <label className="block text-xs font-medium text-ink-2" htmlFor={`step-${n}-quiet`}>
               Quiet lines
             </label>
-            <div className="mt-1.5 grid gap-2 sm:grid-cols-[220px_minmax(0,1fr)]">
+            <div className="mt-1.5 grid gap-2">
               <select
                 id={`step-${n}-quiet`}
                 value={o.quiet ?? ""}
                 onChange={(e) => set({ quiet: (e.target.value || undefined) as Quiet | undefined, ...(e.target.value === "" || e.target.value === "all" ? { quiet_pattern: undefined } : {}) })}
-                className={smallField}
+                className={`sm:max-w-[220px] ${smallField}`}
               >
                 <option value="">None</option>
                 <option value="all">Everything it prints</option>
@@ -1649,7 +1733,7 @@ function OutputFields({ step, index, onChange }: { step: Step; index: number; on
             <div className="mt-1.5">
               <HighlightRows rows={o.highlight ?? []} label={`Step ${n}`} onChange={(highlight) => set({ highlight })} />
             </div>
-            <p className="mt-1.5 text-xs text-muted">A regular expression: what it matches is colored, or only its groups in brackets when it has any. The runbook's own highlights, under Output, apply to every step.</p>
+            <p className="mt-1.5 text-xs text-muted">A regular expression: what it matches is colored, or only its groups in brackets when it has any. The runbook's own highlights, under Highlight in output, apply to every step.</p>
           </div>
         </div>
       )}
@@ -1680,6 +1764,11 @@ function cleanStep(step: Step): Step {
     if (e.scope === "run") end.scope = "run";
     // A step that ends the run doesn't retry, continue on error or take a timeout.
     return { id: s.id, name: s.name, run: "", when: s.when, end };
+  }
+  if (kind === "refresh") {
+    const r = s.refresh!;
+    const sources = (r.sources_text !== undefined ? r.sources_text.split(",") : (r.sources ?? [])).map((n) => n.trim()).filter(Boolean);
+    return { ...s, run: "", copy: undefined, call: undefined, approval: undefined, http: undefined, plugin: undefined, end: undefined, refresh: sources.length ? { sources } : {} };
   }
   if (kind === "http") {
     const h = s.http!;
@@ -2004,6 +2093,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
               )}
               {step.approval && <ApprovalFields approval={step.approval} index={i} onChange={(approval) => setStep(i, { approval })} />}
               {step.end && <EndFields end={step.end} index={i} onChange={(end) => setStep(i, { end })} />}
+              {step.refresh && !step.end && <RefreshFields refresh={step.refresh} index={i} onChange={(refresh) => setStep(i, { refresh })} />}
               <WhenFields step={step} index={i} runbooks={(others.data ?? []).filter((r) => r.id !== id)} onChange={(patch) => setStep(i, patch)} />
               {stepKind(step) === "run" && <CaptureFields step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
               {(stepKind(step) === "run" || stepKind(step) === "plugin") && <OutputFields step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
@@ -2242,7 +2332,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                 With <code className="font-mono text-xs">/bin/sh</code>: on the OpSkills server as the user it runs as, or on a host as root through the OpSkills agent.
               </li>
               <li>In a fresh temporary folder for each run, on each host.</li>
-              <li>Each host runs all the steps in order. Several hosts run one by one, in parallel or in batches, as the rollout says.</li>
+              <li>Each host runs all the steps in order. Several hosts run one by one, in parallel, in batches or in tiers, as the rollout says.</li>
               <li>
                 <code className="font-mono text-xs">$OPSKILLS_RUN_ID</code>, <code className="font-mono text-xs">$OPSKILLS_STEP</code>, <code className="font-mono text-xs">$OPSKILLS_HOST_NAME</code> and one{" "}
                 <code className="font-mono text-xs">$OPSKILLS_INPUT_...</code> per input are set for each step.
