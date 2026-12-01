@@ -59,6 +59,8 @@ pub struct StepResult {
     pub when: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture: Vec<Capture>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<OutputOptions>,
     /// Why the step was skipped by its conditions, or what a step that ends the run
     /// said, with secrets hidden.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -110,6 +112,9 @@ pub struct Run {
     /// The runbook's masking patterns when the run started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mask: Vec<String>,
+    /// The runbook's highlights when the run started.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlight: Vec<Highlight>,
     #[serde(default)]
     pub rollout: Rollout,
     /// Hosts in the order they run.
@@ -312,6 +317,7 @@ impl Run {
             output_limit: runbook.output_limit,
             exact_order: runbook.exact_order,
             mask: runbook.mask.clone(),
+            highlight: runbook.highlight.clone(),
             rollout: runbook.rollout,
             id: uuid::Uuid::now_v7().to_string(),
             workspace: runbook.workspace.clone(),
@@ -356,6 +362,7 @@ impl Run {
                         end: s.end.clone(),
                         when: s.when.clone(),
                         capture: s.capture.clone(),
+                        output: s.output.clone(),
                         message: None,
                     })
                 })
@@ -393,7 +400,7 @@ pub fn calls_of(rb_steps: &[Step]) -> Vec<String> {
     rb_steps.iter().filter_map(|s| s.call.as_ref().map(|c| c.runbook.clone())).collect()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct LogLine {
     pub seq: u64,
     pub ts: u64,
@@ -405,4 +412,16 @@ pub struct LogLine {
     /// "stdout", "stderr" or "system".
     pub stream: String,
     pub line: String,
+    /// One of the step's quiet lines: folded away on the run's page unless the step failed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
+    /// The stretches of the line to highlight.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub marks: Vec<Mark>,
+    /// The line is part of a block the run's page draws as this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub view: Option<View>,
+    /// Which block: the number of the line that opened it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub block: Option<u64>,
 }

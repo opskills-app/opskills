@@ -30,7 +30,7 @@ use crate::model::{
     Status, StepResult,
     now_ms, resolve_inputs,
 };
-use crate::model::{Condition, EndScope, EndStatus, Ended, MAX_CAPTURED_OUTPUT, MAX_SHARED_VALUES};
+use crate::model::{Condition, EndScope, EndStatus, Ended, Highlight, OutputOptions, Shown, View, MAX_CAPTURED_OUTPUT, MAX_SHARED_VALUES};
 use crate::store::Store;
 use crate::template;
 use crate::vault::Vault;
@@ -383,6 +383,7 @@ impl Executor {
         let limit = run.output_limit;
         let mut sink = Sink::new(&run.id, &live, &self.store, &values.hidden(), limit.lines, limit.action == LimitAction::Fail);
         sink.patterns = run.mask.iter().filter_map(|p| regex::Regex::new(p).ok()).collect();
+        sink.highlight = run.highlight.clone();
         let first_host = run.hosts.first().map(|h| h.name.clone()).unwrap_or_else(|| LOCAL_HOST_NAME.into());
         if (!nested && permit.is_none()) || (nested && *cancel_rx.borrow()) {
             run.status = Status::Cancelled;
@@ -655,6 +656,7 @@ impl Executor {
                     if !step.capture.is_empty() {
                         sink.capturing.insert(i, Captured::default());
                     }
+                    sink.begin_step(i, step.output.as_ref());
                 }
                 if let Some(msg) = &missing {
                     if let Some(m) = meet {
@@ -774,6 +776,7 @@ impl Executor {
 
             let (over_limit, outputs, shared_values) = {
                 let mut sink = sh.sink.lock().unwrap();
+                sink.end_step(i);
                 // What the step's captures find in what it printed.
                 if let Some(captured) = sink.capturing.remove(&i).filter(|_| !matches!(result.end, End::NotRun | End::Cancelled)) {
                     if captured.cut {
@@ -2073,6 +2076,20 @@ struct Sink<'a> {
     /// The values shared between the run's hosts: each value, and the same with secrets
     /// hidden. The last one set wins.
     shared: BTreeMap<String, (String, String)>,
+    /// The runbook's highlights, for every step's lines.
+    highlight: Vec<Highlight>,
+    /// How the lines of the steps going now are shown, by the step's index in the run.
+    showing: HashMap<usize, Showing>,
+}
+
+/// How one step's lines are shown while it runs.
+#[derive(Default)]
+struct Showing {
+    /// Its quiet lines and highlights; none when neither it nor the runbook asks for any.
+    shown: Option<Shown>,
+    /// The block its lines belong to now: what to draw it as, and the number of the
+    /// line that opened it (0 until that line comes).
+    block: Option<(View, u64)>,
 }
 
 /// What a step printed, for its captures: everything in order, and standard output alone.
@@ -2103,6 +2120,10 @@ impl Captured {
 const OUTPUT_MARK: &str = "::output ";
 /// And shares one with every host of the run with this.
 const SHARE_MARK: &str = "::share ";
+/// A step opens a block the run's page draws as a table, JSON or Markdown with this and
+/// its kind, and closes it with the other.
+const VIEW_MARK: &str = "::view ";
+const END_VIEW_MARK: &str = "::endview";
 
 pub use crate::model::MASK;
 
@@ -2139,7 +2160,25 @@ impl<'a> Sink<'a> {
             outputs: HashMap::new(),
             capturing: HashMap::new(),
             shared: BTreeMap::new(),
+            highlight: Vec::new(),
+            showing: HashMap::new(),
         }
+    }
+
+    /// A try of the step at index `step` starts: how its lines will be shown.
+    fn begin_step(&mut self, step: usize, output: Option<&OutputOptions>) {
+        let shown = Shown::new(output, &self.highlight);
+        let block = shown.as_ref().and_then(|s| s.view).map(|view| (view, 0));
+        if shown.is_some() {
+            self.showing.insert(step, Showing { shown, block });
+        } else {
+            self.showing.remove(&step);
+        }
+    }
+
+    /// The try ended: a block left open ends with it.
+    fn end_step(&mut self, step: usize) {
+        self.showing.remove(&step);
     }
 
     /// Also hide `value` from now on, like an SSH password or key.
@@ -2170,6 +2209,23 @@ impl<'a> Sink<'a> {
     /// A line like `::output name=value` sets an output and isn't shown; `::share
     /// name=value` does the same for a value every host of the run can read.
     fn push(&mut self, step: usize, host: &str, stream: &str, text: &str) {
+        if let Some(kind) = text.strip_prefix(VIEW_MARK) {
+            match View::parse(kind.trim()) {
+                Some(view) => self.showing.entry(step).or_default().block = Some((view, 0)),
+                None => {
+                    self.line(step, host, stream, text);
+                    self.quiet_system(step, host, &format!("That line doesn't open a view: write ::view and one of {}.", View::WORDS));
+                }
+            }
+            return;
+        }
+        if text.trim_end() == END_VIEW_MARK {
+            // Back to the view of the step's whole output, when it has one.
+            if let Some(showing) = self.showing.get_mut(&step) {
+                showing.block = showing.shown.as_ref().and_then(|s| s.view).map(|view| (view, 0));
+            }
+            return;
+        }
         let (mark, shared) = if text.starts_with(OUTPUT_MARK) {
             (OUTPUT_MARK, false)
         } else if text.starts_with(SHARE_MARK) {
@@ -2276,7 +2332,22 @@ impl<'a> Sink<'a> {
         }
         let masked = self.mask(text);
         let text: String = masked.chars().take(MAX_LINE_CHARS).collect();
-        self.emit(step, host, stream, &text);
+        let mut line = LogLine { step, host: host.into(), stream: stream.into(), line: text, ..Default::default() };
+        if let Some(showing) = self.showing.get_mut(&step) {
+            if let Some(shown) = &showing.shown {
+                line.quiet = shown.is_quiet(&line.line);
+                line.marks = shown.marks(&line.line);
+            }
+            // A block holds what the step printed on its standard output.
+            if let Some((view, opened)) = showing.block.as_mut().filter(|_| stream == "stdout") {
+                if *opened == 0 {
+                    *opened = self.count + 1;
+                }
+                line.view = Some(*view);
+                line.block = Some(*opened);
+            }
+        }
+        self.store_line(line);
     }
 
     fn system(&mut self, step: usize, host: &str, text: &str) {
@@ -2284,8 +2355,14 @@ impl<'a> Sink<'a> {
     }
 
     fn emit(&mut self, step: usize, host: &str, stream: &str, text: &str) {
+        self.store_line(LogLine { step, host: host.into(), stream: stream.into(), line: text.into(), ..Default::default() });
+    }
+
+    /// Number the line, send it to whoever is watching, and keep it.
+    fn store_line(&mut self, mut line: LogLine) {
         self.count += 1;
-        let line = LogLine { seq: self.count, ts: now_ms(), step, host: host.into(), stream: stream.into(), line: text.into() };
+        line.seq = self.count;
+        line.ts = now_ms();
         {
             // Hold the backlog lock while broadcasting so subscribers never miss or repeat a line.
             let mut lines = self.live.lines.lock().unwrap();

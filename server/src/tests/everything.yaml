@@ -98,6 +98,14 @@ steps:
       - name: build
         json: build.id
         shared: true
+    output:
+      quiet: not_matching
+      quiet_pattern: ^(commit|warning|error)
+      highlight:
+        - pattern: warning
+        - pattern: "(error): (.*)"
+          color: red
+      view: markdown
     timeout_seconds: 900
     retries: 2
     retry_delay_seconds: 30
@@ -138,6 +146,11 @@ output_limit:
 exact_order: true
 mask:
   - token=\S+
+highlight:
+  - pattern: FAILED|fatal
+    color: red
+  - pattern: changed=[1-9]\d*
+    color: blue
 schedules:
   - name: Nightly
     cron: "15 3 * * *"

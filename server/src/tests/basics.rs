@@ -158,6 +158,7 @@ async fn interrupted_runs_are_marked_failed() {
             output_limit: crate::model::OutputLimit::default(),
             exact_order: false,
             mask: vec![],
+            highlight: vec![],
             rollout: crate::model::Rollout::default(),
             schedules: vec![],
             notifications: vec![],

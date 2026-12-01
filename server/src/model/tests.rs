@@ -13,6 +13,7 @@ fn input(name: &str, steps: Vec<(&str, &str)>) -> RunbookInput {
         output_limit: None,
         exact_order: false,
         mask: vec![],
+        highlight: vec![],
         rollout: Rollout::default(),
         schedules: vec![],
         notifications: vec![],

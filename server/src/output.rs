@@ -302,7 +302,7 @@ mod tests {
         let id = "0193a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b";
         let path = path_for(&dir, id);
         assert!(path.ends_with(format!("0193/{id}.jsonl.gz")), "{}", path.display());
-        let lines: Vec<LogLine> = (1..=3).map(|i| LogLine { seq: i, ts: 1000 + i, step: 0, host: "h".into(), stream: "stdout".into(), line: format!("line {i} with \"quotes\"\nand a newline") }).collect();
+        let lines: Vec<LogLine> = (1..=3).map(|i| LogLine { seq: i, ts: 1000 + i, step: 0, host: "h".into(), stream: "stdout".into(), line: format!("line {i} with \"quotes\"\nand a newline"), ..Default::default() }).collect();
         let size = write_lines(&path, &lines).unwrap();
         assert!(size > 0 && !path.with_extension("tmp").exists());
         let back = read_lines(&path).unwrap();

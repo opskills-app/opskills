@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.34.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.35.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.34.0
+  opskills/opskills:0.35.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -53,7 +53,8 @@ walks through each, with upgrades, backups and troubleshooting.
 - **Teams:** workspaces, users with roles, single sign-on with your identity provider,
   an audit log and an encrypted vault. A workspace travels to another server as one
   file.
-- **Operations:** live output with search, run history, Prometheus metrics, output in
+- **Operations:** live output with search, quiet steps, highlights and output drawn as
+  tables, JSON or Markdown, run history, Prometheus metrics, output in
   S3-compatible storage, and a pause for new runs, so an upgrade cuts nothing off.
 
 ## Documentation

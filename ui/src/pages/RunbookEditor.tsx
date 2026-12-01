@@ -1,8 +1,12 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, CircleStop, FileText, Globe, Hand, KeyRound, ListFilter, Plus, Puzzle, Save, ScanText, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow, X } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowUp, CalendarClock, Check, ChevronDown, CircleStop, Eye, FileText, Globe, Hand, KeyRound, ListFilter, Plus, Puzzle, Save, ScanText, Server, SlidersHorizontal, Tag as TagIcon, Terminal, Trash2, Workflow, X } from "lucide-react";
 import {
   api,
   CONDITION_OPS,
+  HIGHLIGHT_COLORS,
+  VIEW_KINDS,
+  VIEW_WORDS,
+  outputWords,
   conditionWords,
   defaultRollout,
   HTTP_METHODS,
@@ -22,7 +26,12 @@ import {
   type EndStep,
   type FailurePolicy,
   type Host,
+  type Highlight,
+  type HighlightColor,
   type HttpStep,
+  type OutputOptions,
+  type Quiet,
+  type ViewKind,
   type InputDef,
   type InputKind,
   type PluginSettingDef,
@@ -1516,6 +1525,138 @@ function CallFields({ call, index, runbooks, onChange }: { call: CallStep; index
   );
 }
 
+/** A dot in a highlight's color, as the output shows it. */
+const SWATCH: Record<HighlightColor, string> = { amber: "bg-amber-400", red: "bg-rose-500", green: "bg-emerald-500", blue: "bg-sky-500", purple: "bg-violet-500" };
+
+/** Highlights, of a step or of the whole runbook: a pattern and a color each. */
+function HighlightRows({ rows, label, narrow, onChange }: { rows: Highlight[]; label: string; narrow?: boolean; onChange: (rows: Highlight[]) => void }) {
+  const set = (k: number, patch: Partial<Highlight>) => onChange(rows.map((h, j) => (j === k ? { ...h, ...patch } : h)));
+  return (
+    <div className="space-y-2">
+      {rows.map((h, k) => (
+        <div key={k} className={cx("grid grid-cols-[minmax(0,1fr)_36px] gap-2", !narrow && "sm:grid-cols-[minmax(0,1fr)_150px_36px] sm:items-center", k > 0 && narrow && "border-t border-line pt-2")}>
+          <input aria-label={`${label} highlight ${k + 1} pattern`} value={h.pattern} onChange={(e) => set(k, { pattern: e.target.value })} placeholder="ERROR|FATAL" spellCheck={false} className={monoField} />
+          <label className={cx("order-3 col-span-2 flex items-center gap-2", !narrow && "sm:order-none sm:col-span-1")}>
+            <span aria-hidden className={cx("size-3 shrink-0 rounded-full", SWATCH[h.color ?? "amber"])} />
+            <select aria-label={`${label} highlight ${k + 1} color`} value={h.color ?? "amber"} onChange={(e) => set(k, { color: e.target.value as HighlightColor })} className={smallField}>
+              {HIGHLIGHT_COLORS.map((c) => (
+                <option key={c} value={c}>
+                  {c[0].toUpperCase() + c.slice(1)}
+                </option>
+              ))}
+            </select>
+          </label>
+          <button type="button" onClick={() => onChange(rows.filter((_, j) => j !== k))} className="justify-self-end rounded-lg p-2 text-muted hover:text-rose-600" aria-label={`Remove ${label} highlight ${k + 1}`}>
+            <X className="size-4" />
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={() => onChange([...rows, { pattern: "" }])}
+        disabled={rows.length >= 10}
+        className="flex h-9 items-center gap-1.5 rounded-lg border border-dashed border-line-strong px-3 text-xs font-medium text-muted hover:border-accent hover:text-accent disabled:opacity-50"
+      >
+        <Plus className="size-3.5" /> Add a highlight
+      </button>
+    </div>
+  );
+}
+
+/** Highlights with no pattern aren't highlights. */
+function cleanHighlights(rows: Highlight[] | undefined): Highlight[] {
+  return (rows ?? []).filter((h) => h.pattern !== "").map((h) => (h.color && h.color !== "amber" ? { pattern: h.pattern, color: h.color } : { pattern: h.pattern }));
+}
+
+/** What a step's output options come to once the empty ones are dropped. */
+function cleanOutput(o: OutputOptions | undefined): OutputOptions | undefined {
+  if (!o) return undefined;
+  const out: OutputOptions = {};
+  if (o.quiet) {
+    out.quiet = o.quiet;
+    if (o.quiet !== "all") out.quiet_pattern = o.quiet_pattern ?? "";
+  }
+  const highlight = cleanHighlights(o.highlight);
+  if (highlight.length) out.highlight = highlight;
+  if (o.view) out.view = o.view;
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** How a step's output is shown on the run's page: quiet lines, highlights, a view. */
+function OutputFields({ step, index, onChange }: { step: Step; index: number; onChange: (patch: Partial<Step>) => void }) {
+  const o = step.output ?? {};
+  const words = outputWords(cleanOutput(o) ?? {});
+  const [open, setOpen] = useState(words.length > 0);
+  const set = (patch: Partial<OutputOptions>) => onChange({ output: { ...o, ...patch } });
+  const n = index + 1;
+  return (
+    <div className="mt-3">
+      <button type="button" onClick={() => setOpen((v) => !v)} aria-expanded={open} className="flex max-w-full items-center gap-1.5 text-left text-xs font-medium text-muted hover:text-ink">
+        <Eye className="size-3.5 shrink-0" /> Show the output
+        {!open && words.length > 0 && <span className="min-w-0 truncate font-normal">: {words.join(", ")}</span>}
+        <ChevronDown className={cx("size-3.5 shrink-0 transition-transform", open && "rotate-180")} />
+      </button>
+      {open && (
+        <div className="mt-3 space-y-4 rounded-xl bg-surface-2/60 p-4">
+          <div>
+            <label className="block text-xs font-medium text-ink-2" htmlFor={`step-${n}-quiet`}>
+              Quiet lines
+            </label>
+            <div className="mt-1.5 grid gap-2 sm:grid-cols-[220px_minmax(0,1fr)]">
+              <select
+                id={`step-${n}-quiet`}
+                value={o.quiet ?? ""}
+                onChange={(e) => set({ quiet: (e.target.value || undefined) as Quiet | undefined, ...(e.target.value === "" || e.target.value === "all" ? { quiet_pattern: undefined } : {}) })}
+                className={smallField}
+              >
+                <option value="">None</option>
+                <option value="all">Everything it prints</option>
+                <option value="matching">Lines that match</option>
+                <option value="not_matching">Lines that don't match</option>
+              </select>
+              {(o.quiet === "matching" || o.quiet === "not_matching") && (
+                <input
+                  aria-label={`Step ${n} quiet pattern`}
+                  value={o.quiet_pattern ?? ""}
+                  onChange={(e) => set({ quiet_pattern: e.target.value })}
+                  placeholder={o.quiet === "matching" ? "^\\+ |^DEBUG" : "^(RESULT|warning|error)"}
+                  spellCheck={false}
+                  className={monoField}
+                />
+              )}
+            </div>
+            <p className="mt-1.5 text-xs text-muted">Quiet lines are kept, and folded into one row on the run's page. When the step fails, all of it is shown.</p>
+          </div>
+          <div>
+            <label className="block text-xs font-medium text-ink-2" htmlFor={`step-${n}-view`}>
+              Show it as
+            </label>
+            <select id={`step-${n}-view`} value={o.view ?? ""} onChange={(e) => set({ view: (e.target.value || undefined) as ViewKind | undefined })} className={`mt-1.5 sm:max-w-[220px] ${smallField}`}>
+              <option value="">Text</option>
+              {VIEW_KINDS.map((v) => (
+                <option key={v} value={v}>
+                  {VIEW_WORDS[v][0].toUpperCase() + VIEW_WORDS[v].slice(1)}
+                </option>
+              ))}
+            </select>
+            <p className="mt-1.5 text-xs text-muted">
+              Everything the step prints on standard output is drawn as one table, JSON value or Markdown text. For only a part of it, leave this as text and print <code className={mono}>::view json</code> (or <code className={mono}>csv</code>, <code className={mono}>keyvalue</code>,{" "}
+              <code className={mono}>markdown</code>) before that part and <code className={mono}>::endview</code> after it.
+            </p>
+          </div>
+          <div>
+            <p className="text-xs font-medium text-ink-2">Highlights</p>
+            <div className="mt-1.5">
+              <HighlightRows rows={o.highlight ?? []} label={`Step ${n}`} onChange={(highlight) => set({ highlight })} />
+            </div>
+            <p className="mt-1.5 text-xs text-muted">A regular expression: what it matches is colored, or only its groups in brackets when it has any. The runbook's own highlights, under Output, apply to every step.</p>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Drop the fields of the kinds a step isn't, so the API sees exactly one. */
 function cleanStep(step: Step): Step {
   const kind = stepKind(step);
@@ -1530,7 +1671,8 @@ function cleanStep(step: Step): Step {
     .filter((c) => c.name.trim() !== "" || (c.regex ?? c.json ?? "").trim() !== "")
     .map((c) => ({ name: c.name.trim(), ...(c.json !== undefined ? { json: c.json.trim() } : { regex: c.regex ?? "" }), ...(c.shared ? { shared: true } : {}) }));
   // An id left empty comes from the step's name.
-  const s: Step = { ...step, id: step.id?.trim() || undefined, when: when.length ? when : undefined, capture: capture.length ? capture : undefined, end: kind === "end" ? step.end : undefined };
+  const output = kind === "run" || kind === "plugin" ? cleanOutput(step.output) : undefined;
+  const s: Step = { ...step, id: step.id?.trim() || undefined, when: when.length ? when : undefined, capture: capture.length ? capture : undefined, output, end: kind === "end" ? step.end : undefined };
   if (kind === "end") {
     const e = s.end!;
     const end: EndStep = { status: e.status ?? "succeeded" };
@@ -1627,6 +1769,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
           output_limit: rb.output_limit,
           exact_order: rb.exact_order ?? false,
           mask: rb.mask ?? [],
+          highlight: rb.highlight ?? [],
           rollout: rb.rollout ?? defaultRollout,
           // A copy's schedules start switched off, so it doesn't run by itself unasked.
           schedules: copyOf ? (rb.schedules ?? []).map((s) => ({ ...s, id: "", enabled: false })) : (rb.schedules ?? []),
@@ -1708,6 +1851,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
         .filter(Boolean),
       inputs: (input.inputs ?? []).map(cleanInput),
       steps: input.steps.map(cleanStep),
+      highlight: cleanHighlights(input.highlight),
       schedules: (input.schedules ?? []).map(cleanSchedule),
       notifications: (input.notifications ?? []).map(cleanNotification),
       rollout: onHosts ? cleanRollout(input.rollout) : { ...defaultRollout },
@@ -1862,6 +2006,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
               {step.end && <EndFields end={step.end} index={i} onChange={(end) => setStep(i, { end })} />}
               <WhenFields step={step} index={i} runbooks={(others.data ?? []).filter((r) => r.id !== id)} onChange={(patch) => setStep(i, patch)} />
               {stepKind(step) === "run" && <CaptureFields step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
+              {(stepKind(step) === "run" || stepKind(step) === "plugin") && <OutputFields step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
               {!step.approval && !step.end && <StepOptions step={step} index={i} onChange={(patch) => setStep(i, patch)} />}
             </Card>
           ))}
@@ -2029,6 +2174,13 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                 className="mt-2 w-full rounded-xl bg-surface-2 px-4 py-3 font-mono text-xs outline-none focus:ring-2 focus:ring-accent"
               />
               <p className="mt-1.5 text-xs text-muted">Regular expressions, one per line; matches show as •••••• like vault secrets, which are always hidden.</p>
+            </div>
+            <div>
+              <p className="text-sm font-medium">Highlight in output</p>
+              <div className="mt-2 rounded-xl bg-surface-2/60 p-4">
+                <HighlightRows rows={input.highlight ?? []} label="Runbook" narrow onChange={(highlight) => setInput((s) => ({ ...s, highlight }))} />
+              </div>
+              <p className="mt-1.5 text-xs text-muted">Text to color in every step's output, like ERROR or a percentage: a regular expression and a color. A step can have its own too, and can keep its output quiet or show it as a table.</p>
             </div>
           </Card>
           <Card className="p-6">

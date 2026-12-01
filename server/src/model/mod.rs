@@ -22,6 +22,7 @@ mod storage;
 mod pause;
 mod git;
 mod flow;
+mod output;
 
 pub use audit::*;
 pub use schedule::*;
@@ -43,6 +44,7 @@ pub use storage::*;
 pub use pause::*;
 pub use git::*;
 pub use flow::*;
+pub use output::*;
 
 /// Serde default for flags that start out on.
 fn yes() -> bool {

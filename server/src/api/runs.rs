@@ -148,6 +148,7 @@ fn adhoc_runbook(st: &AppState, ws: &str, input: AdhocInput) -> ApiResult<Runboo
             output_limit: None,
             exact_order: false,
             mask: vec![],
+            highlight: vec![],
             rollout: input.rollout,
             schedules: vec![],
             notifications: vec![],
@@ -178,6 +179,7 @@ fn adhoc_runbook(st: &AppState, ws: &str, input: AdhocInput) -> ApiResult<Runboo
         output_limit: checked.output_limit.unwrap_or_default(),
         exact_order: checked.exact_order,
         mask: checked.mask,
+        highlight: checked.highlight,
         rollout: checked.rollout,
         schedules: checked.schedules,
         notifications: checked.notifications,
@@ -389,6 +391,8 @@ struct LogsQuery {
     /// Only errors: stderr, plus the messages of steps that failed or were cancelled.
     #[serde(default)]
     errors: bool,
+    /// `hide` leaves out the steps' quiet lines, except those of steps that failed.
+    quiet: Option<String>,
 }
 
 impl LogsQuery {
@@ -400,10 +404,16 @@ impl LogsQuery {
         {
             return Err(crate::api::bad(format!("{bad:?} isn't a stream; use stdout, stderr or system.")));
         }
+        let hide_quiet = match self.quiet.as_deref() {
+            None | Some("show") => false,
+            Some("hide") => true,
+            Some(other) => return Err(crate::api::bad(format!("quiet={other:?} isn't known; use hide or show."))),
+        };
         let q = self.q.as_deref().map(str::to_lowercase).filter(|q| !q.is_empty());
         let failed: Vec<bool> = run.steps.iter().map(|s| matches!(s.status, Status::Failed | Status::Cancelled)).collect();
         Ok(move |l: &LogLine| {
             (!self.errors || l.stream == "stderr" || (l.stream == "system" && failed.get(l.step).copied().unwrap_or(false)))
+                && (!hide_quiet || !l.quiet || failed.get(l.step).copied().unwrap_or(false))
                 && self.step.is_none_or(|s| l.step == s)
                 && self.host.as_deref().is_none_or(|h| l.host == h)
                 && streams.as_ref().is_none_or(|list| list.contains(&l.stream.as_str()))

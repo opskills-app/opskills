@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_norway::{Mapping, Value};
 
-use crate::model::{Capture, Condition, EndScope, EndStep};
+use crate::model::{Capture, Color, Condition, EndScope, EndStep, Highlight, OutputOptions};
 use crate::model::{
     ApprovalStep, CallStep, CopyStep, FailurePolicy, HttpStep, InputDef, InputKind, LimitAction, Notification, OutputLimit, PluginStep, Rollout, RolloutMode, Runbook, RunbookInput, Schedule, Step,
     Targets, WebhookAuth, WebhookHeader, DEFAULT_STEP_TIMEOUT, LOCAL_HOST_ID, RUNBOOK_FILE_FORMAT,
@@ -194,7 +194,7 @@ fn input(def: &InputDef) -> Value {
 }
 
 fn step(s: &Step, names: &Names) -> Value {
-    let Step { id, name, run, copy, call, approval, http, plugin, end, when, capture, timeout_seconds, retries, retry_delay_seconds, continue_on_error } = s;
+    let Step { id, name, run, copy, call, approval, http, plugin, end, when, capture, output, timeout_seconds, retries, retry_delay_seconds, continue_on_error } = s;
     let mut m = Map::default();
     m.opt_text("id", id);
     m.put("name", text(name));
@@ -289,10 +289,32 @@ fn step(s: &Step, names: &Names) -> Value {
             })
             .collect(),
     );
+    if let Some(OutputOptions { quiet, quiet_pattern, highlight: marks, view }) = output {
+        let mut o = Map::default();
+        if let Some(quiet) = quiet {
+            o.put("quiet", word(quiet));
+        }
+        o.opt_text("quiet_pattern", quiet_pattern);
+        o.list("highlight", marks.iter().map(highlight).collect());
+        if let Some(view) = view {
+            o.put("view", word(view));
+        }
+        m.put("output", o.done());
+    }
     m.opt_number("timeout_seconds", *timeout_seconds);
     m.number("retries", u64::from(*retries));
     m.number("retry_delay_seconds", *retry_delay_seconds);
     m.flag("continue_on_error", *continue_on_error);
+    m.done()
+}
+
+fn highlight(h: &Highlight) -> Value {
+    let Highlight { pattern, color } = h;
+    let mut m = Map::default();
+    m.put("pattern", text(pattern));
+    if *color != Color::default() {
+        m.put("color", word(color));
+    }
     m.done()
 }
 
@@ -370,6 +392,7 @@ pub fn document(rb: &Runbook, names: &Names) -> Value {
         output_limit,
         exact_order,
         mask,
+        highlight: marks,
         rollout: spread,
         schedules,
         notifications,
@@ -413,6 +436,7 @@ pub fn document(rb: &Runbook, names: &Names) -> Value {
     }
     m.flag("exact_order", *exact_order);
     m.texts("mask", mask);
+    m.list("highlight", marks.iter().map(highlight).collect());
     m.list("schedules", schedules.iter().map(schedule).collect());
     m.list("notifications", notifications.iter().map(notification).collect());
     m.done()

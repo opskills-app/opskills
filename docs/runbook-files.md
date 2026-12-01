@@ -220,12 +220,12 @@ last column.
 | `rollout` | `mode`, `max_parallel`, `batch_size`, `canary`, `pause_seconds`, `on_host_failure` | One host after another |
 | `inputs` | Each with `name`, and `label`, `description`, `type`, `required`, `choices`, `default`, `pattern` | None |
 | `secrets` | Names of vault secrets | None |
-| `steps` | Required. Each has a `name` and one of `run`, `copy`, `call`, `http`, `approval`, `plugin`, `end`; and `id`, `when`, `capture`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error` | |
+| `steps` | Required. Each has a `name` and one of `run`, `copy`, `call`, `http`, `approval`, `plugin`, `end`; and `id`, `when`, `capture`, `output`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error` | |
 | `on_step_failure` | `stop` or `finish_then_fail` | `stop` |
 | `timeout_seconds` | The step timeout | 600 |
 | `run_timeout_seconds` | The longest a whole run may take | No limit |
 | `output_limit` | `lines`, and `action`: `truncate` or `fail` | 20000 lines, `truncate` |
-| `exact_order`, `mask` | Output settings | Off, none |
+| `exact_order`, `mask`, `highlight` | Output settings | Off, none, none |
 | `schedules` | Each with `cron` or `at`, and `name`, `timezone`, `enabled`, `inputs` | None |
 | `notifications` | Each with `on` and `email` or `webhook`, and `slow_after_seconds`, `headers`, `auth`, `body`, `enabled` | None |
 

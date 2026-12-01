@@ -1,6 +1,6 @@
 import { useState } from "react";
-import { ArrowLeft, CircleStop, Copy, FileText, Globe, Hand, ListFilter, Pencil, Play, Puzzle, ScanText, Terminal, Trash2, Workflow } from "lucide-react";
-import { api, conditionWords, LOCAL_HOST_ID, MAX_OUTPUT_LINES, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step, type StepPlugin } from "../api";
+import { ArrowLeft, CircleStop, Copy, Eye, FileText, Globe, Hand, ListFilter, Pencil, Play, Puzzle, ScanText, Terminal, Trash2, Workflow } from "lucide-react";
+import { api, conditionWords, LOCAL_HOST_ID, MAX_OUTPUT_LINES, outputWords, runsOnServer, stepId, useData, type FailurePolicy, type Host, type Rollout, type Run, type Runbook, type Step, type StepPlugin } from "../api";
 import { inputLabel } from "../components/StartRun";
 import { RunbookFileCard } from "../components/RunbookFiles";
 import { WebhooksCard } from "../components/Webhooks";
@@ -450,6 +450,12 @@ export function RunbookDetail({ id }: { id: string }) {
                             </span>
                           ))}
                         </span>
+                      </p>
+                    )}
+                    {s.output && outputWords(s.output).length > 0 && (
+                      <p className="mt-3 flex items-start gap-2 text-[13px] text-ink-2">
+                        <Eye className="mt-0.5 size-4 shrink-0 text-muted" />
+                        <span className="min-w-0 break-words">Output: {outputWords(s.output).join("; ")}.</span>
                       </p>
                     )}
                   </Card>

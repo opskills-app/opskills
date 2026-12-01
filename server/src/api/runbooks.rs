@@ -219,6 +219,7 @@ pub(super) fn assemble(input: RunbookInput, existing: Option<&Runbook>, id: Stri
         output_limit: input.output_limit.unwrap_or_default(),
         exact_order: input.exact_order,
         mask: input.mask,
+        highlight: input.highlight,
         rollout: input.rollout,
         schedules: input.schedules,
         notifications: input.notifications,
