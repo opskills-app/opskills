@@ -355,6 +355,9 @@ pub struct Step {
     /// Values to take from a command's output when it ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capture: Vec<Capture>,
+    /// How the step's output is shown: quiet lines, highlights, a view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<OutputOptions>,
     /// Overrides the runbook's step timeout. Accepts seconds or a duration like "10m".
     #[serde(default, deserialize_with = "seconds::option::deserialize")]
     pub timeout_seconds: Option<u64>,
@@ -825,6 +828,9 @@ pub struct Runbook {
     /// Regular expressions whose matches are hidden in the output, like vault secrets.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mask: Vec<String>,
+    /// Text to pick out in every step's output.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub highlight: Vec<Highlight>,
     #[serde(default)]
     pub rollout: Rollout,
     #[serde(default)]
@@ -886,6 +892,8 @@ pub struct RunbookInput {
     pub exact_order: bool,
     #[serde(default)]
     pub mask: Vec<String>,
+    #[serde(default)]
+    pub highlight: Vec<Highlight>,
     #[serde(default)]
     pub rollout: Rollout,
     #[serde(default)]
@@ -1061,6 +1069,7 @@ impl RunbookInput {
                 return Err(format!("The output limit must be {MIN_OUTPUT_LINES} to {MAX_OUTPUT_LINES} lines."));
             }
         self.mask = validate_mask_patterns(std::mem::take(&mut self.mask))?;
+        validate_highlights(&mut self.highlight).map_err(|e| format!("Highlights: {e}"))?;
         let mut secrets: Vec<String> = Vec::new();
         for reference in &self.secrets {
             let reference = reference.trim().to_string();
@@ -1161,6 +1170,13 @@ impl RunbookInput {
             }
             for capture in step.capture.iter_mut() {
                 capture.validate().map_err(|e| format!("Step {n}: {e}"))?;
+            }
+            step.output = step.output.take().filter(|o| !o.is_empty());
+            if let Some(output) = step.output.as_mut() {
+                if !has_command && step.plugin.is_none() {
+                    return Err(format!("Step {n}: only a step that runs a command or a plugin's step prints output to show another way."));
+                }
+                output.validate().map_err(|e| format!("Step {n}: {e}"))?;
             }
             if let Some(dup) = step.capture.iter().enumerate().find_map(|(k, c)| step.capture[..k].iter().any(|o| o.name == c.name && o.shared == c.shared).then_some(&c.name)) {
                 return Err(format!("Step {n} captures {dup} twice."));

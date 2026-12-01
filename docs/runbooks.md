@@ -899,6 +899,8 @@ on; scroll up to read and it stops, scroll back to the end and it follows again.
 - Click a step on the left to see only its output; on runs over several hosts, pick a
   host.
 - Turn line wrapping and times off for long lines or a narrow screen.
+- **Quiet** appears when a step keeps lines quiet, and shows them all; see
+  [Quiet steps](#quiet-steps).
 - The download button saves what is shown as a `.log` file.
 
 Long runs stay smooth: lines out of sight aren't drawn until you scroll to them.
@@ -933,6 +935,92 @@ alone) is refused, since it would hide nothing useful. The syntax is that of the
 back-references. A run keeps the patterns it started with, so changing them later
 doesn't change what earlier runs stored.
 
+### Quiet steps
+
+Some steps print a lot that nobody reads unless something goes wrong. Under **Show the
+output**, a step keeps its lines quiet (`"output"` with `"quiet"`):
+
+| `quiet` | Which lines are quiet |
+|---|---|
+| `all` | Everything the step prints |
+| `matching` | The lines `quiet_pattern` matches: hide the noise |
+| `not_matching` | Every other line: keep the summary |
+
+```json
+{"name": "Build", "run": "make all",
+ "output": {"quiet": "not_matching", "quiet_pattern": "^(warning|error|RESULT)"}}
+```
+
+Quiet lines are kept like any others. The run page folds them into one row, like
+`38 quiet lines`, that opens when you click it; **Quiet** in the toolbar shows them all,
+and a search finds them. **When the step fails, all of it is shown**, so the detail is
+there when it's needed. The pattern is a regular expression found anywhere in a line.
+What OpSkills says itself (the violet lines) is never quiet.
+
+### Highlighting text
+
+A highlight colors the text a regular expression matches, so the lines that matter stand
+out. Give the runbook highlights for every step under **Highlight in output**
+(`"highlight"`), and a step its own under **Show the output**:
+
+```json
+"highlight": [{"pattern": "ERROR|FATAL", "color": "red"}, {"pattern": "\\d+%", "color": "blue"}],
+"steps": [
+  {"name": "Disks", "run": "df -h",
+   "output": {"highlight": [{"pattern": "(\\S+) is (full)"}]}}
+]
+```
+
+- The colors are `amber` (when left out), `red`, `green`, `blue` and `purple`.
+- A pattern without groups colors everything it matches. With groups in brackets, only
+  the groups are colored: `(\S+) is (full)` colors the two words and leaves ` is `.
+- A step's own highlights come before the runbook's, and where two overlap the first
+  keeps the text. Up to 10 for a step and 10 for a runbook; a pattern that matches empty
+  text is refused.
+- Highlights are found when a line is stored, after secrets are hidden, and kept with
+  the line. Changing them later doesn't change earlier runs.
+
+### Tables, JSON and Markdown
+
+A step's output can be drawn as more than text. Under **Show the output**, **Show it
+as** (`"output"` with `"view"`) draws everything the step prints on standard output as
+one thing:
+
+| `view` | What the step prints | What the run page draws |
+|---|---|---|
+| `csv` | Lines of comma-separated values; the first line names the columns | A table |
+| `json` | JSON | A table for a list of objects or for one object; anything else laid out with indents |
+| `keyvalue` | Lines of `key=value` | A table of two columns |
+| `markdown` | Markdown | Headings, lists, emphasis, code, links and tables |
+
+```json
+{"name": "Disk use", "run": "echo mount,use; df -P | awk 'NR>1 {print $6\",\"$5}'",
+ "output": {"view": "csv"}}
+```
+
+To draw only a part of the output, leave the view out and have the step print a
+`::view` line before that part and `::endview` after it. Those two lines aren't shown:
+
+```sh
+echo "Checking the pool"
+echo "::view json"
+curl -fsS https://lb.acme.example/pools/web
+echo "::endview"
+echo "Done"
+```
+
+- Each block has **Show as text** to see what was printed. A block that can't be read
+  as its kind (JSON with a mistake in it) is shown as text, with a line saying so; so
+  is one of more than 2,000 lines.
+- While you search, every block is shown as text, so a match inside one can be found.
+- **HTML is never drawn.** Markup a step prints stays text, in Markdown too, and a link
+  opens only an `http://` or `https://` address, in a new tab.
+- The lines themselves are kept as text: downloads, the API and notifications see what
+  the step printed.
+- A block left open ends with its step, and each try of a retried step has its own.
+
+`output` is for steps that run a command and for a [plugin's steps](#run-a-plugins-step).
+
 ### Output limit
 
 A run keeps up to 20,000 lines of output (system lines included). A runbook can set a
@@ -950,8 +1038,12 @@ the step that is running, skips the rest and marks the run failed.
 `GET /api/v1/runs/{id}/logs` returns `{"lines": [...], "more": false, "total": 3004}`:
 up to `limit` lines (5,000 by default, 20,000 at most), `more` when more lines match,
 and `total`, the lines the run has kept. Each line is
-`{"seq", "ts", "step", "host", "stream", "line"}`. It takes these filters, which can be
-combined:
+`{"seq", "ts", "step", "host", "stream", "line"}`, plus, when they apply, `"quiet": true`
+(one of its step's [quiet lines](#quiet-steps)), `"marks"` (its
+[highlights](#highlighting-text): `[start, end, "color"]` each, counted in UTF-16 units
+as JavaScript counts), and `"view"` with `"block"` (the kind of
+[block](#tables-json-and-markdown) the line is part of, and the `seq` of the block's
+first line). It takes these filters, which can be combined:
 
 | Parameter | Lines returned |
 |---|---|
@@ -963,6 +1055,7 @@ combined:
 | `stream=stdout,stderr` | Of these streams (`stdout`, `stderr`, `system`) |
 | `errors=true` | stderr, plus the system lines of steps that failed or were cancelled |
 | `q=TEXT` | Containing this text, ignoring case |
+| `quiet=hide` | Without the steps' quiet lines, except those of steps that failed or were cancelled |
 
 `GET /api/v1/runs/{id}/logs.txt` takes the same filters and downloads the lines as a
 text file, one per line: time, host, step name, stream and text, separated by tabs.

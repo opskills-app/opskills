@@ -156,7 +156,8 @@ fn everything(host: &str, drain: &str) -> Value {
                 {"value": "{{ steps.drain.status }}", "op": "not_empty"}
             ]},
             {"id": "deploy", "name": "Deploy", "run": "set -e\n./deploy.sh \"{{ inputs.version }}\"\n\necho \"::output url=https://shop.acme.example/{{ inputs.version }}\"\n", "timeout_seconds": 900, "retries": 2, "retry_delay_seconds": 30, "continue_on_error": true,
-             "capture": [{"name": "commit", "regex": "commit ([0-9a-f]{7,40})"}, {"name": "build", "json": "build.id", "shared": true}]},
+             "capture": [{"name": "commit", "regex": "commit ([0-9a-f]{7,40})"}, {"name": "build", "json": "build.id", "shared": true}],
+             "output": {"quiet": "not_matching", "quiet_pattern": "^(commit|warning|error)", "highlight": [{"pattern": "warning"}, {"pattern": "(error): (.*)", "color": "red"}], "view": "markdown"}},
             {"name": "Tell the load balancer", "http": {"method": "POST", "url": "https://lb.acme.example/pools/{{ inputs.env }}", "headers": {"Authorization": "Bearer {{ secrets.DEPLOY_KEY }}", "Content-Type": "application/json"}, "body": "{\"url\": \"{{ steps.deploy.outputs.url }}\"}", "expect": [200, 204], "follow_redirects": true}},
             {"name": "Ask the load balancer", "http": {"url": "https://lb.acme.example/health"}},
             {"name": "Check", "run": "curl -fsS {{ steps.deploy.outputs.url }}/health"},
@@ -169,6 +170,7 @@ fn everything(host: &str, drain: &str) -> Value {
         "output_limit": {"lines": 5000, "action": "fail"},
         "exact_order": true,
         "mask": ["token=\\S+"],
+        "highlight": [{"pattern": "FAILED|fatal", "color": "red"}, {"pattern": "changed=[1-9]\\d*", "color": "blue"}],
         "schedules": [
             {"name": "Nightly", "cron": "15 3 * * *", "timezone": "Europe/Berlin", "inputs": {"version": "1.2.3"}},
             {"name": "Once", "at": 4_102_444_800_000u64, "enabled": false, "inputs": {"version": "2.0.0", "env": "production"}},
@@ -388,10 +390,10 @@ async fn an_import_refuses_what_the_editor_would_refuse_and_says_why() {
         ("opskills: runbook/v1\nname: A\nsteps: []\n", "A runbook file needs a slug, like `slug: restart-web`: it is how an import finds the runbook again."),
         ("opskills: runbook/v2\nslug: a\nname: A\nsteps:\n  - name: S\n    run: x\n", "This file is written as \"runbook/v2\"; this version of OpSkills reads runbook/v1."),
         ("opskills: runbook/v1\nslug: Not A Slug\nname: A\nsteps: []\n", "The slug \"Not A Slug\" must be 1 to 60 lower case letters, digits and dashes, like restart-web."),
-        ("opskills: runbook/v1\nslug: a\nname: A\nsteps:\n  - name: S\n    run: x\n    retires: 3\n", "Line 7: steps[0]: unknown field `retires`, expected one of `id`, `name`, `run`, `copy`, `call`, `approval`, `http`, `plugin`, `end`, `when`, `capture`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error`."),
+        ("opskills: runbook/v1\nslug: a\nname: A\nsteps:\n  - name: S\n    run: x\n    retires: 3\n", "Line 7: steps[0]: unknown field `retires`, expected one of `id`, `name`, `run`, `copy`, `call`, `approval`, `http`, `plugin`, `end`, `when`, `capture`, `output`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error`."),
         ("opskills: runbook/v1\nslug: a\nname: A\nsteps:\n  - name: S\n    run: x\nschedules:\n  - at: tomorrow\n", "Line 8: schedules[0]: \"tomorrow\" is not a time. Write it with its offset, like 2026-12-01T03:15:00Z."),
         ("opskills: runbook/v1\nslug: a\nname: A\nsteps: []\n", "A runbook needs 1 to 50 steps."),
-        ("apiVersion: v1\nkind: ConfigMap\n", "Line 1: unknown field `apiVersion`, expected one of `opskills`, `slug`, `name`, `description`, `tags`, `inputs`, `steps`, `on_step_failure`, `output_limit`, `exact_order`, `mask`, `rollout`, `schedules`, `notifications`, `secrets`, `targets`, `timeout_seconds`, `run_timeout_seconds`, `enabled`, `one_at_a_time`."),
+        ("apiVersion: v1\nkind: ConfigMap\n", "Line 1: unknown field `apiVersion`, expected one of `opskills`, `slug`, `name`, `description`, `tags`, `inputs`, `steps`, `on_step_failure`, `output_limit`, `exact_order`, `mask`, `highlight`, `rollout`, `schedules`, `notifications`, `secrets`, `targets`, `timeout_seconds`, `run_timeout_seconds`, `enabled`, `one_at_a_time`."),
         ("- just\n- a list\n", "Line 1: invalid type: sequence, expected struct RunbookInput."),
     ] {
         let r = import(&s, &c, "?check=true", &[("a.yaml", text)]).await;

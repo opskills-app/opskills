@@ -146,6 +146,38 @@ export interface Capture {
   shared?: boolean;
 }
 
+/** Which of a step's lines are quiet: kept, but folded away unless the step fails. */
+export type Quiet = "all" | "matching" | "not_matching";
+export const HIGHLIGHT_COLORS = ["amber", "red", "green", "blue", "purple"] as const;
+export type HighlightColor = (typeof HIGHLIGHT_COLORS)[number];
+/** Text to pick out in the output: the match, or only its groups. */
+export interface Highlight {
+  pattern: string;
+  color?: HighlightColor;
+}
+export const VIEW_KINDS = ["json", "csv", "keyvalue", "markdown"] as const;
+export type ViewKind = (typeof VIEW_KINDS)[number];
+export const VIEW_WORDS: Record<ViewKind, string> = { json: "JSON", csv: "a table (CSV)", keyvalue: "key=value lines", markdown: "Markdown" };
+/** How a step's output is shown. */
+export interface OutputOptions {
+  quiet?: Quiet;
+  quiet_pattern?: string;
+  highlight?: Highlight[];
+  /** Everything the step prints is one block of this kind. */
+  view?: ViewKind;
+}
+
+/** A step's output options in words, for the runbook's page. */
+export function outputWords(o: OutputOptions): string[] {
+  const words: string[] = [];
+  if (o.quiet === "all") words.push("quiet unless it fails");
+  if (o.quiet === "matching") words.push(`lines matching ${o.quiet_pattern} are quiet`);
+  if (o.quiet === "not_matching") words.push(`only lines matching ${o.quiet_pattern} show`);
+  if (o.view) words.push(`shown as ${VIEW_WORDS[o.view]}`);
+  if (o.highlight?.length) words.push(`${o.highlight.length} highlight${o.highlight.length === 1 ? "" : "s"}`);
+  return words;
+}
+
 export type StepKind = "run" | "copy" | "call" | "http" | "approval" | "plugin" | "end";
 
 export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep; http?: HttpStep; plugin?: PluginStep; end?: EndStep }): StepKind {
@@ -179,6 +211,8 @@ export interface Step {
   when?: Condition[];
   /** Outputs taken from what a command step printed. */
   capture?: Capture[];
+  /** How the step's output is shown: quiet lines, highlights, a view. */
+  output?: OutputOptions;
   /** Overrides the runbook's step timeout. The API also accepts strings like "10m". */
   timeout_seconds?: number | string | null;
   /** Further tries after a failure, 0 to 10. */
@@ -347,6 +381,8 @@ export interface Runbook {
   exact_order?: boolean;
   /** Regular expressions whose matches are hidden in output. */
   mask?: string[];
+  /** Text to pick out in every step's output. */
+  highlight?: Highlight[];
   rollout: Rollout;
   schedules: Schedule[];
   notifications?: Notification[];
@@ -375,6 +411,8 @@ export interface RunbookInput {
   output_limit?: OutputLimit;
   exact_order?: boolean;
   mask?: string[];
+  /** Text to pick out in every step's output. */
+  highlight?: Highlight[];
   rollout?: Rollout;
   schedules?: Schedule[];
   notifications?: Notification[];
@@ -663,6 +701,7 @@ export interface StepResult {
   end?: EndStep;
   when?: Condition[];
   capture?: Capture[];
+  output?: OutputOptions;
   /** Why its conditions skipped it, or what a step that ends the run said. */
   message?: string;
 }
@@ -693,6 +732,8 @@ export interface Run {
   output_limit?: OutputLimit;
   exact_order?: boolean;
   mask?: string[];
+  /** Text to pick out in every step's output. */
+  highlight?: Highlight[];
   rollout?: Rollout;
   hosts: { id: string; name: string; attributes?: Record<string, string> }[];
   /** Targeted hosts left out because nothing can reach them yet. */
@@ -942,6 +983,14 @@ export interface LogLine {
   host: string;
   stream: "stdout" | "stderr" | "system";
   line: string;
+  /** One of its step's quiet lines. */
+  quiet?: boolean;
+  /** Stretches to highlight: start, end (as JavaScript counts) and color. */
+  marks?: [number, number, HighlightColor][];
+  /** The line is part of a block drawn as this. */
+  view?: ViewKind;
+  /** Which block: the number of the line that opened it. */
+  block?: number;
 }
 
 /** What happens, or would happen, to one runbook of an import. */

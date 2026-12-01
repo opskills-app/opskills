@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, BookPlus, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Download, Filter, Loader2, Redo2, RotateCcw, Search, Server, Trash2, TriangleAlert, WrapText, X } from "lucide-react";
-import { api, isActive, type LogLine, type Run, type Runbook, type StepResult } from "../api";
+import { ArrowDownToLine, ArrowLeft, ArrowUpRight, Ban, BookPlus, Check, ChevronDown, ChevronUp, CircleStop, Clock3, Download, Filter, Loader2, Redo2, RotateCcw, Search, Server, Trash2, TriangleAlert, VolumeX, WrapText, X } from "lucide-react";
+import { api, isActive, type LogLine, type Run, type Runbook, type StepResult, type ViewKind } from "../api";
+import { MarkedText, renderView } from "../components/OutputView";
 import { clock, duration, runDuration, runNumber, timeAgo } from "../format";
 import { Button, Card, CardHeader, cx, ErrorNote, StatusPill } from "../components/ui";
 import { RunNotices } from "../components/Notifications";
@@ -10,19 +11,14 @@ import { go } from "../router";
 import { useRunNow } from "./Runbooks";
 import { useCan, useFollowWorkspace } from "../session";
 
-/** `text` with each occurrence of `q` (ignoring case) marked. */
-function Highlight({ text, q }: { text: string; q: string }) {
-  if (!q) return <>{text || " "}</>;
-  const lower = text.toLowerCase();
-  const parts: React.ReactNode[] = [];
-  let at = 0;
-  for (let i = lower.indexOf(q); i !== -1; i = lower.indexOf(q, i + q.length)) {
-    parts.push(text.slice(at, i), <mark key={i} className="rounded-sm bg-amber-300/80 text-black">{text.slice(i, i + q.length)}</mark>);
-    at = i + q.length;
-  }
-  parts.push(text.slice(at));
-  return <>{parts}</>;
-}
+/** What the output box draws: a line, a step's quiet lines folded into one row, or a
+ *  block's heading with the block drawn under it. */
+type Row =
+  | { kind: "line"; line: LogLine; dim: boolean }
+  | { kind: "fold"; first: number; count: number; step: number; host: string }
+  | { kind: "block"; id: number; view: ViewKind; lines: LogLine[]; raw: boolean };
+
+const VIEW_LABEL: Record<ViewKind, string> = { json: "JSON", csv: "Table", keyvalue: "Values", markdown: "Markdown" };
 
 /** A small on/off button in the output toolbar. */
 function ToggleButton({ on, onClick, title, children }: { on: boolean; onClick: () => void; title: string; children: React.ReactNode }) {
@@ -159,6 +155,11 @@ export function RunDetail({ id }: { id: string }) {
   const [errorsOnly, setErrorsOnly] = useState(false);
   const [onlyMatches, setOnlyMatches] = useState(false);
   const [wrap, setWrap] = useState(true);
+  // Quiet lines: all shown, or the folds the reader opened (by their first line).
+  const [showQuiet, setShowQuiet] = useState(false);
+  const [openFolds, setOpenFolds] = useState<Set<number>>(new Set());
+  // Blocks the reader wants as text.
+  const [rawBlocks, setRawBlocks] = useState<Set<number>>(new Set());
   const [times, setTimes] = useState(true);
   const [matchAt, setMatchAt] = useState(0);
   const [q, setQ] = useState("");
@@ -188,6 +189,42 @@ export function RunDetail({ id }: { id: string }) {
       ),
     [lines, stepFilter, hostFilter, errorsOnly, failedSteps, onlyMatches, needle],
   );
+  const hasQuiet = useMemo(() => lines.some((l) => l.quiet), [lines]);
+  // The rows to draw. A step's quiet lines fold into one row unless the step failed,
+  // the reader asked for them, or the search found one; a block's lines are drawn as
+  // one thing, except while searching, when everything is text.
+  const rows = useMemo(() => {
+    const out: Row[] = [];
+    const blocks = new Map<number, Extract<Row, { kind: "block" }>>();
+    let fold: Extract<Row, { kind: "fold" }> | null = null;
+    let group: { first: number; step: number } | null = null;
+    for (const l of shown) {
+      const quiet = !!l.quiet && !failedSteps.has(l.step);
+      if (quiet && !showQuiet && !(needle && l.line.toLowerCase().includes(needle))) {
+        if (!group || group.step !== l.step) group = { first: l.seq, step: l.step };
+        if (!openFolds.has(group.first)) {
+          if (fold && fold.first === group.first) fold.count++;
+          else out.push((fold = { kind: "fold", first: group.first, count: 1, step: l.step, host: l.host }));
+          continue;
+        }
+      } else {
+        group = null;
+        fold = null;
+      }
+      if (l.block !== undefined && l.view) {
+        let b = blocks.get(l.block);
+        if (!b) {
+          b = { kind: "block", id: l.block, view: l.view, lines: [], raw: !!needle || rawBlocks.has(l.block) };
+          blocks.set(l.block, b);
+          out.push(b);
+        }
+        b.lines.push(l);
+        if (!b.raw) continue;
+      }
+      out.push({ kind: "line", line: l, dim: quiet });
+    }
+    return out;
+  }, [shown, failedSteps, showQuiet, openFolds, rawBlocks, needle]);
   // Sequence numbers of the shown lines that contain the search text.
   const matches = useMemo(() => (needle ? shown.filter((l) => l.line.toLowerCase().includes(needle)).map((l) => l.seq) : []), [shown, needle]);
 
@@ -614,6 +651,11 @@ export function RunDetail({ id }: { id: string }) {
                 <TriangleAlert className="size-3.5" /> Errors
               </ToggleButton>
             )}
+            {hasQuiet && (
+              <ToggleButton on={showQuiet} onClick={() => setShowQuiet((v) => !v)} title="Show quiet lines (a failed step's are always shown)">
+                <VolumeX className="size-3.5" /> Quiet
+              </ToggleButton>
+            )}
             <ToggleButton on={wrap} onClick={() => setWrap((v) => !v)} title="Wrap long lines">
               <WrapText className="size-3.5" />
             </ToggleButton>
@@ -647,19 +689,78 @@ export function RunDetail({ id }: { id: string }) {
             className={cx("scroll-thin max-h-[640px] flex-1 overflow-y-auto py-2 font-mono text-[12.5px] leading-6", !wrap && "overflow-x-auto")}
           >
             <div ref={contentRef}>
-              {shown.map((l) => {
+              {rows.map((row) => {
+                const columns = multi ? (times ? "grid-cols-[64px_minmax(0,88px)_28px_minmax(0,1fr)]" : "grid-cols-[minmax(0,88px)_28px_minmax(0,1fr)]") : times ? "grid-cols-[64px_44px_minmax(0,1fr)]" : "grid-cols-[44px_minmax(0,1fr)]";
+                if (row.kind === "fold") {
+                  return (
+                    <button
+                      key={`q${row.first}`}
+                      type="button"
+                      data-fold={row.first}
+                      onClick={() => setOpenFolds((s) => new Set(s).add(row.first))}
+                      title="Show these lines"
+                      className={cx("grid w-full gap-3 px-4 text-left text-white/35 hover:bg-white/[0.04] hover:text-white/70", columns)}
+                    >
+                      {times && <span />}
+                      {multi && <span className="truncate text-sky-300/40">{row.host}</span>}
+                      <span>#{stepNo(row.step)}</span>
+                      <span className="flex items-center gap-1.5">
+                        <VolumeX className="size-3" /> {row.count} quiet {row.count === 1 ? "line" : "lines"}
+                      </span>
+                    </button>
+                  );
+                }
+                if (row.kind === "block") {
+                  const first = row.lines[0];
+                  const drawn = row.raw ? null : renderView(row.view, row.lines.map((l) => l.line));
+                  const problem = drawn && "problem" in drawn ? drawn.problem : null;
+                  const toggle = () =>
+                    setRawBlocks((s) => {
+                      const next = new Set(s);
+                      if (!next.delete(row.id)) next.add(row.id);
+                      return next;
+                    });
+                  return (
+                    <div key={`b${row.id}`} data-block={row.id} data-view={row.view} className="px-4 py-1">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-white/45">
+                        {times && <span className="tabular-nums">{clock(first.ts)}</span>}
+                        {multi && <span className="text-sky-300/70">{first.host}</span>}
+                        <span>#{stepNo(first.step)}</span>
+                        <span className="rounded bg-white/10 px-1.5 font-sans font-medium text-white/70">{VIEW_LABEL[row.view]}</span>
+                        {drawn && "what" in drawn && <span className="font-sans">{drawn.what}</span>}
+                        {problem && <span className="font-sans text-amber-300/80">{problem}</span>}
+                        {needle ? (
+                          <span className="font-sans">Shown as text while you search.</span>
+                        ) : (
+                          !problem && (
+                            <button type="button" onClick={toggle} className="rounded px-1 font-sans text-white/60 underline decoration-white/25 hover:text-white">
+                              {row.raw ? `Show as ${VIEW_LABEL[row.view]}` : "Show as text"}
+                            </button>
+                          )
+                        )}
+                      </div>
+                      {drawn && "node" in drawn && <div className="mt-1 mb-1.5 max-w-full rounded-lg border border-white/10 bg-white/[0.03] text-term-ink">{drawn.node}</div>}
+                      {problem && (
+                        <div className="mt-1 mb-1.5">
+                          {row.lines.map((l) => (
+                            <div key={l.seq} data-seq={l.seq} className={wrap ? "break-words whitespace-pre-wrap" : "whitespace-pre"}>
+                              {l.line || " "}
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+                const l = row.line;
                 const current = needle && matches[matchAt] === l.seq;
                 return (
                   <div
                     key={l.seq}
                     data-seq={l.seq}
+                    data-quiet={l.quiet ? "true" : undefined}
                     style={{ contentVisibility: "auto", containIntrinsicSize: "auto 24px" }}
-                    className={cx(
-                      "grid gap-3 px-4 hover:bg-white/[0.04]",
-                      current && "bg-amber-300/15",
-                      multi ? (times ? "grid-cols-[64px_minmax(0,88px)_28px_minmax(0,1fr)]" : "grid-cols-[minmax(0,88px)_28px_minmax(0,1fr)]") : times ? "grid-cols-[64px_44px_minmax(0,1fr)]" : "grid-cols-[44px_minmax(0,1fr)]",
-                      !wrap && "w-max min-w-full",
-                    )}
+                    className={cx("grid gap-3 px-4 hover:bg-white/[0.04]", current && "bg-amber-300/15", columns, !wrap && "w-max min-w-full")}
                   >
                     {times && <span className="text-white/30 tabular-nums">{clock(l.ts)}</span>}
                     {multi && (
@@ -668,8 +769,8 @@ export function RunDetail({ id }: { id: string }) {
                       </span>
                     )}
                     <span className="text-white/35">#{stepNo(l.step)}</span>
-                    <span className={cx(wrap ? "break-words whitespace-pre-wrap" : "whitespace-pre", l.stream === "stderr" && "text-amber-300", l.stream === "system" && "text-violet-300")}>
-                      <Highlight text={l.line} q={needle} />
+                    <span className={cx(wrap ? "break-words whitespace-pre-wrap" : "whitespace-pre", l.stream === "stderr" && "text-amber-300", l.stream === "system" && "text-violet-300", row.dim && "opacity-60")}>
+                      <MarkedText text={l.line} marks={l.marks} q={needle} />
                     </span>
                   </div>
                 );
