@@ -134,8 +134,8 @@ fn everything(host: &str, drain: &str) -> Value {
         "tags": ["deploy", "shop"],
         "enabled": false,
         "one_at_a_time": true,
-        "targets": {"hosts": [host, "local"], "tags": ["web"], "filter": "tags:web !name:db-*"},
-        "rollout": {"mode": "batches", "batch_size": "25%", "canary": 1, "pause_seconds": 30, "on_host_failure": "continue"},
+        "targets": {"hosts": [host, "local"], "tags": ["web"], "filter": "tags:web !name:db-*", "pick": 5},
+        "rollout": {"mode": "batches", "batch_size": "25%", "canary": 1, "pause_seconds": 30, "on_host_failure": "continue", "order_by": "rack", "order": "descending"},
         "inputs": [
             {"name": "version", "label": "Version", "description": "The release to deploy.", "required": true, "pattern": "[0-9]+\\.[0-9]+\\.[0-9]+"},
             {"name": "env", "type": "choice", "choices": ["staging", "production"], "default": "staging"},
@@ -162,6 +162,8 @@ fn everything(host: &str, drain: &str) -> Value {
             {"name": "Ask the load balancer", "http": {"url": "https://lb.acme.example/health"}},
             {"name": "Check", "run": "curl -fsS {{ steps.deploy.outputs.url }}/health"},
             {"name": "Wait for a yes", "approval": {}},
+            {"name": "Refresh the inventory", "refresh": {"sources": ["Cloud", "Racks"]}},
+            {"name": "Refresh everything", "refresh": {}},
             {"name": "Stop everything", "end": {"status": "failed", "scope": "run"}, "when": [{"value": "{{ steps.deploy.status }}", "op": "equals", "to": "failed"}]}
         ],
         "on_step_failure": "finish_then_fail",
@@ -390,7 +392,7 @@ async fn an_import_refuses_what_the_editor_would_refuse_and_says_why() {
         ("opskills: runbook/v1\nname: A\nsteps: []\n", "A runbook file needs a slug, like `slug: restart-web`: it is how an import finds the runbook again."),
         ("opskills: runbook/v2\nslug: a\nname: A\nsteps:\n  - name: S\n    run: x\n", "This file is written as \"runbook/v2\"; this version of OpSkills reads runbook/v1."),
         ("opskills: runbook/v1\nslug: Not A Slug\nname: A\nsteps: []\n", "The slug \"Not A Slug\" must be 1 to 60 lower case letters, digits and dashes, like restart-web."),
-        ("opskills: runbook/v1\nslug: a\nname: A\nsteps:\n  - name: S\n    run: x\n    retires: 3\n", "Line 7: steps[0]: unknown field `retires`, expected one of `id`, `name`, `run`, `copy`, `call`, `approval`, `http`, `plugin`, `end`, `when`, `capture`, `output`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error`."),
+        ("opskills: runbook/v1\nslug: a\nname: A\nsteps:\n  - name: S\n    run: x\n    retires: 3\n", "Line 7: steps[0]: unknown field `retires`, expected one of `id`, `name`, `run`, `copy`, `call`, `approval`, `http`, `plugin`, `end`, `refresh`, `when`, `capture`, `output`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error`."),
         ("opskills: runbook/v1\nslug: a\nname: A\nsteps:\n  - name: S\n    run: x\nschedules:\n  - at: tomorrow\n", "Line 8: schedules[0]: \"tomorrow\" is not a time. Write it with its offset, like 2026-12-01T03:15:00Z."),
         ("opskills: runbook/v1\nslug: a\nname: A\nsteps: []\n", "A runbook needs 1 to 50 steps."),
         ("apiVersion: v1\nkind: ConfigMap\n", "Line 1: unknown field `apiVersion`, expected one of `opskills`, `slug`, `name`, `description`, `tags`, `inputs`, `steps`, `on_step_failure`, `output_limit`, `exact_order`, `mask`, `highlight`, `rollout`, `schedules`, `notifications`, `secrets`, `targets`, `timeout_seconds`, `run_timeout_seconds`, `enabled`, `one_at_a_time`."),

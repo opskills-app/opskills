@@ -55,6 +55,8 @@ pub struct StepResult {
     pub outputs: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end: Option<EndStep>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh: Option<RefreshStep>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub when: Vec<Condition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -124,6 +126,9 @@ pub struct Run {
     /// inventory source, without the agent).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skipped_hosts: Vec<String>,
+    /// Targeted hosts this run left out because its targets pick only some, by chance.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub not_picked: Vec<String>,
     pub steps: Vec<StepResult>,
     pub error: Option<String>,
     pub log_lines: u64,
@@ -318,7 +323,7 @@ impl Run {
             exact_order: runbook.exact_order,
             mask: runbook.mask.clone(),
             highlight: runbook.highlight.clone(),
-            rollout: runbook.rollout,
+            rollout: runbook.rollout.clone(),
             id: uuid::Uuid::now_v7().to_string(),
             workspace: runbook.workspace.clone(),
             runbook_id: runbook.id.clone(),
@@ -360,6 +365,7 @@ impl Run {
                         child_run_id: None,
                         outputs: BTreeMap::new(),
                         end: s.end.clone(),
+                        refresh: s.refresh.clone(),
                         when: s.when.clone(),
                         capture: s.capture.clone(),
                         output: s.output.clone(),
@@ -369,6 +375,7 @@ impl Run {
                 .collect(),
             hosts,
             skipped_hosts: vec![],
+            not_picked: vec![],
             error: None,
             log_lines: 0,
             parent: None,

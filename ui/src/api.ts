@@ -178,10 +178,24 @@ export function outputWords(o: OutputOptions): string[] {
   return words;
 }
 
-export type StepKind = "run" | "copy" | "call" | "http" | "approval" | "plugin" | "end";
+export type StepKind = "run" | "copy" | "call" | "http" | "approval" | "plugin" | "refresh" | "end";
 
-export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep; http?: HttpStep; plugin?: PluginStep; end?: EndStep }): StepKind {
-  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : s.http ? "http" : s.plugin ? "plugin" : s.end ? "end" : "run";
+export function stepKind(s: { copy?: CopyStep; call?: CallStep; approval?: ApprovalStep; http?: HttpStep; plugin?: PluginStep; end?: EndStep; refresh?: RefreshStep }): StepKind {
+  return s.copy ? "copy" : s.call ? "call" : s.approval ? "approval" : s.http ? "http" : s.plugin ? "plugin" : s.end ? "end" : s.refresh ? "refresh" : "run";
+}
+
+/** A step that refreshes inventory sources, once for the run. */
+export interface RefreshStep {
+  /** The workspace's sources by name; every source that is on when left out. */
+  sources?: string[];
+  /** The editor's own: the names as typed, until the runbook is saved. */
+  sources_text?: string;
+}
+
+/** What a refresh step does, in words. */
+export function refreshWords(r: RefreshStep): string {
+  const names = r.sources ?? [];
+  return names.length === 0 ? "Refreshes every inventory source of the workspace" : `Refreshes the inventory source${names.length === 1 ? "" : "s"} ${names.join(", ")}`;
 }
 
 /** The id later steps read a step's outputs by: its own, or one made from its name. */
@@ -207,6 +221,7 @@ export interface Step {
   http?: HttpStep;
   plugin?: PluginStep;
   end?: EndStep;
+  refresh?: RefreshStep;
   /** The step runs only when all of these hold; otherwise it is skipped. */
   when?: Condition[];
   /** Outputs taken from what a command step printed. */
@@ -249,8 +264,8 @@ export const MAX_OUTPUT_LINES = 20000;
 
 /** How a run spreads over its hosts. */
 export interface Rollout {
-  mode: "sequential" | "parallel" | "batches";
-  /** Parallel: most hosts at once; 0 means all. */
+  mode: "sequential" | "parallel" | "batches" | "tiers";
+  /** Parallel and tiers: most hosts at once; 0 means all (of a tier). */
   max_parallel?: number;
   /** Batches: a number of hosts, or a percentage like "25%". */
   batch_size?: number | string;
@@ -260,6 +275,9 @@ export interface Rollout {
   pause_seconds?: number | string;
   /** Unset: follows the runbook's "when a step fails" setting. */
   on_host_failure?: "stop" | "continue";
+  /** The hosts run in the order of this attribute's value, or of their `name`. */
+  order_by?: string;
+  order?: "ascending" | "descending";
 }
 
 /** When a runbook runs by itself: a cron expression in a time zone, or once. */
@@ -355,6 +373,8 @@ export interface Targets {
   tags: string[];
   /** A host filter expression, like "tags:web !name:db-*". */
   filter?: string;
+  /** Each run goes to this many of those hosts, chosen by chance. */
+  pick?: number;
 }
 
 export const LOCAL_HOST_ID = "local";
@@ -690,6 +710,7 @@ export interface StepResult {
   approval?: ApprovalStep;
   http?: HttpStep;
   plugin?: PluginStep;
+  refresh?: RefreshStep;
   /** The version of the plugin that ran the step. */
   plugin_version?: string;
   /** The run a call step started. */
@@ -738,6 +759,8 @@ export interface Run {
   hosts: { id: string; name: string; attributes?: Record<string, string> }[];
   /** Targeted hosts left out because nothing can reach them yet. */
   skipped_hosts?: string[];
+  /** Targeted hosts this run left out because its targets pick only some, by chance. */
+  not_picked?: string[];
   steps: StepResult[];
   error: string | null;
   log_lines: number;

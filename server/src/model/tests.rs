@@ -88,26 +88,120 @@ fn step_options_are_checked() {
 
 #[test]
 fn rollouts_plan_their_waves() {
-    let plan = |r: Rollout, n: usize| r.waves(n).into_iter().map(|w| (w.label, w.hosts, w.concurrency)).collect::<Vec<_>>();
+    let plan = |r: &Rollout, n: usize| r.waves(n).into_iter().map(|w| (w.label, w.hosts, w.concurrency)).collect::<Vec<_>>();
     let seq = Rollout::default();
-    assert_eq!(plan(seq, 3), vec![(String::new(), 0..3, 1)]);
-    assert_eq!(plan(Rollout { canary: 1, ..seq }, 3), vec![("Canary".into(), 0..1, 1), (String::new(), 1..3, 1)]);
-    let par = Rollout { mode: RolloutMode::Parallel, ..seq };
-    assert_eq!(plan(par, 4), vec![(String::new(), 0..4, 4)]);
-    assert_eq!(plan(Rollout { max_parallel: 2, ..par }, 5), vec![(String::new(), 0..5, 2)]);
-    let batches = Rollout { mode: RolloutMode::Batches, batch_size: Some(BatchSize::Percent(40)), canary: 1, ..seq };
+    assert_eq!(plan(&seq, 3), vec![(String::new(), 0..3, 1)]);
+    assert_eq!(plan(&Rollout { canary: 1, ..seq.clone() }, 3), vec![("Canary".into(), 0..1, 1), (String::new(), 1..3, 1)]);
+    let par = Rollout { mode: RolloutMode::Parallel, ..seq.clone() };
+    assert_eq!(plan(&par, 4), vec![(String::new(), 0..4, 4)]);
+    assert_eq!(plan(&Rollout { max_parallel: 2, ..par.clone() }, 5), vec![(String::new(), 0..5, 2)]);
+    let batches = Rollout { mode: RolloutMode::Batches, batch_size: Some(BatchSize::Percent(40)), canary: 1, ..seq.clone() };
     // 40% of 6 hosts is 3 (rounded up), after one canary host.
-    assert_eq!(plan(batches, 6), vec![("Canary".into(), 0..1, 1), ("Batch 1 of 2".into(), 1..4, 3), ("Batch 2 of 2".into(), 4..6, 2)]);
-    assert_eq!(plan(Rollout { canary: 9, ..batches }, 2), vec![(String::new(), 0..2, 2)], "a canary larger than the run is the whole run");
-    assert!(plan(par, 0).is_empty());
+    assert_eq!(plan(&batches, 6), vec![("Canary".into(), 0..1, 1), ("Batch 1 of 2".into(), 1..4, 3), ("Batch 2 of 2".into(), 4..6, 2)]);
+    assert_eq!(plan(&Rollout { canary: 9, ..batches.clone() }, 2), vec![(String::new(), 0..2, 2)], "a canary larger than the run is the whole run");
+    assert!(plan(&par, 0).is_empty());
     assert!(!seq.stops_on_host_failure(FailurePolicy::FinishThenFail));
     assert!(seq.stops_on_host_failure(FailurePolicy::Stop));
     assert!(!Rollout { on_host_failure: Some(HostFailure::Continue), ..seq }.stops_on_host_failure(FailurePolicy::Stop));
 }
 
+/// Hosts for the order tests: a name, and attributes as `key=value`.
+fn hosts_with(list: &[(&str, &[&str])]) -> Vec<RunHost> {
+    list.iter()
+        .map(|(name, attrs)| RunHost {
+            id: name.to_string(),
+            name: name.to_string(),
+            attributes: attrs.iter().filter_map(|a| a.split_once('=')).map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            tags: vec![],
+            ssh: None,
+        })
+        .collect()
+}
+
+#[test]
+fn hosts_run_in_the_order_of_an_attribute() {
+    let names = |hosts: &[RunHost]| hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(" ");
+    let fleet = || {
+        hosts_with(&[
+            ("web-10", &["rank=3"]),
+            ("db-2", &["rank=10", "role=primary"]),
+            ("web-2", &["rank=2.5"]),
+            ("cache", &[]),
+            ("db-1", &["rank=10", "role=replica"]),
+            ("old", &["rank=last"]),
+            ("app", &["rank= "]),
+        ])
+    };
+    let by = |key: &str, order: HostOrder| Rollout { order_by: Some(key.into()), order, ..Rollout::default() };
+    // Without an order, the hosts stay as they came.
+    let mut hosts = fleet();
+    Rollout::default().order_hosts(&mut hosts);
+    assert_eq!(names(&hosts), "web-10 db-2 web-2 cache db-1 old app");
+    // Numbers by size, then text, then the hosts without the value, by name; equal
+    // values by name.
+    by("rank", HostOrder::Ascending).order_hosts(&mut hosts);
+    assert_eq!(names(&hosts), "web-2 web-10 db-1 db-2 old app cache");
+    // The other way round turns the values, not the hosts without one.
+    by("rank", HostOrder::Descending).order_hosts(&mut hosts);
+    assert_eq!(names(&hosts), "old db-1 db-2 web-10 web-2 app cache");
+    // Names the way people read them: 2 before 10.
+    by("name", HostOrder::Ascending).order_hosts(&mut hosts);
+    assert_eq!(names(&hosts), "app cache db-1 db-2 old web-2 web-10");
+    by("name", HostOrder::Descending).order_hosts(&mut hosts);
+    assert_eq!(names(&hosts), "web-10 web-2 old db-2 db-1 cache app");
+
+    assert_eq!(natural_cmp("web-2", "web-10"), std::cmp::Ordering::Less);
+    assert_eq!(natural_cmp("web-02", "web-2"), std::cmp::Ordering::Less, "equal as numbers: the plain order decides");
+    assert_eq!(natural_cmp("a", "a1"), std::cmp::Ordering::Less);
+    assert_eq!(natural_cmp("10", "9"), std::cmp::Ordering::Greater);
+    assert_eq!(natural_cmp("v1.10.0", "v1.9.3"), std::cmp::Ordering::Greater);
+    assert_eq!(natural_cmp("same", "same"), std::cmp::Ordering::Equal);
+    // An order that a sort can rely on, whatever the values: every pair agrees both ways.
+    let mixed = hosts_with(&[("a", &["v=10"]), ("b", &["v=9"]), ("c", &["v=1x"]), ("d", &["v=9a"]), ("e", &[]), ("f", &["v=-3"]), ("g", &["v=1e2"]), ("h", &["v=nan"]), ("i", &["v=09"])]);
+    for order in [HostOrder::Ascending, HostOrder::Descending] {
+        let mut sorted = mixed.clone();
+        by("v", order).order_hosts(&mut sorted);
+        let mut again = sorted.clone();
+        again.reverse();
+        by("v", order).order_hosts(&mut again);
+        assert_eq!(names(&sorted), names(&again), "{order:?}");
+    }
+    let mut sorted = mixed.clone();
+    by("v", HostOrder::Ascending).order_hosts(&mut sorted);
+    assert_eq!(names(&sorted), "f b i a g c d h e", "numbers first (9 and 09 are one number), then text, then no value");
+}
+
+#[test]
+fn tiers_are_the_values_of_the_order() {
+    let plan = |r: &Rollout, hosts: &[RunHost]| r.waves_for(hosts).into_iter().map(|w| (w.label, w.hosts, w.concurrency)).collect::<Vec<_>>();
+    let tiers = Rollout { mode: RolloutMode::Tiers, order_by: Some("role".into()), ..Rollout::default() };
+    let mut hosts = hosts_with(&[("db-1", &["role=replica"]), ("db-2", &["role=primary"]), ("db-3", &["role=replica"]), ("db-4", &[]), ("db-5", &["role=replica"])]);
+    tiers.order_hosts(&mut hosts);
+    assert_eq!(hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["db-2", "db-1", "db-3", "db-5", "db-4"]);
+    assert_eq!(plan(&tiers, &hosts), vec![("Tier 1 of 3: role primary".into(), 0..1, 1), ("Tier 2 of 3: role replica".into(), 1..4, 3), ("Tier 3 of 3: no role".into(), 4..5, 1)]);
+    // Replicas before the primary, two at a time, after one canary host.
+    let careful = Rollout { order: HostOrder::Descending, max_parallel: 2, canary: 1, ..tiers.clone() };
+    careful.order_hosts(&mut hosts);
+    assert_eq!(hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>(), ["db-1", "db-3", "db-5", "db-2", "db-4"]);
+    assert_eq!(
+        plan(&careful, &hosts),
+        vec![("Canary".into(), 0..1, 1), ("Tier 1 of 3: role replica".into(), 1..3, 2), ("Tier 2 of 3: role primary".into(), 3..4, 1), ("Tier 3 of 3: no role".into(), 4..5, 1)]
+    );
+    // Numbers that are equal are one tier, however they are written.
+    let by_rank = Rollout { mode: RolloutMode::Tiers, order_by: Some("rank".into()), ..Rollout::default() };
+    let mut ranked = hosts_with(&[("a", &["rank=2"]), ("b", &["rank=1.0"]), ("c", &["rank=1"]), ("d", &["rank=2"])]);
+    by_rank.order_hosts(&mut ranked);
+    assert_eq!(plan(&by_rank, &ranked), vec![("Tier 1 of 2: rank 1.0".into(), 0..2, 2), ("Tier 2 of 2: rank 2".into(), 2..4, 2)]);
+    // One tier is a run without waves to name; other modes plan as they always did.
+    let same = hosts_with(&[("a", &["role=web"]), ("b", &["role=web"])]);
+    assert_eq!(plan(&tiers, &same), vec![(String::new(), 0..2, 2)]);
+    assert_eq!(plan(&Rollout { order_by: Some("role".into()), ..Rollout::default() }, &same), vec![(String::new(), 0..2, 1)]);
+    assert!(plan(&tiers, &[]).is_empty());
+}
+
 #[test]
 fn rollouts_are_checked() {
-    let parse = |v: serde_json::Value| serde_json::from_value::<Rollout>(v).map_err(|e| e.to_string()).and_then(|r| r.validate().map(|_| r));
+    let parse = |v: serde_json::Value| serde_json::from_value::<Rollout>(v).map_err(|e| e.to_string()).and_then(|mut r| r.validate().map(|_| r));
     assert_eq!(parse(serde_json::json!({"mode": "batches", "batch_size": "25%", "pause_seconds": "1m"})).unwrap().batch_size, Some(BatchSize::Percent(25)));
     assert_eq!(parse(serde_json::json!({"mode": "batches", "batch_size": 3})).unwrap().batch_size, Some(BatchSize::Hosts(3)));
     assert_eq!(serde_json::to_value(BatchSize::Percent(25)).unwrap(), serde_json::json!("25%"));
@@ -120,9 +214,21 @@ fn rollouts_are_checked() {
         serde_json::json!({"mode": "sequential", "max_parallel": 2}),
         serde_json::json!({"mode": "parallel", "pause_seconds": "2h"}),
         serde_json::json!({"mode": "everywhere"}),
+        serde_json::json!({"mode": "tiers"}),
+        serde_json::json!({"order": "descending"}),
+        serde_json::json!({"order_by": "Rack Number"}),
+        serde_json::json!({"order_by": "hostname"}),
+        serde_json::json!({"order_by": "rank", "order": "sideways"}),
+        serde_json::json!({"mode": "batches", "batch_size": 2, "max_parallel": 2}),
     ] {
         assert!(parse(bad.clone()).is_err(), "{bad}");
     }
+    let tiers = parse(serde_json::json!({"mode": "tiers", "order_by": " role ", "order": "descending", "max_parallel": 2})).unwrap();
+    assert_eq!((tiers.order_by.as_deref(), tiers.order, tiers.max_parallel), (Some("role"), HostOrder::Descending, 2));
+    assert_eq!(parse(serde_json::json!({"order_by": "name"})).unwrap().order_by.as_deref(), Some("name"));
+    assert_eq!(parse(serde_json::json!({"order_by": "  "})).unwrap().order_by, None, "an empty order is no order");
+    // What isn't set isn't written, so a runbook from before reads as it did.
+    assert_eq!(serde_json::to_value(Rollout::default()).unwrap(), serde_json::json!({"mode": "sequential", "max_parallel": 0, "canary": 0, "pause_seconds": 0}));
 }
 
 #[test]

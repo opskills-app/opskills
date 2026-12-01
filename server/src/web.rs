@@ -96,6 +96,12 @@ pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>>
         Some(st) => Ok(api::reachable_hosts(&st, workspace)?),
         None => Ok(vec![]),
     });
+    // A step that refreshes the inventory does it the way the Inventory page does.
+    let weak = Arc::downgrade(&state);
+    state.executor.set_refresher(move |workspace, names, by| match weak.upgrade() {
+        Some(st) => crate::inventory::refresh_named(&st, workspace, names, by),
+        None => Err("The server is stopping.".into()),
+    });
     // Runs the last stop left unfinished: the queued ones that hadn't begun wait again,
     // the others end as failed.
     let (requeued, failed) = api::recover_interrupted(&state)?;

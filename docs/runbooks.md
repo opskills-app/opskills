@@ -27,8 +27,8 @@ YAML file with the same fields, and imported: see [Runbooks as files](runbook-fi
   queue.
 - Runs, their output and their status survive restarts. A run that was in progress when
   the server stopped is marked as failed.
-- Some steps don't run on the host at all: an HTTP request is sent, and a plugin's step
-  is run, by the OpSkills server, for the host.
+- Some steps don't run on the host at all: an HTTP request is sent, a plugin's step is
+  run, and the inventory is refreshed, by the OpSkills server, for the host.
 
 ## Step types
 
@@ -230,6 +230,36 @@ settings:
   [outputs](#step-outputs).
 - **Saving checks it:** the plugin must be installed and have the step, and the settings
   must fit. The runbook page shows the step with the plugin's own words for it.
+
+### Refresh the inventory
+
+A step can ask [inventory sources](inventory.md#inventory-sources) for their hosts now, without
+waiting for their next refresh. In the editor, pick **Refresh inventory**:
+
+```json
+{"name": "See the new machines", "refresh": {"sources": ["Cloud"]}}
+```
+
+| Field | What it is |
+|---|---|
+| `sources` | Names of the workspace's inventory sources, as the **Inventory** page lists them (the letters' case doesn't matter). Left out, every source that is on |
+
+- **Once for the run.** The OpSkills server does it, the first time a host reaches the
+  step. The other hosts wait for it and report the same result, so a run on fifty
+  hosts asks each source once. A retry of the step asks again.
+- **It changes what later runs find, not this run's hosts.** A run's hosts are chosen
+  when it starts. Put the work for the new hosts in a runbook of its own and
+  [call it](#call-another-runbook) after this step, or start it next: it finds them.
+- **The step fails when a source fails,** and says which and why. A source that fails
+  keeps the hosts of its last good refresh, as always. A name no source has, and a
+  source that is off, fail the step before anything is asked.
+- **Its output** is a line for each source with the number of hosts it lists now. The
+  audit log shows the changes as made by the run.
+- **Its timeout, retries and "continue on error"** work as for a command. A refresh
+  that is still going when the step's timeout passes finishes on its own.
+
+Editors can add this step though only Admins manage sources: it asks what a source
+already lists on its own schedule, and changes no setting.
 
 ## Inputs
 
@@ -814,7 +844,7 @@ decide which hosts, and the `rollout` decides how they take turns.
 
 ### Choosing hosts with a filter
 
-`targets` picks hosts three ways, and a run goes to every host any of them picks:
+`targets` names hosts three ways, and a run goes to every host any of them names:
 `hosts` (by id, including `local` for the OpSkills server), `tags` (any of them),
 and `filter`, an expression checked against every host of the workspace when the run
 starts:
@@ -840,6 +870,22 @@ names them. Saving checks the filter. In the editor, the field under **Run on**
 shows which hosts it matches as you type; the API offers the same preview with
 `GET /api/v1/hosts?filter=<expression>`.
 
+### Only some of the hosts
+
+`pick` runs on a number of the targeted hosts, chosen by chance each time a run starts
+(**Only some of them** under **Run on**):
+
+```json
+"targets": {"tags": ["web"], "pick": 3}
+```
+
+Every host the targets name and something can reach has the same chance. The run lists
+the hosts it goes to, and names the ones it left out, on its page and as `not_picked`
+in the API. With fewer hosts than the number, the run goes to all of them. Use it to
+spread a check or a restart over a fleet a few hosts at a time, or to try a change on
+a sample. A [retry](#retrying-hosts-that-didnt-finish) goes to the hosts of the run it
+retries; it doesn't choose again.
+
 ### Rollout
 
 The `rollout` setting decides how the hosts take turns. In the editor it's the **Rollout** card,
@@ -847,12 +893,14 @@ shown when **Run on** is set to hosts.
 
 | Field | Default | What it does |
 |---|---|---|
-| `mode` | `sequential` | `sequential`: one host at a time. `parallel`: many hosts at once. `batches`: a group of hosts at a time; the next group starts when the whole group is done |
-| `max_parallel` | `0` (all) | Parallel mode only: the most hosts running at once |
+| `mode` | `sequential` | `sequential`: one host at a time. `parallel`: many hosts at once. `batches`: a group of hosts at a time; the next group starts when the whole group is done. `tiers`: the hosts with the same value of an attribute at a time; see [Tiers](#tiers) |
+| `max_parallel` | `0` (all) | Parallel and tiers modes only: the most hosts running at once (in tiers mode, of one tier) |
 | `batch_size` | | Batches mode only, required: a number of hosts like `5`, or a share like `"25%"` (rounded up, at least 1) |
 | `canary` | `0` | Hosts that run first, on their own, before any other host starts. A failed canary with the default failure setting stops the rollout there |
-| `pause_seconds` | `0` | Wait after the canary and between batches. Seconds or a duration like `30s`; at most 1 hour |
+| `pause_seconds` | `0` | Wait after the canary and between batches or tiers. Seconds or a duration like `30s`; at most 1 hour |
 | `on_host_failure` | follows `on_step_failure` | `stop`: hosts that haven't started are skipped. `continue`: the other hosts still run. Hosts already running always finish |
+| `order_by` | | The order the hosts run in: `name`, or an [attribute](inventory.md#attributes) like `rank`. See [The order of the hosts](#the-order-of-the-hosts) |
+| `order` | `ascending` | With `order_by`: `ascending` or `descending` |
 
 ```json
 "rollout": {"mode": "batches", "batch_size": "25%", "canary": 1, "pause_seconds": "1m"}
@@ -867,6 +915,55 @@ then ends as failed whatever the rollout does next. When `on_host_failure` is un
 a runbook that stops at a failed step also stops starting hosts, and one set to
 finish then fail lets the other hosts run: the same as before rollouts existed.
 Cancelling a run stops every host that is running.
+
+### The order of the hosts
+
+Without `order_by`, a run's hosts go in the order the **Hosts** page lists them: the
+OpSkills server first when it is a target, then hosts with the agent, then hosts from
+inventory sources. `order_by` puts them in an order of your own (**Order hosts by** on
+the Rollout card):
+
+```json
+"rollout": {"order_by": "rank", "order": "descending", "canary": 1}
+```
+
+| The hosts have | They run |
+|---|---|
+| Values that are numbers (`1`, `2.5`, `10`) | First, by size |
+| Other values (`blue`, `rack-2`) | After the numbers, as text. Numbers inside text count as numbers, so `rack-2` comes before `rack-10` |
+| The same value | By name |
+| No value for it | Last, by name, whichever way the order goes |
+
+`order_by: name` goes by the hosts' names, read the same way: `web-2` before `web-10`.
+`descending` turns the values round, and keeps the hosts without one last.
+
+The order is what every mode works through: one by one in that order, batches cut from
+it, and the **canary hosts are the first in it**. Give the hosts you can best afford to
+lose the lowest rank, and they go first. A [retry](#retrying-hosts-that-didnt-finish)
+keeps the order.
+
+### Tiers
+
+`tiers` runs the hosts one value of `order_by` after another: every host with the first
+value together, and the hosts with the next value only when all of those have ended.
+
+```json
+"rollout": {"mode": "tiers", "order_by": "role", "order": "descending", "max_parallel": 2}
+```
+
+With three hosts whose `role` is `replica` and one whose `role` is `primary`, that runs
+the replicas first (`replica` comes after `primary` as text, and the order is
+descending), two at a time, and the primary when the last replica has ended. Hosts
+without the attribute are the last tier. The run log announces each one, like
+`Tier 1 of 2: role replica: db-2, db-3, db-4`.
+
+- `tiers` needs `order_by`, and an attribute rather than `name` to be of use: every
+  host has its own name, so by name each host is a tier of its own.
+- Numbers that are equal are one tier however they are written (`1` and `1.0`).
+- `canary` hosts come out of the first tier and run before it. `pause_seconds` waits
+  between tiers.
+- A host that fails in a tier stops the tiers after it, unless `on_host_failure` is
+  `continue`.
 
 ### Retrying hosts that didn't finish
 
@@ -888,8 +985,8 @@ and why a step failed, shown in violet).
 
 ### Reading a run's output
 
-The run page streams output live and keeps the newest line in view while **Follow** is
-on; scroll up to read and it stops, scroll back to the end and it follows again.
+The run page streams output live and keeps the newest line in view while **Follow new
+output** (the arrow above the output) is on; scroll up to read and it stops, scroll back to the end and it follows again.
 
 - **Find in output** searches the whole run as you type, highlights every match and
   shows where you are (`3/12`); Enter and Shift+Enter, or the arrows, move between

@@ -253,3 +253,94 @@ fn a_database_from_0_16_is_backed_up_and_opens_with_inventory() {
     drop(store);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[tokio::test]
+async fn a_step_refreshes_the_inventory_once_for_the_run() {
+    let s = server();
+    let c = sign_in(&s).await;
+    add_secret(&s, &c, "inv/API_KEY", "k3y-value-1234").await;
+    let (url, doc) = doc_server().await;
+    *doc.lock().unwrap() = (200, json!({"hosts": [{"name": "api-1"}]}).to_string());
+    let r = add_source(&s, &c, json!({"name": "Registry", "type": "url", "url": url, "header": "X-Api-Key", "secret": "inv/API_KEY", "interval_seconds": 86400})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let registry = r.json()["id"].as_str().unwrap().to_string();
+    let r = add_source(&s, &c, json!({"name": "Racks", "type": "static", "hosts": [{"name": "rack-1"}]})).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    assert_eq!(names(&hosts(&s, &c, None).await), ["api-1", "rack-1"]);
+
+    // By name, whatever its letters' case: the hosts are there for whatever starts next.
+    let one = create(&s, &c, json!({"name": "Scale out", "steps": [{"name": "Start machines", "run": "true"}, {"name": "See them", "refresh": {"sources": ["registry"]}}]})).await;
+    *doc.lock().unwrap() = (200, json!({"hosts": [{"name": "api-1"}, {"name": "api-2"}]}).to_string());
+    let run = start(&s, &c, &one).await;
+    let done = wait_finished(&s, &c, &run).await;
+    assert_eq!((done["status"].as_str(), done["steps"][1]["exit_code"].clone()), (Some("succeeded"), Value::Null), "{done}");
+    assert_eq!(names(&hosts(&s, &c, None).await), ["api-1", "api-2", "rack-1"]);
+    let lines = log_lines(&s, &c, &run).await;
+    assert!(lines.iter().any(|l| l.starts_with("Refreshing the inventory source registry.")) && lines.iter().any(|l| l == "Registry: 2 hosts"), "{lines:?}");
+    let audit = call(&s.app, "GET", "/api/v1/audit?action=inventory_source.hosts_change", None, Some(&c), false).await.json();
+    let event = audit["events"].as_array().unwrap().iter().find(|e| e["detail"].as_str().is_some_and(|d| d.contains("added api-2"))).unwrap_or_else(|| panic!("{audit}")).clone();
+    assert!(event["via"].as_str().is_some_and(|v| v.starts_with("run #")), "the audit log says a run did it: {event}");
+
+    // Without names, every source that is on. A source that fails fails the step, and
+    // keeps the hosts it had.
+    let all = create(&s, &c, json!({"name": "See everything", "steps": [{"name": "Refresh", "refresh": {}}]})).await;
+    *doc.lock().unwrap() = (500, String::new());
+    let run = start(&s, &c, &all).await;
+    let done = wait_finished(&s, &c, &run).await;
+    assert_eq!(done["status"], "failed", "{done}");
+    let lines = log_lines(&s, &c, &run).await;
+    assert!(lines.iter().any(|l| l.contains("1 of 2 inventory sources couldn't be refreshed; they keep the hosts of their last good refresh.")), "{lines:?}");
+    assert!(lines.iter().any(|l| l.starts_with("Registry: failed: ") && l.contains("answered 500")) && lines.iter().any(|l| l == "Racks: 1 host"), "{lines:?}");
+    assert!(!lines.iter().any(|l| l.contains("k3y-value-1234")));
+    assert_eq!(names(&hosts(&s, &c, None).await), ["api-1", "api-2", "rack-1"]);
+
+    // A retry of the step asks again.
+    let retried = create(&s, &c, json!({"name": "Try twice", "steps": [{"name": "Refresh", "refresh": {"sources": ["Registry"]}, "retries": 1}]})).await;
+    let run = start(&s, &c, &retried).await;
+    let done = wait_finished(&s, &c, &run).await;
+    assert_eq!((done["status"].as_str(), done["steps"][0]["attempts"].as_u64()), (Some("failed"), Some(2)), "{done}");
+    let lines = log_lines(&s, &c, &run).await;
+    assert_eq!(lines.iter().filter(|l| l.starts_with("Refreshing the inventory source")).count(), 2, "{lines:?}");
+    *doc.lock().unwrap() = (200, json!({"hosts": [{"name": "api-1"}, {"name": "api-2"}, {"name": "api-3"}]}).to_string());
+
+    // On several hosts it is done once, and every host says what it found.
+    enroll(&s, &c, "web-1", json!(["web"])).await;
+    enroll(&s, &c, "web-2", json!(["web"])).await;
+    let many = create(&s, &c, json!({"name": "On two hosts", "targets": {"tags": ["web"]}, "rollout": {"mode": "parallel"}, "steps": [{"name": "Refresh", "refresh": {"sources": ["Registry"]}}]})).await;
+    let run = start(&s, &c, &many).await;
+    let done = wait_finished(&s, &c, &run).await;
+    assert_eq!(done["status"], "succeeded", "{done}");
+    let lines = log_lines(&s, &c, &run).await;
+    assert_eq!(lines.iter().filter(|l| l.starts_with("Refreshing the inventory source")).count(), 1, "{lines:?}");
+    assert_eq!(lines.iter().filter(|l| *l == "The inventory was refreshed once for this run; this is what it found.").count(), 1, "{lines:?}");
+    assert_eq!(lines.iter().filter(|l| *l == "Registry: 3 hosts").count(), 2, "{lines:?}");
+
+    // A name nobody has, and a source that is off, fail the step before anything is asked.
+    let wrong = create(&s, &c, json!({"name": "Wrong name", "steps": [{"name": "Refresh", "refresh": {"sources": ["Racks", "Nope"]}}]})).await;
+    let run = start(&s, &c, &wrong).await;
+    assert_eq!(wait_finished(&s, &c, &run).await["status"], "failed");
+    let lines = log_lines(&s, &c, &run).await;
+    assert!(lines.iter().any(|l| l.contains("This workspace has no inventory source called Nope.")) && !lines.iter().any(|l| l.starts_with("Racks:")), "{lines:?}");
+    let r = call(&s.app, "PUT", &format!("/api/v1/inventory/sources/{registry}"), Some(json!({"name": "Registry", "type": "url", "url": url, "header": "X-Api-Key", "secret": "inv/API_KEY", "enabled": false})), Some(&c), true).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+    let run = start(&s, &c, &one).await;
+    assert_eq!(wait_finished(&s, &c, &run).await["status"], "failed");
+    let lines = log_lines(&s, &c, &run).await;
+    assert!(lines.iter().any(|l| l.contains("The inventory source Registry is off")), "{lines:?}");
+
+    // What a step can say about it is checked when the runbook is saved.
+    for (step, why) in [
+        (json!({"name": "a", "refresh": {"sources": [""]}}), "A source name is 1 to 60 characters."),
+        (json!({"name": "a", "refresh": {}, "run": "true"}), "must do one thing"),
+        (json!({"name": "a", "refresh": {"source": "x"}}), "unknown field `source`"),
+        (json!({"name": "a", "refresh": {}, "output": {"quiet": "all"}}), "only a step that runs a command"),
+    ] {
+        let r = call(&s.app, "POST", "/api/v1/runbooks", Some(json!({"name": "Bad", "steps": [step]})), Some(&c), true).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{step}: {}", r.body);
+        assert!(r.body.contains(why), "{step}: {}", r.body);
+    }
+    // The same name twice is once.
+    let twice = create(&s, &c, json!({"name": "Twice", "steps": [{"name": "Refresh", "refresh": {"sources": ["Racks", " racks "]}}]})).await;
+    let got = call(&s.app, "GET", &format!("/api/v1/runbooks/{twice}"), None, Some(&c), false).await.json();
+    assert_eq!(got["steps"][0]["refresh"], json!({"sources": ["Racks"]}));
+}

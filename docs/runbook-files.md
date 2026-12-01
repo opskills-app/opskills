@@ -216,11 +216,11 @@ last column.
 | `description`, `tags` | | Empty |
 | `enabled` | `false` turns the runbook off | On |
 | `one_at_a_time` | `true` refuses a start while a run of it is going | Off |
-| `targets` | `hosts` (names, or `local`), `tags`, `filter` | The OpSkills server |
-| `rollout` | `mode`, `max_parallel`, `batch_size`, `canary`, `pause_seconds`, `on_host_failure` | One host after another |
+| `targets` | `hosts` (names, or `local`), `tags`, `filter`, `pick` | The OpSkills server |
+| `rollout` | `mode`, `max_parallel`, `batch_size`, `canary`, `pause_seconds`, `on_host_failure`, `order_by`, `order` | One host after another, as the workspace lists them |
 | `inputs` | Each with `name`, and `label`, `description`, `type`, `required`, `choices`, `default`, `pattern` | None |
 | `secrets` | Names of vault secrets | None |
-| `steps` | Required. Each has a `name` and one of `run`, `copy`, `call`, `http`, `approval`, `plugin`, `end`; and `id`, `when`, `capture`, `output`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error` | |
+| `steps` | Required. Each has a `name` and one of `run`, `copy`, `call`, `http`, `approval`, `plugin`, `refresh`, `end`; and `id`, `when`, `capture`, `output`, `timeout_seconds`, `retries`, `retry_delay_seconds`, `continue_on_error` | |
 | `on_step_failure` | `stop` or `finish_then_fail` | `stop` |
 | `timeout_seconds` | The step timeout | 600 |
 | `run_timeout_seconds` | The longest a whole run may take | No limit |

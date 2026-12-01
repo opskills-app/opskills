@@ -19,7 +19,7 @@ Open **Runs** and press **Run a command** (or press `Cmd+K` and type "Run a comm
 |---|---|
 | **Command** | What to run, with `/bin/sh`. Several lines are fine. `{{ host.name }}` and the other [run values](runbooks.md#using-values-in-commands) work; there are no inputs |
 | **Run on** | The OpSkills server, or hosts: by name, by tag, or with a [filter](runbooks.md#choosing-hosts-with-a-filter) like `tags:web env:prod` |
-| **Rollout** | With several hosts: one at a time, all at once, or in batches, as for a [runbook](runbooks.md#rollout) |
+| **Rollout** | With several hosts: one at a time, all at once, in batches or in tiers, in an order you choose, as for a [runbook](runbooks.md#rollout) |
 | **Name** | What the history calls the run. Left empty, it is the command's first line |
 | **Timeout** | How long the command may take on each host. 10 minutes when left empty |
 | **Run timeout** | An optional [limit for the whole run](runbooks.md#a-limit-for-the-whole-run), over all hosts |
@@ -79,7 +79,7 @@ starting a runbook. Add `?workspace=<id>` for a workspace other than Default.
 |---|---|
 | `command` | The command. Required |
 | `name` | The run's name in the history; the command's first line when left out |
-| `targets` | `{"hosts": [...], "tags": [...], "filter": "..."}`, as in a runbook. Left out, the OpSkills server |
+| `targets` | `{"hosts": [...], "tags": [...], "filter": "...", "pick": 3}`, as in a runbook. Left out, the OpSkills server |
 | `rollout` | As in a runbook |
 | `timeout_seconds` | The command's timeout on each host: seconds, or like `"90s"`. 10 minutes when left out |
 | `run_timeout_seconds` | A limit for the whole run |

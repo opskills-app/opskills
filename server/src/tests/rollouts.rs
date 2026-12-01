@@ -265,3 +265,158 @@ async fn retry_reuses_inputs_but_asks_for_secrets_again() {
     let lines = log_lines(&s, &c, again["id"].as_str().unwrap()).await;
     assert!(lines.iter().any(|l| l == &format!("svc=api tok={}", crate::executor::MASK)), "{lines:?}");
 }
+
+/// Enroll hosts with tag `fleet` and the attributes given as `key=value`; returns their
+/// Authorization headers by name.
+async fn fleet_with(s: &TestServer, c: &str, hosts: &[(&str, &[&str])]) -> std::collections::HashMap<String, String> {
+    let mut out = std::collections::HashMap::new();
+    for (name, attrs) in hosts {
+        let (id, auth) = enroll(s, c, name, json!(["fleet"])).await;
+        let attributes: serde_json::Map<String, Value> = attrs.iter().filter_map(|a| a.split_once('=')).map(|(k, v)| (k.to_string(), json!(v))).collect();
+        if !attributes.is_empty() {
+            let r = call(&s.app, "PUT", &format!("/api/v1/hosts/{id}"), Some(json!({"attributes": attributes})), Some(c), true).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.body);
+        }
+        out.insert(name.to_string(), auth);
+    }
+    out
+}
+
+/// The names of a run's hosts, in the order they run.
+async fn run_order(s: &TestServer, c: &str, run: &str) -> Vec<String> {
+    run_json(s, c, run).await["hosts"].as_array().unwrap().iter().map(|h| h["name"].as_str().unwrap().to_string()).collect()
+}
+
+#[tokio::test]
+async fn hosts_run_in_the_order_the_rollout_asks_for() {
+    let s = server();
+    let c = sign_in(&s).await;
+    let agents = fleet_with(&s, &c, &[("web-10", &["rank=3"]), ("web-2", &["rank=1"]), ("web-3", &[]), ("web-1", &["rank=2"])]).await;
+    let step = json!([{"name": "s", "run": "true"}]);
+    // By an attribute: numbers by size, and the host without one last.
+    let by_rank = create(&s, &c, json!({"name": "By rank", "targets": {"tags": ["fleet"]}, "rollout": {"order_by": "rank"}, "steps": step})).await;
+    let run = start(&s, &c, &by_rank).await;
+    assert_eq!(run_order(&s, &c, &run).await, ["web-2", "web-1", "web-10", "web-3"]);
+    for name in ["web-2", "web-1", "web-10", "web-3"] {
+        wait_running(&s, &c, &run, &[name]).await;
+        finish_on(&s, &agents[name], 0).await;
+    }
+    assert_eq!(wait_finished(&s, &c, &run).await["status"], "succeeded");
+    // The other way round, the canary is the first of that order.
+    let down = create(&s, &c, json!({"name": "Down", "targets": {"tags": ["fleet"]}, "rollout": {"mode": "parallel", "order_by": "rank", "order": "descending", "canary": 1}, "steps": step})).await;
+    let run = start(&s, &c, &down).await;
+    assert_eq!(run_order(&s, &c, &run).await, ["web-10", "web-1", "web-2", "web-3"]);
+    wait_running(&s, &c, &run, &["web-10"]).await;
+    finish_on(&s, &agents["web-10"], 1).await;
+    // A failed host is retried in the same order as before.
+    assert_eq!(wait_finished(&s, &c, &run).await["status"], "failed");
+    let retry = call(&s.app, "POST", &format!("/api/v1/runs/{run}/retry"), None, Some(&c), true).await;
+    assert_eq!(retry.status, StatusCode::CREATED, "{}", retry.body);
+    let retry = retry.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(run_order(&s, &c, &retry).await, ["web-10", "web-1", "web-2", "web-3"]);
+    call(&s.app, "POST", &format!("/api/v1/runs/{retry}/cancel"), None, Some(&c), true).await;
+    wait_finished(&s, &c, &retry).await;
+    // By name, the way people read names.
+    let by_name = create(&s, &c, json!({"name": "By name", "targets": {"tags": ["fleet"]}, "rollout": {"order_by": "name"}, "steps": step})).await;
+    let run = start(&s, &c, &by_name).await;
+    assert_eq!(run_order(&s, &c, &run).await, ["web-1", "web-2", "web-3", "web-10"]);
+    call(&s.app, "POST", &format!("/api/v1/runs/{run}/cancel"), None, Some(&c), true).await;
+    wait_finished(&s, &c, &run).await;
+    // A command without a runbook takes an order too.
+    let r = call(&s.app, "POST", "/api/v1/runs/adhoc", Some(json!({"command": "uptime", "targets": {"tags": ["fleet"]}, "rollout": {"order_by": "name", "order": "descending"}})), Some(&c), true).await;
+    assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
+    let run = r.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(run_order(&s, &c, &run).await, ["web-10", "web-3", "web-2", "web-1"]);
+    call(&s.app, "POST", &format!("/api/v1/runs/{run}/cancel"), None, Some(&c), true).await;
+    wait_finished(&s, &c, &run).await;
+}
+
+#[tokio::test]
+async fn tiers_run_one_value_after_another() {
+    let s = server();
+    let c = sign_in(&s).await;
+    let agents = fleet_with(&s, &c, &[("db-1", &["role=primary"]), ("db-2", &["role=replica"]), ("db-3", &["role=replica"]), ("db-4", &[])]).await;
+    let rb = create(
+        &s,
+        &c,
+        json!({"name": "Upgrade the databases", "targets": {"tags": ["fleet"]}, "rollout": {"mode": "tiers", "order_by": "role", "order": "descending"}, "steps": [{"name": "s", "run": "true"}]}),
+    )
+    .await;
+    let run = start(&s, &c, &rb).await;
+    assert_eq!(run_order(&s, &c, &run).await, ["db-2", "db-3", "db-1", "db-4"]);
+    // The replicas together; the primary only when both have ended.
+    wait_running(&s, &c, &run, &["db-2", "db-3"]).await;
+    finish_on(&s, &agents["db-2"], 0).await;
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let states = wait_running(&s, &c, &run, &["db-3"]).await;
+    assert_eq!(states["db-1"], "pending", "the next tier waits for the whole tier before it: {states:?}");
+    finish_on(&s, &agents["db-3"], 0).await;
+    wait_running(&s, &c, &run, &["db-1"]).await;
+    finish_on(&s, &agents["db-1"], 0).await;
+    wait_running(&s, &c, &run, &["db-4"]).await;
+    finish_on(&s, &agents["db-4"], 0).await;
+    assert_eq!(wait_finished(&s, &c, &run).await["status"], "succeeded");
+    let lines = log_lines(&s, &c, &run).await;
+    for want in ["Tier 1 of 3: role replica: db-2, db-3", "Tier 2 of 3: role primary: db-1", "Tier 3 of 3: no role: db-4"] {
+        assert!(lines.iter().any(|l| l == want), "{want:?} not in {lines:?}");
+    }
+    // A cap on a tier: one host of it at a time.
+    let capped = create(
+        &s,
+        &c,
+        json!({"name": "One at a time", "targets": {"tags": ["fleet"]}, "rollout": {"mode": "tiers", "order_by": "role", "order": "descending", "max_parallel": 1}, "steps": [{"name": "s", "run": "true"}]}),
+    )
+    .await;
+    let run = start(&s, &c, &capped).await;
+    wait_running(&s, &c, &run, &["db-2"]).await;
+    finish_on(&s, &agents["db-2"], 0).await;
+    wait_running(&s, &c, &run, &["db-3"]).await;
+    // A tier that fails stops the tiers after it.
+    finish_on(&s, &agents["db-3"], 1).await;
+    let done = wait_finished(&s, &c, &run).await;
+    assert_eq!(done["status"], "failed");
+    let states = host_states(&s, &c, &run).await;
+    assert_eq!((states["db-1"].as_str(), states["db-4"].as_str()), ("skipped", "skipped"), "{states:?}");
+    // Tiers need to know by what.
+    let r = call(&s.app, "POST", "/api/v1/runbooks", Some(json!({"name": "Bad", "rollout": {"mode": "tiers"}, "steps": [{"name": "a", "run": "true"}]})), Some(&c), true).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("tiers need order_by"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn targets_can_pick_some_hosts_by_chance() {
+    let s = server();
+    let c = sign_in(&s).await;
+    fleet_with(&s, &c, &[("web-1", &[]), ("web-2", &[]), ("web-3", &[]), ("web-4", &[])]).await;
+    let step = json!([{"name": "s", "run": "true"}]);
+    let rb = create(&s, &c, json!({"name": "Two of them", "targets": {"tags": ["fleet"], "pick": 2}, "rollout": {"mode": "parallel", "order_by": "name"}, "steps": step})).await;
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..24 {
+        let run = start(&s, &c, &rb).await;
+        let got = run_json(&s, &c, &run).await;
+        let picked = run_order(&s, &c, &run).await;
+        let left: Vec<String> = got["not_picked"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_string()).collect();
+        assert_eq!((picked.len(), left.len(), got["steps"].as_array().unwrap().len()), (2, 2, 2), "{got}");
+        let mut all = [picked.clone(), left].concat();
+        all.sort();
+        assert_eq!(all, ["web-1", "web-2", "web-3", "web-4"], "every host is either picked or named as left out");
+        assert!(picked[0] < picked[1], "the picked hosts run in the rollout's order: {picked:?}");
+        seen.insert(picked.join(" "));
+        call(&s.app, "POST", &format!("/api/v1/runs/{run}/cancel"), None, Some(&c), true).await;
+        wait_finished(&s, &c, &run).await;
+    }
+    assert!(seen.len() > 1, "24 runs picked the same two hosts every time: {seen:?}");
+    // A pick of more hosts than there are is all of them, and nobody is left out.
+    let all = create(&s, &c, json!({"name": "Up to nine", "targets": {"tags": ["fleet"], "pick": 9}, "steps": step})).await;
+    let run = start(&s, &c, &all).await;
+    let got = run_json(&s, &c, &run).await;
+    assert_eq!((got["hosts"].as_array().unwrap().len(), got.get("not_picked")), (4, None), "{got}");
+    call(&s.app, "POST", &format!("/api/v1/runs/{run}/cancel"), None, Some(&c), true).await;
+    wait_finished(&s, &c, &run).await;
+    // A pick is a number of hosts, among hosts.
+    for (targets, why) in [(json!({"tags": ["fleet"], "pick": 0}), "pick is 1 to 1000 hosts"), (json!({"pick": 2}), "pick chooses among hosts"), (json!({"tags": ["fleet"], "pick": 5000}), "pick is 1 to 1000 hosts")] {
+        let r = call(&s.app, "POST", "/api/v1/runbooks", Some(json!({"name": "Bad", "targets": targets, "steps": step})), Some(&c), true).await;
+        assert_eq!(r.status, StatusCode::BAD_REQUEST, "{targets}: {}", r.body);
+        assert!(r.body.contains(why), "{targets}: {}", r.body);
+    }
+}
