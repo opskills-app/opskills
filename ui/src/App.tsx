@@ -266,7 +266,7 @@ function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; v
   else if (section === "hosts") page = <HostsPage />;
   else if (section === "vault") page = <VaultPage />;
   else if (section === "audit") page = <AuditLogPage />;
-  else if (section === "settings") page = <SettingsPage />;
+  else if (section === "settings") page = <SettingsPage group={id} card={sub} />;
   else page = <Overview />;
 
   return (

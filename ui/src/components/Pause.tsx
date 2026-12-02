@@ -60,7 +60,7 @@ export function PauseBanner() {
           {canLift && (
             <>
               {" "}
-              <a href="#/settings" className="font-medium text-accent hover:underline">
+              <a href={server ? "#/settings/server/maintenance" : "#/settings/workspace/pause"} className="font-medium text-accent hover:underline">
                 Lift it in Settings
               </a>
               .

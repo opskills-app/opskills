@@ -1,5 +1,5 @@
-import { useEffect, type ComponentProps, type ReactNode } from "react";
-import { ArrowDown, ArrowUp, Ban, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, Clock3, Hand, Loader2, Search, X } from "lucide-react";
+import { createContext, useContext, useEffect, useState, type ComponentProps, type ReactNode } from "react";
+import { ArrowDown, ArrowUp, Ban, Check, ChevronDown, ChevronLeft, ChevronRight, CircleDashed, Clock3, Hand, Link2, Loader2, Search, X } from "lucide-react";
 import type { Status } from "../data";
 
 export function cx(...parts: (string | false | null | undefined)[]) {
@@ -149,11 +149,47 @@ export function Card({ className, children, ...rest }: ComponentProps<"div">) {
   );
 }
 
+/** The address of the card a header belongs to, when it has one of its own (a card of
+ * the Settings page): its header then offers a link to it. */
+export const CardLinkContext = createContext<{ path: string; name: string } | null>(null);
+
+/** A small link beside a card's title: it leads to the card's own address, and copies
+ * that address, so it can be sent to someone. */
+function CardLink({ path, name }: { path: string; name: string }) {
+  const [copied, setCopied] = useState(false);
+  return (
+    <a
+      href={`#/${path}`}
+      aria-label={`Link to ${name}`}
+      title={copied ? "Link copied" : "Copy the link to this setting"}
+      data-testid="card-link"
+      onClick={() => {
+        const url = `${window.location.origin}${window.location.pathname}${window.location.search}#/${path}`;
+        // Without a clipboard (plain http on another machine) the address bar still has it.
+        navigator.clipboard?.writeText(url).then(
+          () => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          },
+          () => {},
+        );
+      }}
+      className="inline-flex size-7 shrink-0 items-center justify-center rounded-lg text-muted/60 transition-colors hover:bg-surface-2 hover:text-accent focus-visible:text-accent"
+    >
+      {copied ? <Check className="size-4 text-emerald-600 dark:text-emerald-400" /> : <Link2 className="size-4" />}
+    </a>
+  );
+}
+
 export function CardHeader({ title, action, hint }: { title: string; action?: ReactNode; hint?: string }) {
+  const link = useContext(CardLinkContext);
   return (
     <div className="flex flex-wrap items-start justify-between gap-3 px-6 pt-6 pb-4 sm:px-8 sm:pt-7">
       <div>
-        <h3 className="text-[19px] font-semibold tracking-tight">{title}</h3>
+        <div className="flex items-center gap-1.5">
+          <h3 className="text-[19px] font-semibold tracking-tight">{title}</h3>
+          {link && <CardLink path={link.path} name={link.name} />}
+        </div>
         {hint && <p className="mt-1 text-sm text-muted">{hint}</p>}
       </div>
       {action}

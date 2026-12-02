@@ -266,7 +266,7 @@ function NotificationCard({ n, index, emailReady, secrets, onChange, onRemove }:
           {emailReady === false && (
             <p className="mt-1.5 text-xs text-amber-700 dark:text-amber-300">
               Email isn't set up on this server yet.{" "}
-              <a href="#/settings" className="underline">
+              <a href="#/settings/server/email" className="underline">
                 Set it up in Settings
               </a>
               .
