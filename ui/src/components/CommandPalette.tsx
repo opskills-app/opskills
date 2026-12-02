@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, BookOpen, Play, Plus, Search } from "lucide-react";
+import { ArrowRight, BookOpen, LayoutTemplate, Play, Plus, Search } from "lucide-react";
 import { api, type Runbook } from "../api";
 import { go } from "../router";
 import { cx, Kbd } from "./ui";
@@ -44,6 +44,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       .filter(([id]) => (id !== "vault" || canEdit) && (id !== "audit" || admin))
       .map(([id, label]) => ({ id: `nav-${id}`, label: `Go to ${label}`, hint: "Navigate", group: "Navigation", icon: ArrowRight, run: () => go(id) }));
     const create: Item = { id: "new", label: "New runbook", hint: "Create", group: "Actions", icon: Plus, run: () => go("runbooks/new") };
+    const fromTemplate: Item = { id: "templates", label: "Start from a template", hint: "Create", group: "Actions", icon: LayoutTemplate, run: () => go("runbooks/templates") };
     const rb: Item[] = runbooks.flatMap((r): Item[] => [
       { id: `open-${r.id}`, label: r.name, hint: r.tags.join(", ") || `${r.steps.length} steps`, group: "Runbooks", icon: BookOpen, run: () => go(`runbooks/${r.id}`) },
       {
@@ -60,7 +61,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       },
     ]);
     const command: Item = { id: "adhoc", label: "Run a command", hint: "Without a runbook", group: "Actions", icon: Play, run: () => go("run-command") };
-    return [...nav, ...(canEdit ? [create, command] : []), ...rb.filter((i) => canRun || !i.id.startsWith("run-"))];
+    return [...nav, ...(canEdit ? [create, fromTemplate, command] : []), ...rb.filter((i) => canRun || !i.id.startsWith("run-"))];
   }, [runbooks, canEdit, canRun, admin]);
 
   const filtered = useMemo(() => {

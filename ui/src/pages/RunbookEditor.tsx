@@ -1828,9 +1828,12 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
   const copyOf = !id && template?.startsWith("copy-") ? template.slice(5) : undefined;
   // "run-<id>" starts one from a command that was run without a runbook.
   const fromRun = !id && template?.startsWith("run-") ? template.slice(4) : undefined;
+  // "template-<id>" starts one from a template of the catalog.
+  const templateOf = !id && template?.startsWith("template-") ? template.slice(9) : undefined;
+  const [fromTemplate, setFromTemplate] = useState<string | null>(null);
   const [input, setInput] = useState<RunbookInput>(() => structuredClone(templates.find((t) => t.key === template)?.input ?? blank));
   const [tagsText, setTagsText] = useState(input.tags.join(", "));
-  const [loaded, setLoaded] = useState(!editing && !copyOf && !fromRun);
+  const [loaded, setLoaded] = useState(!editing && !copyOf && !fromRun && !templateOf);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const vault = useData(() => api.secrets(), []);
@@ -1883,6 +1886,41 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
       (e) => setError(e.message),
     );
   }, [id, copyOf]);
+
+  useEffect(() => {
+    if (!templateOf) return;
+    api.runbookTemplate(templateOf).then(
+      (t) => {
+        const rb = t.runbook;
+        setInput({
+          name: rb.name,
+          description: rb.description,
+          tags: rb.tags,
+          inputs: rb.inputs ?? [],
+          steps: rb.steps,
+          on_step_failure: rb.on_step_failure ?? "stop",
+          output_limit: rb.output_limit,
+          exact_order: rb.exact_order ?? false,
+          mask: rb.mask ?? [],
+          highlight: rb.highlight ?? [],
+          rollout: rb.rollout ?? defaultRollout,
+          schedules: [],
+          notifications: [],
+          secrets: rb.secrets ?? [],
+          targets: rb.targets ?? { hosts: [], tags: [] },
+          timeout_seconds: rb.timeout_seconds,
+          run_timeout_seconds: rb.run_timeout_seconds ? durationText(rb.run_timeout_seconds) : "",
+          enabled: true,
+          one_at_a_time: rb.one_at_a_time ?? false,
+        });
+        setTagsText(rb.tags.join(", "));
+        setOnHosts(!runsOnServer(rb.targets));
+        setFromTemplate(rb.name);
+        setLoaded(true);
+      },
+      (e) => setError(e.message),
+    );
+  }, [templateOf]);
 
   useEffect(() => {
     if (!fromRun) return;
@@ -1989,7 +2027,12 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
 
       {error && <ErrorNote>{error}</ErrorNote>}
 
-      {!editing && (
+      {fromTemplate && (
+        <p data-testid="from-template" className="rounded-xl bg-accent-soft px-4 py-3 text-sm text-ink-2">
+          <b>From the template "{fromTemplate}".</b> It is a runbook of your own from here: change what you like. Nothing is saved until you create it, and it runs on the OpSkills server unless you choose hosts under Run on.
+        </p>
+      )}
+      {!editing && !templateOf && (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span className="mr-1 text-muted">Start from an example:</span>
           {templates.map((t) => (
@@ -1997,6 +2040,9 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
               {t.label}
             </button>
           ))}
+          <a href="#/runbooks/templates" className="ml-1 text-xs font-medium text-accent hover:underline">
+            More templates
+          </a>
         </div>
       )}
 

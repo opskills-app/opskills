@@ -90,7 +90,7 @@ wins when both are set. See [Sending email](install.md#sending-email).
 
 | Setting | Environment variable | Default |
 |---|---|---|
-| `plugins.catalog_url` | `OPSKILLS_PLUGINS__CATALOG_URL` | the official [plugin](plugins.md) catalog |
+| `plugins.catalog_url` | `OPSKILLS_PLUGINS__CATALOG_URL` | the official catalog of [plugins](plugins.md) and [runbook templates](templates.md) |
 | `plugins.catalog_key` | `OPSKILLS_PLUGINS__CATALOG_KEY` | the official catalog's public key |
 | `plugins.dir` | `OPSKILLS_PLUGINS__DIR` | not set (a folder of hand-managed plugins) |
 

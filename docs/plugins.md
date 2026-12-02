@@ -138,6 +138,9 @@ OpSkills only installs what it can check:
   Keep the official signature (`catalog.json.sig`), or sign your own and set
   `plugins.catalog_key`.
 
+The catalog also names the [runbook templates](templates.md), which need no installing:
+they show under **Runbooks > Templates**.
+
 ## Your own plugins
 
 A plugin is a folder with a manifest, `opskills-plugin.toml`, and an executable: for an

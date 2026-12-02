@@ -69,19 +69,19 @@ type = "boolean"
     tar.into_inner().unwrap().finish().unwrap()
 }
 
-fn sha(data: &[u8]) -> String {
+pub(super) fn sha(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// A local catalog: archives by file name, and the catalog's versions, signed with a test key.
-struct CatalogServer {
-    base: String,
+pub(super) struct CatalogServer {
+    pub(super) base: String,
     files: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>>,
     key: ed25519_dalek::SigningKey,
 }
 
 impl CatalogServer {
-    async fn start() -> CatalogServer {
+    pub(super) async fn start() -> CatalogServer {
         let files: Arc<Mutex<std::collections::HashMap<String, Vec<u8>>>> = Arc::default();
         let f2 = files.clone();
         let app = Router::new().route(
@@ -102,7 +102,7 @@ impl CatalogServer {
         CatalogServer { base, files, key: ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]) }
     }
 
-    fn public_key(&self) -> String {
+    pub(super) fn public_key(&self) -> String {
         base64::engine::general_purpose::STANDARD.encode(self.key.verifying_key().to_bytes())
     }
 
@@ -116,10 +116,27 @@ impl CatalogServer {
             let sum = claimed.map(str::to_string).unwrap_or_else(|| sha(data));
             list.push(json!({"version": version, "min_opskills": "0.19.0", "notes": "", "downloads": {crate::plugins::platform(): {"url": format!("{}/{file}", self.base), "sha256": sum}}}));
         }
-        let catalog = json!({"format": 1, "plugins": [{"name": name, "title": "Acme inventory", "type": "inventory", "description": "Test plugin.", "license": "Apache-2.0", "homepage": "", "versions": list}]}).to_string();
+        let catalog = json!({"format": 1, "plugins": [{"name": name, "title": "Acme inventory", "type": "inventory", "description": "Test plugin.", "license": "Apache-2.0", "homepage": "", "versions": list}]});
+        drop(files);
+        self.sign(&catalog);
+    }
+
+    /// Put `catalog` up as the catalog, signed.
+    pub(super) fn sign(&self, catalog: &Value) {
+        let catalog = catalog.to_string();
         let sig = base64::engine::general_purpose::STANDARD.encode(self.key.sign(catalog.as_bytes()).to_bytes());
+        let mut files = self.files.lock().unwrap();
         files.insert("catalog.json".into(), catalog.into_bytes());
         files.insert("catalog.json.sig".into(), sig.into_bytes());
+    }
+
+    /// Serve `data` as `file`, or stop serving it.
+    pub(super) fn put(&self, file: &str, data: Option<&[u8]>) {
+        let mut files = self.files.lock().unwrap();
+        match data {
+            Some(d) => files.insert(file.to_string(), d.to_vec()),
+            None => files.remove(file),
+        };
     }
 }
 

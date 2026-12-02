@@ -10,6 +10,9 @@ Everything here works from the runbook editor in the web app and from the API
 (`POST /api/v1/runbooks`, `PUT /api/v1/runbooks/{id}`). A runbook can also be kept as a
 YAML file with the same fields, and imported: see [Runbooks as files](runbook-files.md).
 
+You don't have to start from an empty page: **Runbooks > Templates** has runbooks for
+everyday jobs to start from. See [Runbook templates](templates.md).
+
 ## How steps run
 
 - With `/bin/sh`. On the OpSkills server, steps run as the user the server runs as

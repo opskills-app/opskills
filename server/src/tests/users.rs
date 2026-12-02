@@ -160,6 +160,8 @@ fn the_role_table_is_the_agreed_one() {
         ("GET", "/workspaces/{slug}/history", R(Role::Admin, Slug)),
         ("PUT", "/settings/retention", Access::ServerAdmin),
         ("POST", "/runbooks", R(Role::Editor, Query)),
+        ("GET", "/runbook-templates", R(Role::Editor, Query)),
+        ("GET", "/runbook-templates/{template}", R(Role::Editor, Query)),
         ("PUT", "/runbooks/{id}", R(Role::Editor, Runbook)),
         ("POST", "/runbooks/{id}/webhooks", R(Role::Editor, Runbook)),
         ("GET", "/secrets", R(Role::Editor, Query)),
