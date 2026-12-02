@@ -140,7 +140,7 @@ fn http(redirects: u32, timeout: Duration) -> ureq::Agent {
     ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).max_redirects(redirects).build().into()
 }
 
-fn get(url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>, String> {
+pub(crate) fn get(url: &str, limit: u64, timeout: Duration) -> Result<Vec<u8>, String> {
     // Downloads only: no credentials go along, so following redirects (GitHub's release
     // assets redirect to their storage) is fine.
     let mut res = http(5, timeout).get(url).call().map_err(|e| format!("couldn't download {url}: {e}"))?;
@@ -311,7 +311,7 @@ fn unpack(archive: &[u8], dest: &Path) -> Result<PluginManifest, String> {
     Ok(manifest)
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+pub(crate) fn sha256_hex(data: &[u8]) -> String {
     Sha256::digest(data).iter().map(|b| format!("{b:02x}")).collect()
 }
 

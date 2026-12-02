@@ -54,6 +54,14 @@ pub fn pack(folder: &str, files: &[(String, Vec<u8>)], mtime_secs: u64) -> anyho
 /// What a Mac's `tar` adds (`._` files) is skipped, so an archive unpacked, changed by
 /// hand and packed again reads the same.
 pub fn unpack(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    under_the_folder_of(files(bytes)?, MANIFEST).map_err(|found| match found {
+        0 => format!("The archive has no {MANIFEST}, so it isn't a workspace archive."),
+        _ => format!("The archive has more than one {MANIFEST}: it must hold one workspace."),
+    })
+}
+
+/// The regular files of a `.tar.gz`, by path, read into memory within the limits.
+pub fn files(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let bad = |m: &str| format!("The archive {m}.");
     let not_tar = |e: std::io::Error| bad(&format!("isn't a .tar.gz file, or is damaged ({e})"));
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes));
@@ -99,13 +107,16 @@ pub fn unpack(bytes: &[u8]) -> Result<BTreeMap<String, Vec<u8>>, String> {
             return Err(bad(&format!("has {name} twice")));
         }
     }
-    // The manifest says where the archive's folder is: at the top, or one folder down.
-    let manifests: Vec<&String> = files.keys().filter(|k| *k == MANIFEST || (k.matches('/').count() == 1 && k.ends_with(&format!("/{MANIFEST}")))).collect();
-    let prefix = match manifests.as_slice() {
-        [one] => one.strip_suffix(MANIFEST).unwrap_or_default().to_string(),
-        [] => return Err(bad(&format!("has no {MANIFEST}, so it isn't a workspace archive"))),
-        _ => return Err(bad(&format!("has more than one {MANIFEST}: it must hold one workspace"))),
-    };
+    Ok(files)
+}
+
+/// The files of an archive by their path under its folder, which is where `marker` is:
+/// at the top, or one folder down. When the marker isn't there exactly once, how many
+/// times it is.
+pub fn under_the_folder_of(files: BTreeMap<String, Vec<u8>>, marker: &str) -> Result<BTreeMap<String, Vec<u8>>, usize> {
+    let markers: Vec<&String> = files.keys().filter(|k| *k == marker || (k.matches('/').count() == 1 && k.ends_with(&format!("/{marker}")))).collect();
+    let [one] = markers.as_slice() else { return Err(markers.len()) };
+    let prefix = one.strip_suffix(marker).unwrap_or_default().to_string();
     Ok(files.into_iter().filter_map(|(k, v)| k.strip_prefix(&prefix).map(|rest| (rest.to_string(), v))).collect())
 }
 

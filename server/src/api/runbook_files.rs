@@ -519,6 +519,11 @@ impl Planned {
         self.deleted().iter().map(|r| r.id.clone()).collect()
     }
 
+    /// Everything the import found wrong, over all its files.
+    pub(crate) fn problems(&self) -> Vec<String> {
+        self.entries.iter().flat_map(|e| e.item.problems.iter().cloned()).collect()
+    }
+
     /// The workspace's runbook with this slug, as it will be once the import is in.
     pub(crate) fn runbook(&self, slug: &str) -> Option<&Runbook> {
         self.after.iter().find(|r| r.slug == slug)

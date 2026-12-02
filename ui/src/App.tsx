@@ -11,6 +11,7 @@ import { go, useRoute } from "./router";
 import { Login, SourceLink, SOURCE_URL } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { RunbooksPage } from "./pages/Runbooks";
+import { TemplatesPage } from "./pages/Templates";
 import { RunbookDetail } from "./pages/RunbookDetail";
 import { RunbookEditor } from "./pages/RunbookEditor";
 import { RunsPage } from "./pages/Runs";
@@ -255,6 +256,7 @@ function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; v
   const navSection = section === "run-command" ? "runs" : section;
   let page;
   if (section === "runbooks" && id === "new") page = <RunbookEditor template={sub} />;
+  else if (section === "runbooks" && id === "templates") page = <TemplatesPage />;
   else if (section === "runbooks" && id && sub === "edit") page = <RunbookEditor id={id} />;
   else if (section === "runbooks" && id) page = <RunbookDetail id={id} />;
   else if (section === "runbooks") page = <RunbooksPage />;

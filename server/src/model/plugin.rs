@@ -351,6 +351,37 @@ pub struct Catalog {
     pub generated_at: String,
     #[serde(default)]
     pub plugins: Vec<CatalogPlugin>,
+    /// The runbook templates, once the catalog has them. Older servers pass over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub templates: Option<CatalogTemplates>,
+}
+
+/// The catalog's runbook templates: one archive per version, for every platform.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CatalogTemplates {
+    #[serde(default)]
+    pub versions: Vec<CatalogTemplatesVersion>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CatalogTemplatesVersion {
+    pub version: String,
+    /// The oldest OpSkills that reads every template of this version.
+    pub min_opskills: String,
+    #[serde(default)]
+    pub released_at: String,
+    #[serde(default)]
+    pub notes: String,
+    pub url: String,
+    pub sha256: String,
+}
+
+impl CatalogTemplates {
+    /// The newest version that this OpSkills can read.
+    pub fn best(&self, current: &str) -> Option<&CatalogTemplatesVersion> {
+        let cur = parse_version(current)?;
+        self.versions.iter().filter(|v| parse_version(&v.min_opskills).is_some_and(|m| m <= cur) && parse_version(&v.version).is_some()).max_by_key(|v| parse_version(&v.version))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

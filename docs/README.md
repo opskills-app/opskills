@@ -25,6 +25,7 @@ API where there is one.
 | Document | What it covers |
 |---|---|
 | [Writing runbooks](runbooks.md) | Step types (command, copy a file, call a runbook, HTTP request, approval), inputs, values in commands, step outputs, what a failed step does, a limit for the whole run, schedules, webhooks, notifications, rollouts over several hosts, output |
+| [Runbook templates](templates.md) | Starting a runbook from a template: what a template is, what the templates need on a host, where they come from and how they are checked, servers without internet access |
 | [Run a command without a runbook](commands.md) | One command, once, on the hosts you choose; who may do it; what is kept; saving it as a runbook |
 | [Runbooks as files](runbook-files.md) | A runbook as a YAML file: slugs, exporting, importing as a check and then for real, what is and isn't in a file, the format, importing from a pipeline |
 | [Git sync](git-sync.md) | A workspace's runbooks from a Git repository: who can run what, connecting, signing in with a token or an SSH key, reviewing and applying changes, removed files, the webhook address, troubleshooting |

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Activity, BookOpen, Database, Download, HardDrive, LayoutGrid, List, Play, Plus, RefreshCcw, Rocket, ShieldCheck, Stethoscope, Terminal, Upload } from "lucide-react";
+import { Activity, BookOpen, Database, Download, HardDrive, LayoutGrid, LayoutTemplate, List, Play, Plus, RefreshCcw, Rocket, ShieldCheck, Stethoscope, Terminal, Upload } from "lucide-react";
 import { api, useData, type Run, type Runbook } from "../api";
 import { duration, runDuration, timeAgo } from "../format";
 import { Button, Card, cx, EmptyState, ErrorNote, PageHeader, RunStrip, SearchField, Tag, Tile } from "../components/ui";
@@ -161,6 +161,12 @@ export function RunbooksPage() {
               </Button>
             )}
             {canEdit && (
+              <Button onClick={() => go("runbooks/templates")} title="Runbooks for everyday jobs, to start one from">
+                <LayoutTemplate className="size-4" />
+                Templates
+              </Button>
+            )}
+            {canEdit && (
               <Button variant="primary" onClick={() => go("runbooks/new")}>
                 <Plus className="size-4" />
                 New runbook
@@ -190,6 +196,9 @@ export function RunbooksPage() {
                       {t.label}
                     </Button>
                   ))}
+                  <Button onClick={() => go("runbooks/templates")}>
+                    <LayoutTemplate className="size-4" /> Browse templates
+                  </Button>
                   <Button onClick={() => setImporting(true)}>
                     <Upload className="size-4" /> Import files
                   </Button>
@@ -197,7 +206,7 @@ export function RunbooksPage() {
               )
             }
           >
-            Create one from scratch, start from an example, or import runbook files from another server. You can edit everything before saving.
+            Create one from scratch, start from an example or a template, or import runbook files from another server. You can edit everything before saving.
           </EmptyState>
         </Card>
       ) : (

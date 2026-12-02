@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.38.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.39.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.38.0
+  opskills/opskills:0.39.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -43,7 +43,8 @@ walks through each, with upgrades, backups and troubleshooting.
   HTTP request or wait for approval, with typed inputs (a file among them, put on
   every host of the run), outputs handed from step to step, conditions on steps, retries, timeouts and rollouts across hosts: one by one,
   in parallel, in batches or in tiers, in an order you choose, with canary hosts
-  first. Or run a command once, without a runbook.
+  first. Templates for everyday jobs to start from. Or run a command once, without a
+  runbook.
 - **Hosts:** a small agent that connects out over HTTPS (`.deb` and `.rpm`), or SSH with
   pinned host keys, through a jump host where the hosts need one. Inventory from a
   list, a URL, a program or a plugin like Amazon EC2.
@@ -68,6 +69,7 @@ Every document, by subject: [docs/README.md](docs/README.md). The short version:
 | Install, upgrade, back up, put it behind HTTPS | [docs/install.md](docs/install.md) |
 | Change a setting | [docs/configuration.md](docs/configuration.md) |
 | Write runbooks: steps, inputs, schedules, webhooks, notifications | [docs/runbooks.md](docs/runbooks.md) |
+| Start a runbook from a template | [docs/templates.md](docs/templates.md) |
 | Run a command once, without a runbook | [docs/commands.md](docs/commands.md) |
 | Keep runbooks in files, move them between servers, apply them from a pipeline | [docs/runbook-files.md](docs/runbook-files.md) |
 | Take a workspace's runbooks from a Git repository | [docs/git-sync.md](docs/git-sync.md) |

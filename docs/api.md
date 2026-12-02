@@ -44,6 +44,7 @@ Paths are under `/api/v1`. Rows link to the guide with the details.
 | `GET /runbooks`, `POST /runbooks` | List and create runbooks |
 | `GET`, `PUT`, `DELETE /runbooks/{id}` | Read, replace and delete a runbook. `enabled: false` turns it off; `one_at_a_time: true` refuses a start while a run of it is still going ([both](runbooks.md#on-and-off-and-one-run-at-a-time)). `slug` is the runbook's [slug](runbook-files.md#the-slug-how-a-file-finds-its-runbook): left out, it comes from the name, or stays as it is |
 | `GET /runbooks/{id}/export`, `GET /runbooks/export` | A runbook, or every runbook of the workspace, as a YAML [file](runbook-files.md) |
+| `GET /runbook-templates`, `GET /runbook-templates/{id}` | The [runbook templates](templates.md#api) from the signed catalog, and one of them as a runbook `POST /runbooks` takes (Editors) |
 | `POST /runbooks/import` | Import runbook files (Editors): `?check=true` says what would happen and changes nothing; without it, either every runbook goes in or none does. See [Runbooks as files](runbook-files.md#import-from-a-script-or-a-pipeline) |
 | `GET /workspaces/{slug}/git`, `PUT`, `DELETE /workspaces/{slug}/git/settings`, `POST /workspaces/{slug}/git/fetch`, `GET /workspaces/{slug}/git/changes`, `POST /workspaces/{slug}/git/apply` | Take a workspace's runbooks from a Git repository: connect it (Admins), fetch, see what a commit would change and apply it (Editors). See [Git sync](git-sync.md#api) |
 | `GET /runbooks/{id}/schedules` | Each schedule's next times, last run and last error |

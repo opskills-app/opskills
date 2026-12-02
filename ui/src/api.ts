@@ -601,6 +601,45 @@ export interface AvailablePlugin {
   provides: Provided[];
 }
 
+/** A group of runbook templates. */
+export interface TemplateCategory {
+  id: string;
+  title: string;
+  description: string;
+}
+
+/** A runbook template, as the gallery shows it. */
+export interface RunbookTemplate {
+  id: string;
+  category: string;
+  name: string;
+  description: string;
+  tags: string[];
+  inputs: InputDef[];
+  steps: Step[];
+}
+
+/** The templates the signed catalog offers this server. */
+export interface RunbookTemplates {
+  version: string | null;
+  /** Where the release notes of this version are. */
+  notes: string | null;
+  categories: TemplateCategory[];
+  templates: RunbookTemplate[];
+  /** Why the templates are old or missing, when the catalog couldn't be read. */
+  problem: string | null;
+}
+
+/** A template as a runbook of this workspace would be, not saved. */
+export interface RunbookTemplateDraft {
+  id: string;
+  category: string;
+  version: string;
+  runbook: Omit<Runbook, "id" | "slug" | "workspace" | "created_at" | "updated_at" | "git">;
+  /** Its runbook file, as it was written. */
+  file: string;
+}
+
 /** An installed plugin with the steps it provides. */
 export interface StepPlugin {
   name: string;
@@ -1491,6 +1530,8 @@ export const api = {
   plugins: (refresh = false) => request<PluginsOverview>("GET", refresh ? "/plugins?refresh=true" : "/plugins"),
   availablePlugins: () => request<AvailablePlugin[]>("GET", "/plugins/available"),
   stepPlugins: () => request<StepPlugin[]>("GET", "/plugins/steps"),
+  runbookTemplates: (refresh = false) => request<RunbookTemplates>("GET", `/runbook-templates${refresh ? "?refresh=true" : ""}`),
+  runbookTemplate: (id: string) => request<RunbookTemplateDraft>("GET", `/runbook-templates/${encodeURIComponent(id)}`),
   installPlugin: (name: string, version?: string) => request<{ name: string; title: string; version: string; origin: string }>("POST", "/plugins/install", { name, version }),
   removePlugin: (name: string) => request<void>("DELETE", `/plugins/${encodeURIComponent(name)}`),
   uploadPlugin: async (file: File, custom: boolean) => {
