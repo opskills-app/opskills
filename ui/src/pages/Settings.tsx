@@ -1,5 +1,5 @@
-import { Fragment, useState, type FormEvent } from "react";
-import { Check, FileArchive, KeyRound, Layers, Link2Off, LogIn, Mail, Pencil, Plus, RotateCcw, Send, Trash2, UserPlus, X } from "lucide-react";
+import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Check, FileArchive, KeyRound, Layers, Link2Off, LogIn, Mail, Pencil, Plus, RotateCcw, Search, Send, Trash2, UserPlus, X } from "lucide-react";
 import { CopyButton } from "../components/CopyButton";
 import { api, ROLES, SHARED_PREFIX, useData, type ApiToken, type EmailSettings, type OidcSettings, type Role, type S3Settings, type SignInSettings, type User } from "../api";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, useCan, useIsServerAdmin, useMe, useSession, useWorkspace } from "../session";
@@ -10,7 +10,8 @@ import { describeRetention, RetentionForm } from "../components/Retention";
 import { GitCard } from "../components/GitSync";
 import { PauseCard } from "../components/Pause";
 import { ArchiveCard, ArchiveImportDialog } from "../components/WorkspaceArchive";
-import { Avatar, Button, Card, CardHeader, cx, ErrorNote, Modal, PageHeader } from "../components/ui";
+import { Avatar, Button, Card, CardHeader, CardLinkContext, cx, ErrorNote, Modal, PageHeader } from "../components/ui";
+import { resolveSettings, SETTINGS_GROUPS, SETTINGS_SECTIONS, settingsGroup, settingsMatch, settingsPath, settingsSection, type SettingsGroupId, type SettingsSection } from "../settingsIndex";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
 
@@ -1385,35 +1386,179 @@ function AllTokensCard() {
   );
 }
 
-export function SettingsPage() {
+/** One card of the page: where its address leads, hidden when another tab or the
+ * search leaves it out. It stays in the page while hidden, so what someone typed into a
+ * form is still there when they come back. */
+function Section({ id, shown, focused, children }: { id: string; shown: boolean; focused: boolean; children: ReactNode }) {
+  const s = settingsSection(id);
+  return (
+    <CardLinkContext.Provider value={{ path: settingsPath(id), name: s?.title ?? id }}>
+      <div
+        id={`settings-${id}`}
+        data-testid={`settings-${id}`}
+        hidden={!shown}
+        className={cx("scroll-mt-6 rounded-[1.75rem] transition-shadow duration-500 empty:hidden", focused && "ring-2 ring-accent ring-offset-4 ring-offset-canvas")}
+      >
+        {children}
+      </div>
+    </CardLinkContext.Provider>
+  );
+}
+
+export function SettingsPage({ group, card }: { group?: string; card?: string }) {
   const serverAdmin = useIsServerAdmin();
+  const admin = useCan("admin");
   const [imports, setImports] = useState(0);
+  const [query, setQuery] = useState("");
+  const where = resolveSettings(group, card);
+  // Another address is another question: what was searched for goes.
+  useEffect(() => setQuery(""), [group, card]);
+
+  // Whose cards these are: a group or a card of the server's is nothing to someone
+  // who isn't a server admin.
+  const mine = (s: SettingsSection) => s.needs === "anyone" || (s.needs === "admin" && admin) || (s.needs === "server" && serverAdmin);
+  const groups = SETTINGS_GROUPS.filter((g) => !g.server || serverAdmin);
+  const tab = where.group !== "all" && groups.some((g) => g.id === where.group) ? where.group : "all";
+  const searching = query.trim() !== "";
+  // A search looks through every group, whichever tab is open.
+  const shown = (id: string) => {
+    const s = settingsSection(id);
+    if (!s || !mine(s)) return false;
+    return searching ? settingsMatch(s, query) : tab === "all" || s.group === tab;
+  };
+  const visible = SETTINGS_SECTIONS.filter((s) => shown(s.id));
+
+  // An address that names a card: bring it into view and mark it for a moment. The
+  // cards above it are still loading, so look again as they take their place.
+  const target = where.section && shown(where.section) ? where.section : undefined;
+  const [focused, setFocused] = useState<string | undefined>(undefined);
+  useEffect(() => {
+    if (!target) return;
+    setFocused(target);
+    const show = () => document.getElementById(`settings-${target}`)?.scrollIntoView({ block: "start" });
+    const timers = [0, 250, 700, 1400].map((ms) => setTimeout(show, ms));
+    const done = setTimeout(() => setFocused(undefined), 3200);
+    return () => {
+      timers.forEach(clearTimeout);
+      clearTimeout(done);
+    };
+  }, [target]);
+
+  const section = (id: string, node: ReactNode) => (
+    <Section key={id} id={id} shown={shown(id)} focused={focused === id}>
+      {node}
+    </Section>
+  );
+  // In "All", each group has its name above its cards.
+  const heading = (id: SettingsGroupId) => {
+    const g = settingsGroup(id);
+    if (!g || (tab !== "all" && !searching) || !visible.some((s) => s.group === id)) return null;
+    return (
+      <h2 key={`heading-${id}`} data-testid={`settings-group-${id}`} className="mt-8 mb-3 px-1 text-xs font-semibold tracking-wider text-muted uppercase">
+        {g.title}
+      </h2>
+    );
+  };
+  const open = settingsGroup(tab);
+  // On a narrow screen the tabs scroll in their row: keep the open one in sight. Only
+  // the row moves, never the page.
+  const tabRow = useRef<HTMLElement>(null);
+  const openTab = searching ? "all" : tab;
+  useEffect(() => {
+    const row = tabRow.current;
+    const el = row?.querySelector<HTMLElement>('[aria-current="page"]');
+    if (row && el) row.scrollLeft = el.offsetLeft - (row.clientWidth - el.offsetWidth) / 2;
+  }, [openTab, groups.length]);
+
   return (
     <>
       <PageHeader title="Settings" subtitle={serverAdmin ? "Your account and tokens, this workspace, and the server's users, workspaces, sign-in, email and plugins." : "Your account and tokens, and this workspace."} />
-      <AccountCard />
-      <ApiTokensCard />
+
+      <div className="mb-4 border-b border-line">
+        <nav ref={tabRow} aria-label="Settings groups" className="relative -mb-px flex gap-7 overflow-x-auto px-1">
+          {[{ id: "all", title: "All" }, ...groups].map((g) => {
+            const active = openTab === g.id;
+            return (
+              <a
+                key={g.id}
+                href={g.id === "all" ? "#/settings" : `#/settings/${g.id}`}
+                aria-current={active ? "page" : undefined}
+                data-testid={`settings-tab-${g.id}`}
+                onClick={() => setQuery("")}
+                className={cx("shrink-0 border-b-2 pt-1 pb-3 text-sm font-medium whitespace-nowrap transition-colors", active ? "border-accent text-accent" : "border-transparent text-muted hover:text-ink")}
+              >
+                {g.title}
+              </a>
+            );
+          })}
+        </nav>
+      </div>
+
+      <label className="relative mb-6 block">
+        <span className="sr-only">Search the settings</span>
+        <Search className="pointer-events-none absolute top-1/2 left-4 size-[18px] -translate-y-1/2 text-muted" aria-hidden="true" />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          onKeyDown={(e) => e.key === "Escape" && setQuery("")}
+          placeholder="Search the settings, like token, email or retention"
+          data-testid="settings-search"
+          className="h-12 w-full rounded-2xl border border-line bg-surface pr-4 pl-11 text-sm outline-none placeholder:text-muted focus:ring-2 focus:ring-accent"
+        />
+      </label>
+
+      {searching ? (
+        <p className="mb-4 px-1 text-sm text-muted" role="status" data-testid="settings-found">
+          {visible.length === 0 ? (
+            <>
+              No setting matches "{query.trim()}".{" "}
+              <button type="button" onClick={() => setQuery("")} className="font-medium text-accent hover:underline">
+                Show all
+              </button>
+            </>
+          ) : (
+            `${visible.length} of ${SETTINGS_SECTIONS.filter(mine).length} settings match, from every group.`
+          )}
+        </p>
+      ) : (
+        open && <p className="mb-4 px-1 text-sm text-muted">{open.hint}</p>
+      )}
+
+      {heading("account")}
+      {section("account", <AccountCard />)}
+      {section("api-tokens", <ApiTokensCard />)}
+
+      {heading("workspace")}
       {/* An archive that came in changed what these show: they are made again. */}
       <Fragment key={imports}>
-        <ThisWorkspaceCard />
-        <PauseCard scope="workspace" />
-        <GitCard />
-        <RunHistoryCard />
-        <MembersCard />
+        {section("workspace", <ThisWorkspaceCard />)}
+        {section("pause", <PauseCard scope="workspace" />)}
+        {section("git", <GitCard />)}
+        {section("run-history", <RunHistoryCard />)}
       </Fragment>
-      <ArchiveCard onImported={() => setImports((n) => n + 1)} />
-      <RolesCard />
+      {section("archive", <ArchiveCard onImported={() => setImports((n) => n + 1)} />)}
+
+      {heading("members")}
+      <Fragment key={`members-${imports}`}>{section("members", <MembersCard />)}</Fragment>
+      {section("roles", <RolesCard />)}
+
       {serverAdmin && (
         <>
-          <PauseCard scope="server" />
-          <WorkspacesCard />
-          <UsersCard />
-          <AllTokensCard />
-          <SignInCard />
-          <EmailCard />
-          <RetentionDefaultCard />
-          <OutputStorageCard />
-          <PluginsCard />
+          {heading("server")}
+          {section("maintenance", <PauseCard scope="server" />)}
+          {section("workspaces", <WorkspacesCard />)}
+          {section("email", <EmailCard />)}
+          {section("run-history-default", <RetentionDefaultCard />)}
+          {section("output-storage", <OutputStorageCard />)}
+
+          {heading("access")}
+          {section("users", <UsersCard />)}
+          {section("tokens", <AllTokensCard />)}
+          {section("sign-in", <SignInCard />)}
+
+          {heading("plugins")}
+          {section("plugins", <PluginsCard />)}
         </>
       )}
     </>

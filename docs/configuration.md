@@ -110,14 +110,42 @@ See [Metrics](metrics.md).
 Some things are set in the web app instead, by a server admin under **Settings**, and
 kept with the server's data:
 
-| What | Where | Guide |
+| What | Where | Address | Guide |
+|---|---|---|---|
+| Sign-in with your identity provider | Settings > Sign-in | `/#/settings/access/sign-in` | [Sign-in](sign-in.md) |
+| Users | Settings > Users | `/#/settings/access/users` | [Users and roles](users.md) |
+| Workspaces | Settings > Workspaces | `/#/settings/server/workspaces` | [Workspaces](workspaces.md) |
+| Email | Settings > Email | `/#/settings/server/email` | [Sending email](install.md#sending-email) |
+| How long runs are kept | Settings > Run history default, and Run history in each workspace | `/#/settings/server/run-history-default` | [Run history](history.md) |
+| Pausing new runs | Settings > Maintenance | `/#/settings/server/maintenance` | [Pause new runs](maintenance.md) |
+| Where ended runs' output goes | Settings > Output storage | `/#/settings/server/output-storage` | [Output storage](output-storage.md) |
+| Plugins | Settings > Plugins | `/#/settings/plugins` | [Plugins](plugins.md) |
+
+### Finding a setting
+
+From 0.40.0 the Settings page is in groups, with a tab for each:
+
+| Tab | What it holds | Who sees it |
 |---|---|---|
-| Sign-in with your identity provider | Settings > Sign-in | [Sign-in](sign-in.md) |
-| Email | Settings > Email | [Sending email](install.md#sending-email) |
-| How long runs are kept | Settings > Run history | [Run history](history.md) |
-| Pausing new runs | Settings > Maintenance | [Pause new runs](maintenance.md) |
-| Where ended runs' output goes | Settings > Output storage | [Output storage](output-storage.md) |
-| Plugins | Settings > Plugins | [Plugins](plugins.md) |
+| **Account** | Your password, your API tokens | Everyone |
+| **Workspace** | The workspace's name, pausing it, runbooks from Git, its run history, its archive | Everyone; most cards are for the workspace's Admins |
+| **Members** | Who is in the workspace, and what each role can do | Everyone |
+| **Server** | Maintenance, workspaces, email, the run history default, output storage | Server admins |
+| **Users and sign-in** | Users, everyone's API tokens, sign-in with an identity provider | Server admins |
+| **Plugins** | Installed plugins and the catalog | Server admins |
+
+**All** shows every group, each under its name.
+
+- **Search.** The field under the tabs looks through every group, by a setting's name
+  and by words it goes by: `smtp` finds Email, `sso` finds Sign-in, `new workspace`
+  finds Workspaces.
+- **A link to each card.** Every card has an address of its own, like
+  `https://opskills.example.com/#/settings/server/email`, and each tab has one too
+  (`/#/settings/server`). The link icon beside a card's title opens that address and
+  copies it, to send to someone or to keep as a bookmark. Someone who isn't allowed to
+  see the card gets the settings they do have.
+- **The command palette** (Ctrl+K, or Cmd+K on a Mac) lists the settings as
+  **Settings > Email** and so on, and finds them by the same words.
 
 ## The data directory
 

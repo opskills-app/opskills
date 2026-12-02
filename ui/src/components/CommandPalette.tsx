@@ -1,14 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowRight, BookOpen, LayoutTemplate, Play, Plus, Search } from "lucide-react";
+import { ArrowRight, BookOpen, LayoutTemplate, Play, Plus, Search, Settings } from "lucide-react";
 import { api, type Runbook } from "../api";
 import { go } from "../router";
 import { cx, Kbd } from "./ui";
-import { useCan } from "../session";
+import { useCan, useIsServerAdmin } from "../session";
+import { SETTINGS_SECTIONS, settingsGroup, settingsPath } from "../settingsIndex";
 
 interface Item {
   id: string;
   label: string;
   hint: string;
+  /** More words the search finds it by; not shown. */
+  words?: string;
   group: string;
   icon: typeof Search;
   run: () => void;
@@ -31,6 +34,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const canEdit = useCan("editor");
   const canRun = useCan("operator");
   const admin = useCan("admin");
+  const serverAdmin = useIsServerAdmin();
   const items = useMemo<Item[]>(() => {
     const nav: Item[] = [
       ["overview", "Overview"],
@@ -61,13 +65,23 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       },
     ]);
     const command: Item = { id: "adhoc", label: "Run a command", hint: "Without a runbook", group: "Actions", icon: Play, run: () => go("run-command") };
-    return [...nav, ...(canEdit ? [create, fromTemplate, command] : []), ...rb.filter((i) => canRun || !i.id.startsWith("run-"))];
-  }, [runbooks, canEdit, canRun, admin]);
+    // Each card of the Settings page, for those who have it.
+    const settings: Item[] = SETTINGS_SECTIONS.filter((s) => s.needs === "anyone" || (s.needs === "admin" && admin) || (s.needs === "server" && serverAdmin)).map((s) => ({
+      id: `settings-${s.id}`,
+      label: `Settings > ${s.title}`,
+      hint: settingsGroup(s.group)?.title ?? "Settings",
+      words: s.words,
+      group: "Settings",
+      icon: Settings,
+      run: () => go(settingsPath(s.id)),
+    }));
+    return [...nav, ...(canEdit ? [create, fromTemplate, command] : []), ...rb.filter((i) => canRun || !i.id.startsWith("run-")), ...settings];
+  }, [runbooks, canEdit, canRun, admin, serverAdmin]);
 
   const filtered = useMemo(() => {
     const t = q.trim().toLowerCase();
     if (!t) return items.slice(0, 14);
-    return items.filter((i) => `${i.label} ${i.hint}`.toLowerCase().includes(t)).slice(0, 14);
+    return items.filter((i) => `${i.label} ${i.hint} ${i.words ?? ""}`.toLowerCase().includes(t)).slice(0, 14);
   }, [q, items]);
 
   useEffect(() => setActive(0), [q]);

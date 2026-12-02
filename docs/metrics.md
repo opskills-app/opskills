@@ -34,7 +34,7 @@ docker run ... \
   -e OPSKILLS_METRICS__ENABLED=true \
   -e OPSKILLS_METRICS__TOKEN="$(cat metrics-token)" \
   -e OPSKILLS_METRICS__LISTEN=0.0.0.0:9101 \
-  opskills/opskills:0.39.0
+  opskills/opskills:0.40.0
 ```
 
 Publish the metrics port only where Prometheus runs (for example `-p 127.0.0.1:9101:9101`,
