@@ -15,8 +15,9 @@ look at what it does, and it opens in the editor as a runbook of your own.
 ## Start from a template
 
 Editors and Admins open **Runbooks > Templates**. The templates are in groups (Files,
-Linux hosts, Network, Certificates, Java keystores, Amazon S3, Puppet, Ansible); the
-search looks through names, descriptions, tags and step names.
+Linux hosts, Network, Certificates, Java keystores, Amazon S3, Puppet, Ansible, Docker,
+Kubernetes with kubectl, and more as they are released); the search looks through names,
+descriptions, tags and step names.
 
 1. Select a template. It shows what it asks for when a run starts, and every step with
    its command, so you know what it would do before you use it.
