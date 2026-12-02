@@ -10,7 +10,7 @@ import { describeRetention, RetentionForm } from "../components/Retention";
 import { GitCard } from "../components/GitSync";
 import { PauseCard } from "../components/Pause";
 import { ArchiveCard, ArchiveImportDialog } from "../components/WorkspaceArchive";
-import { Avatar, Button, Card, CardHeader, CardLinkContext, cx, ErrorNote, Modal, PageHeader } from "../components/ui";
+import { Avatar, Button, Card, CardHeader, CardLinkContext, cx, ErrorNote, Modal, PageHeader, useWide } from "../components/ui";
 import { resolveSettings, SETTINGS_GROUPS, SETTINGS_SECTIONS, settingsGroup, settingsMatch, settingsPath, settingsSection, type SettingsGroupId, type SettingsSection } from "../settingsIndex";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
@@ -685,6 +685,7 @@ function NewUserDialog({ onClose, onCreated }: { onClose: () => void; onCreated:
 
 /** Server admins add accounts, choose other server admins, reset passwords and remove accounts. */
 function UsersCard() {
+  const wide = useWide();
   const me = useMe();
   const users = useData(() => api.users(), []);
   const spaces = useData(() => api.workspaces(), []);
@@ -704,6 +705,87 @@ function UsersCard() {
   }
 
   const list = users.data ?? [];
+  const who = (u: User, self: boolean) => (
+    <span className="flex items-center gap-3">
+      <Avatar name={u.name} size="size-7" />
+      <span>
+        <span className="font-medium">{u.name}</span>
+        {self && <span className="ml-1.5 text-xs text-muted">(you)</span>}
+        <span className="block text-xs text-muted">
+          {u.email ?? "No email"}
+          {u.oidc && (
+            <span className="ml-1.5 inline-flex items-center gap-1 text-accent" title={`Linked to ${u.oidc.issuer}`}>
+              <LogIn className="size-3" /> Signs in with the provider
+            </span>
+          )}
+        </span>
+        {u.must_change_password && <span className="block text-xs text-amber-600 dark:text-amber-400">Has a generated password</span>}
+      </span>
+    </span>
+  );
+  const adminBox = (u: User, self: boolean) => (
+    <input
+      type="checkbox"
+      aria-label={`${u.name} is a server admin`}
+      checked={u.admin}
+      disabled={self}
+      title={self ? "Another server admin can change this" : undefined}
+      onChange={(e) => act(() => api.setServerAdmin(u.name, e.target.checked))}
+      className="size-4 accent-[var(--accent)] disabled:opacity-60"
+    />
+  );
+  const actions = (u: User, self: boolean) => (
+    <>
+      <button
+        type="button"
+        onClick={() => {
+          const email = window.prompt(`Email for ${u.name} (empty removes it):`, u.email ?? "");
+          if (email !== null) act(() => api.setUserEmail(u.name, email));
+        }}
+        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-ink"
+        aria-label={`Set the email of ${u.name}`}
+      >
+        <Pencil className="size-3.5" /> Email
+      </button>
+      {u.oidc && (
+        <button
+          type="button"
+          onClick={() => {
+            if (!window.confirm(`Unlink ${u.name} from their provider account? Their next sign-in there links again by email.`)) return;
+            act(() => api.unlinkSignIn(u.name));
+          }}
+          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-ink"
+        >
+          <Link2Off className="size-3.5" /> Unlink
+        </button>
+      )}
+      {!self && (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              if (!window.confirm(`Reset the password of ${u.name}? They are signed out and get a new generated password.`)) return;
+              act(async () => setShown(await api.resetPassword(u.name).then((r) => ({ user: u.name, password: r.password }))));
+            }}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-ink"
+          >
+            <RotateCcw className="size-3.5" /> Reset password
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              if (!window.confirm(`Remove ${u.name}? They are signed out, leave every workspace, and their API tokens stop working.`)) return;
+              act(() => api.deleteUser(u.name));
+            }}
+            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-rose-600"
+            aria-label={`Remove ${u.name}`}
+          >
+            <Trash2 className="size-3.5" /> Remove
+          </button>
+        </>
+      )}
+    </>
+  );
   return (
     <Card className="mb-4">
       <CardHeader
@@ -720,109 +802,56 @@ function UsersCard() {
           <ErrorNote>{error ?? users.error}</ErrorNote>
         </div>
       )}
-      <div className="scroll-thin overflow-x-auto">
-        <table className="w-full min-w-[720px] text-sm">
-          <thead>
-            <tr className="border-y border-line bg-surface-2 text-left text-xs text-muted">
-              <th className="px-6 py-3 font-medium sm:px-8">User</th>
-              <th className="px-3 py-3 font-medium">Workspaces</th>
-              <th className="px-3 py-3 font-medium">Server admin</th>
-              <th className="px-3 py-3 font-medium">Last sign-in</th>
-              <th className="px-6 py-3 sm:px-8" />
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-line">
-            {list.map((u) => {
-              const self = u.name === me?.user;
-              return (
-                <tr key={u.name}>
-                  <td className="px-6 py-3 sm:px-8">
-                    <span className="flex items-center gap-3">
-                      <Avatar name={u.name} size="size-7" />
-                      <span>
-                        <span className="font-medium">{u.name}</span>
-                        {self && <span className="ml-1.5 text-xs text-muted">(you)</span>}
-                        <span className="block text-xs text-muted">
-                          {u.email ?? "No email"}
-                          {u.oidc && (
-                            <span className="ml-1.5 inline-flex items-center gap-1 text-accent" title={`Linked to ${u.oidc.issuer}`}>
-                              <LogIn className="size-3" /> Signs in with the provider
-                            </span>
-                          )}
-                        </span>
-                        {u.must_change_password && <span className="block text-xs text-amber-600 dark:text-amber-400">Has a generated password</span>}
-                      </span>
-                    </span>
-                  </td>
-                  <td className="px-3 py-3 text-muted">{memberships({ ...u, admin: false }, names)}</td>
-                  <td className="px-3 py-3">
-                    <input
-                      type="checkbox"
-                      aria-label={`${u.name} is a server admin`}
-                      checked={u.admin}
-                      disabled={self}
-                      title={self ? "Another server admin can change this" : undefined}
-                      onChange={(e) => act(() => api.setServerAdmin(u.name, e.target.checked))}
-                      className="size-4 accent-[var(--accent)] disabled:opacity-60"
-                    />
-                  </td>
-                  <td className="px-3 py-3 text-muted">{u.last_sign_in_at ? timeAgo(u.last_sign_in_at) : "Never"}</td>
-                  <td className="px-6 py-3 text-right whitespace-nowrap sm:px-8">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const email = window.prompt(`Email for ${u.name} (empty removes it):`, u.email ?? "");
-                        if (email !== null) act(() => api.setUserEmail(u.name, email));
-                      }}
-                      className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-ink"
-                      aria-label={`Set the email of ${u.name}`}
-                    >
-                      <Pencil className="size-3.5" /> Email
-                    </button>
-                    {u.oidc && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (!window.confirm(`Unlink ${u.name} from their provider account? Their next sign-in there links again by email.`)) return;
-                          act(() => api.unlinkSignIn(u.name));
-                        }}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-ink"
-                      >
-                        <Link2Off className="size-3.5" /> Unlink
-                      </button>
-                    )}
-                    {!self && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!window.confirm(`Reset the password of ${u.name}? They are signed out and get a new generated password.`)) return;
-                            act(async () => setShown(await api.resetPassword(u.name).then((r) => ({ user: u.name, password: r.password }))));
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-ink"
-                        >
-                          <RotateCcw className="size-3.5" /> Reset password
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            if (!window.confirm(`Remove ${u.name}? They are signed out, leave every workspace, and their API tokens stop working.`)) return;
-                            act(() => api.deleteUser(u.name));
-                          }}
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-rose-600"
-                          aria-label={`Remove ${u.name}`}
-                        >
-                          <Trash2 className="size-3.5" /> Remove
-                        </button>
-                      </>
-                    )}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
+      {wide ? (
+        <div className="scroll-thin overflow-x-auto">
+          <table className="w-full min-w-[720px] text-sm">
+            <thead>
+              <tr className="border-y border-line bg-surface-2 text-left text-xs text-muted">
+                <th className="px-6 py-3 font-medium sm:px-8">User</th>
+                <th className="px-3 py-3 font-medium">Workspaces</th>
+                <th className="px-3 py-3 font-medium">Server admin</th>
+                <th className="px-3 py-3 font-medium">Last sign-in</th>
+                <th className="px-6 py-3 sm:px-8" />
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line">
+              {list.map((u) => {
+                const self = u.name === me?.user;
+                return (
+                  <tr key={u.name}>
+                    <td className="px-6 py-3 sm:px-8">{who(u, self)}</td>
+                    <td className="px-3 py-3 text-muted">{memberships({ ...u, admin: false }, names)}</td>
+                    <td className="px-3 py-3">{adminBox(u, self)}</td>
+                    <td className="px-3 py-3 text-muted">{u.last_sign_in_at ? timeAgo(u.last_sign_in_at) : "Never"}</td>
+                    <td className="px-6 py-3 text-right whitespace-nowrap sm:px-8">{actions(u, self)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : (
+        // A narrow screen: each user as a block, with everything in reach without scrolling sideways.
+        <ul className="divide-y divide-line border-t border-line" data-testid="users-list">
+          {list.map((u) => {
+            const self = u.name === me?.user;
+            return (
+              <li key={u.name} className="px-6 py-4 text-sm">
+                {who(u, self)}
+                <dl className="mt-3 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 text-xs">
+                  <dt className="text-muted">Workspaces</dt>
+                  <dd>{memberships({ ...u, admin: false }, names)}</dd>
+                  <dt className="text-muted">Last sign-in</dt>
+                  <dd>{u.last_sign_in_at ? timeAgo(u.last_sign_in_at) : "Never"}</dd>
+                  <dt className="text-muted">Server admin</dt>
+                  <dd>{adminBox(u, self)}</dd>
+                </dl>
+                <div className="mt-2 -ml-2 flex flex-wrap gap-x-1">{actions(u, self)}</div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
       {adding && <NewUserDialog onClose={() => setAdding(false)} onCreated={() => users.reload()} />}
       {shown && <PasswordShown title={`New password for ${shown.user}`} user={shown.user} password={shown.password} onClose={() => setShown(null)} />}
     </Card>
