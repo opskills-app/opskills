@@ -1,7 +1,9 @@
-//! Notifications about runs: email through the configured SMTP server, or a JSON POST
-//! to a webhook URL. Sending never holds up a run, and each result is recorded on the
-//! run so people can see whether a message went out.
+//! Notifications about runs: email through the configured SMTP server, a JSON POST to a
+//! webhook URL, or a plugin's program. Sending never holds up a run, and each result is
+//! recorded on the run so people can see whether a message went out.
 
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -10,7 +12,7 @@ use serde_json::json;
 
 use crate::config::{Config, Email};
 use crate::executor::{human_duration, run_number};
-use crate::model::{HeaderPart, Notification, NotifyEvent, Piece, Run, Status, WebhookAuth, check_webhook_url, header_parts, now_ms, placeholders, webhook_parts};
+use crate::model::{HeaderPart, Notification, NotifyEvent, Piece, PluginNotify, Provides, Run, SettingKind, Status, WebhookAuth, check_webhook_url, header_parts, now_ms, placeholders, webhook_parts};
 use crate::store::Store;
 use crate::vault::Vault;
 
@@ -23,6 +25,14 @@ const TAIL_LINES: usize = 20;
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(10)];
 #[cfg(test)]
 const RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(20), Duration::from_millis(40)];
+/// How long a plugin's program has to send a notification.
+#[cfg(not(test))]
+pub const PLUGIN_TIMEOUT: Duration = Duration::from_secs(60);
+#[cfg(test)]
+pub const PLUGIN_TIMEOUT: Duration = Duration::from_secs(3);
+/// The longest `::notice` text kept, and the longest error kept from a plugin.
+const NOTICE_CHARS: usize = 300;
+const ERROR_CHARS: usize = 400;
 
 /// The outcome of one notification, kept with the run.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -33,14 +43,19 @@ pub struct Notice {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// What a plugin said it did, from its `::notice` line, like "Created ACME-123".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
 }
 
-/// What gets sent: a subject and text for email, and a JSON body for webhooks.
+/// What gets sent: a subject and text for email, and a JSON body for webhooks. A plugin
+/// gets the JSON body with the run's hosts and how each fared.
 pub struct Message {
     pub event: &'static str,
     pub subject: String,
     pub body: String,
     pub json: serde_json::Value,
+    pub hosts: serde_json::Value,
 }
 
 pub struct Notifier {
@@ -50,6 +65,10 @@ pub struct Notifier {
     store: Arc<Store>,
     vault: Arc<Vault>,
     metrics: Arc<crate::metrics::Metrics>,
+    /// Where plugins are, for notifications that plugins send.
+    plugin_dirs: crate::plugins::PluginDirs,
+    /// Where a plugin's program gets an empty folder to work in.
+    work_root: PathBuf,
 }
 
 /// Where the SMTP settings come from.
@@ -84,7 +103,15 @@ impl Drop for SlowTimers {
 impl Notifier {
     pub fn new(cfg: &Config, store: Arc<Store>, vault: Arc<Vault>, metrics: Arc<crate::metrics::Metrics>) -> Arc<Self> {
         let public_url = cfg.server.public_url.as_deref().map(|u| u.trim_end_matches('/').to_string());
-        Arc::new(Notifier { email: cfg.email.clone(), public_url, store, vault, metrics })
+        Arc::new(Notifier {
+            email: cfg.email.clone(),
+            public_url,
+            store,
+            vault,
+            metrics,
+            plugin_dirs: crate::plugins::PluginDirs::of(cfg),
+            work_root: cfg.data.dir.join("work"),
+        })
     }
 
     pub fn email_source(&self) -> EmailSource {
@@ -248,21 +275,26 @@ impl Notifier {
         SlowTimers(timers)
     }
 
-    fn record(&self, run_id: &str, n: &Notification, event: NotifyEvent, result: Result<(), String>) {
+    fn record(&self, run_id: &str, n: &Notification, event: NotifyEvent, result: Result<Option<String>, String>) {
         let target = n.target_label();
         match &result {
-            Ok(()) => tracing::info!(run_id, event = event.as_str(), %target, "notification sent"),
+            Ok(_) => tracing::info!(run_id, event = event.as_str(), %target, "notification sent"),
             Err(e) => tracing::warn!(run_id, event = event.as_str(), %target, error = %e, "notification failed"),
         }
-        self.metrics.notification(if n.webhook.is_some() { "webhook" } else { "email" }, result.is_ok());
-        let notice = Notice { at: now_ms(), event, target, ok: result.is_ok(), error: result.err() };
+        self.metrics.notification(n.kind(), result.is_ok());
+        let (ok, message, error) = match result {
+            Ok(message) => (true, message, None),
+            Err(e) => (false, None, Some(e)),
+        };
+        let notice = Notice { at: now_ms(), event, target, ok, error, message };
         if let Err(e) = self.store.add_notice(run_id, &notice) {
             tracing::error!(run_id, error = %e, "saving notification result failed");
         }
     }
 
-    /// A test message to check a target before saving the runbook.
-    pub fn send_test(&self, n: &Notification, workspace: &str) -> Result<(), String> {
+    /// A test message to check a target before saving the runbook. What a plugin said it
+    /// did, if it is a plugin's.
+    pub fn send_test(&self, n: &Notification, workspace: &str, inputs: BTreeMap<String, String>) -> Result<Option<String>, String> {
         let text = "This is a test notification from OpSkills. If you can read this, notifications for this runbook will reach you.".to_string();
         let msg = Message {
             event: "test",
@@ -286,16 +318,22 @@ impl Notifier {
                     "url": self.public_url.as_ref().map(|u| format!("{u}/#/runs")),
                     "failed_step": { "name": "example step", "host": "OpSkills server", "exit_code": 1 },
                     "error": null,
-                    "inputs": {},
+                    "inputs": inputs,
+                    "shared": {},
                 },
                 "output_tail": ["This is a test notification."],
             }),
+            hosts: json!([{ "id": "example", "name": "web-1", "status": "failed" }]),
         };
         self.deliver(n, workspace, &msg)
     }
 
-    /// Send one notification; its secrets come from `workspace`.
-    pub fn deliver(&self, n: &Notification, workspace: &str, msg: &Message) -> Result<(), String> {
+    /// Send one notification; its secrets come from `workspace`. What a plugin said it did,
+    /// if it is a plugin's.
+    pub fn deliver(&self, n: &Notification, workspace: &str, msg: &Message) -> Result<Option<String>, String> {
+        if let Some(p) = &n.plugin {
+            return self.send_plugin(p, workspace, msg);
+        }
         match &n.webhook {
             Some(url) => {
                 let (headers, mut secrets) = self.webhook_headers(n, workspace)?;
@@ -305,9 +343,113 @@ impl Notifier {
                     None => msg.json.to_string(),
                 };
                 // Keep secret values out of anything recorded.
-                post_webhook(url, msg.event, &body, &headers).map_err(|e| secrets.iter().filter(|s| !s.is_empty()).fold(e, |e, s| e.replace(s.as_str(), "***")))
+                post_webhook(url, msg.event, &body, &headers).map(|()| None).map_err(|e| secrets.iter().filter(|s| !s.is_empty()).fold(e, |e, s| e.replace(s.as_str(), "***")))
             }
-            None => self.send_email(&n.email, msg),
+            None => self.send_email(&n.email, msg).map(|()| None),
+        }
+    }
+
+    /// Send one of a plugin's notifications: its program runs on this server, in an empty
+    /// folder, with the event's document on its input (the default webhook body, plus the
+    /// run's hosts and the settings), and its settings and its connection's as
+    /// `OPSKILLS_CONFIG_<KEY>`. Exit 0 means sent; otherwise its last line says why. A line
+    /// `::notice <text>` says what it did. Nothing is tried twice: a plugin knows what is
+    /// safe to repeat. Blocking; called on a blocking thread of the runtime.
+    fn send_plugin(&self, p: &PluginNotify, workspace: &str, msg: &Message) -> Result<Option<String>, String> {
+        let installed = crate::plugins::installed_in(&self.store, &self.plugin_dirs)
+            .map_err(|e| format!("Could not read the installed plugins: {e}"))?
+            .into_iter()
+            .find(|i| i.manifest.name == p.name)
+            .ok_or_else(|| format!("The plugin {} isn't installed. A server admin can install it in Settings > Plugins.", p.name))?;
+        let manifest = &installed.manifest;
+        let item = manifest
+            .notification(&p.notify)
+            .ok_or_else(|| format!("{} {} has no notification called {}. Edit the runbook's notification.", manifest.title, manifest.version, p.notify))?;
+        // The plugin may have been updated since the runbook was saved.
+        let mut settings = p.settings.clone();
+        item.check_settings(&manifest.title, &mut settings, true).map_err(|e| format!("{e} Edit the runbook's notification."))?;
+        let (connection, connection_values, mut hidden) = crate::connections::given(&self.store, &self.vault, workspace, manifest, p.connection.as_deref())?;
+        let mut filled: BTreeMap<String, String> = BTreeMap::new();
+        for s in &item.settings {
+            let value = match (s.kind, settings.get(&s.key)) {
+                (SettingKind::Secret, Some(reference)) => {
+                    let v = self.secret_value(workspace, reference).map_err(|e| format!("{}: {e}", s.label))?;
+                    hidden.push(v.clone());
+                    Some(v)
+                }
+                (kind, Some(v)) if Provides::takes_references(kind) => Some(fill_text(v, &msg.json)?),
+                (_, Some(v)) => Some(v.clone()),
+                (_, None) => s.default.clone(),
+            };
+            if let Some(v) = value {
+                filled.insert(s.key.clone(), v);
+            }
+        }
+        filled.extend(connection_values);
+        let scrub = |mut text: String| {
+            for v in hidden.iter().filter(|v| !v.is_empty()) {
+                text = text.replace(v.as_str(), "••••••");
+            }
+            text
+        };
+
+        let mut doc = msg.json.clone();
+        doc["format"] = 1.into();
+        doc["workspace"] = workspace.into();
+        doc["hosts"] = msg.hosts.clone();
+        doc["notification"] = json!({ "plugin": manifest.name, "version": manifest.version, "notify": item.name });
+        doc["settings"] = json!(filled);
+        if let Some(c) = &connection {
+            doc["connection"] = c.clone().into();
+        }
+        let work = self.work_root.join(format!("notify-{}", hex::encode(crate::firststart::random_bytes::<6>())));
+        std::fs::create_dir_all(&work).map_err(|e| format!("Could not make a folder for {} to work in: {e}", manifest.title))?;
+        let mut cmd = tokio::process::Command::new(installed.executable());
+        cmd.args(&item.args).current_dir(&work).env_clear();
+        for k in ["PATH", "LANG", "TMPDIR"] {
+            if let Ok(v) = std::env::var(k) {
+                cmd.env(k, v);
+            }
+        }
+        cmd.env("HOME", &work);
+        cmd.envs(std::env::vars().filter(|(k, _)| manifest.allows_env(k)));
+        cmd.env("OPSKILLS_WORKSPACE", workspace);
+        cmd.env("OPSKILLS_EVENT", msg.event);
+        cmd.env("OPSKILLS_NOTIFICATION", &item.name);
+        if let Some(id) = msg.json["run"]["id"].as_str() {
+            cmd.env("OPSKILLS_RUN_ID", id);
+        }
+        if let Some(c) = &connection {
+            cmd.env("OPSKILLS_CONNECTION", c);
+        }
+        cmd.envs(filled.iter().map(|(k, v)| (format!("OPSKILLS_CONFIG_{k}"), v)));
+        let input = serde_json::to_vec(&doc).unwrap_or_default();
+
+        let (mut notice, mut last_out, mut last_err): (Option<String>, Option<String>, Option<String>) = (None, None, None);
+        // Nothing cancels a notification but its time limit.
+        let (_keep, mut never) = tokio::sync::watch::channel(false);
+        let end = tokio::runtime::Handle::current().block_on(crate::executor::run_process(cmd, Some(input), PLUGIN_TIMEOUT, &mut never, |stream, line| {
+            let line = line.trim_end();
+            if stream == "stdout"
+                && let Some(text) = line.strip_prefix("::notice ")
+            {
+                notice = Some(text.trim().chars().take(NOTICE_CHARS).collect());
+            } else if !line.trim().is_empty() {
+                let keep = Some(line.trim().chars().take(ERROR_CHARS).collect());
+                if stream == "stderr" { last_err = keep } else { last_out = keep }
+            }
+        }));
+        let _ = std::fs::remove_dir_all(&work);
+        let who = format!("{} {}", manifest.title, manifest.version);
+        match end.end {
+            crate::hub::End::Exited if end.exit_code == Some(0) => Ok(notice.map(scrub)),
+            crate::hub::End::TimedOut => Err(format!("{who} was still going after {} seconds, so it was stopped.", PLUGIN_TIMEOUT.as_secs())),
+            crate::hub::End::NotRun => Err(scrub(format!("{who}: {}", end.error.unwrap_or_default()))),
+            _ => Err(scrub(match (last_err.or(last_out), end.exit_code) {
+                (Some(said), _) => said,
+                (None, Some(code)) => format!("{who} ended with exit code {code} and said nothing."),
+                (None, None) => format!("{who} was stopped."),
+            })),
         }
     }
 
@@ -333,7 +475,7 @@ impl Notifier {
                         secrets.push(value.clone());
                         return Ok(Value::String(value));
                     }
-                    Ok(data.pointer(&format!("/{}", var.replace('.', "/"))).cloned().unwrap_or(Value::Null))
+                    Ok(value_at(data, var))
                 };
                 if let [Piece::Var(var)] = pieces.as_slice() {
                     *v = lookup(var)?;
@@ -343,12 +485,7 @@ impl Notifier {
                 for p in pieces {
                     match p {
                         Piece::Text(t) => out.push_str(&t),
-                        Piece::Var(var) => out.push_str(&match lookup(&var)? {
-                            Value::String(s) => s,
-                            Value::Null => String::new(),
-                            Value::Array(a) => a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect::<Vec<_>>().join("\n"),
-                            other => other.to_string(),
-                        }),
+                        Piece::Var(var) => out.push_str(&as_text(lookup(&var)?)),
                     }
                 }
                 *v = Value::String(out);
@@ -487,11 +624,59 @@ impl Notifier {
                 "failed_step": failed_step.map(|s| json!({ "name": s.name, "host": s.host_name, "exit_code": s.exit_code })),
                 "error": run.error,
                 "inputs": run.inputs,
+                "shared": run.shared,
             },
             "output_tail": tail,
         });
-        Message { event: event.as_str(), subject, body, json }
+        // How each host fared so far, for plugins. A run on the OpSkills server alone has
+        // the server as its host.
+        let server = [crate::model::RunHost { id: crate::model::LOCAL_HOST_ID.into(), name: crate::model::LOCAL_HOST_NAME.into(), attributes: Default::default(), tags: vec![], ssh: None }];
+        let hosts: Vec<serde_json::Value> = if run.hosts.is_empty() { &server[..] } else { &run.hosts[..] }
+            .iter()
+            .map(|h| {
+                let mine: Vec<Status> = run.steps.iter().filter(|s| s.host_id == h.id).map(|s| s.status).collect();
+                let status = if mine.contains(&Status::Failed) {
+                    "failed"
+                } else if mine.contains(&Status::Cancelled) {
+                    "cancelled"
+                } else if !mine.is_empty() && mine.iter().all(|s| matches!(s, Status::Succeeded | Status::Skipped)) {
+                    "succeeded"
+                } else {
+                    "unfinished"
+                };
+                json!({ "id": h.id, "name": h.name, "status": status })
+            })
+            .collect();
+        Message { event: event.as_str(), subject, body, json, hosts: hosts.into() }
     }
+}
+
+/// The value of a placeholder like `run.status` in the event's document; null when it has
+/// none.
+fn value_at(data: &serde_json::Value, var: &str) -> serde_json::Value {
+    data.pointer(&format!("/{}", var.replace('.', "/"))).cloned().unwrap_or(serde_json::Value::Null)
+}
+
+/// A value written into text: a string as it is, nothing for null, a list one item a line.
+fn as_text(v: serde_json::Value) -> String {
+    use serde_json::Value;
+    match v {
+        Value::String(s) => s,
+        Value::Null => String::new(),
+        Value::Array(a) => a.iter().map(|x| x.as_str().map(str::to_string).unwrap_or_else(|| x.to_string())).collect::<Vec<_>>().join("\n"),
+        other => other.to_string(),
+    }
+}
+
+/// A plugin's text setting with its placeholders filled in from the event's document.
+fn fill_text(template: &str, data: &serde_json::Value) -> Result<String, String> {
+    Ok(placeholders(template)?
+        .into_iter()
+        .map(|p| match p {
+            Piece::Text(t) => t,
+            Piece::Var(var) => as_text(value_at(data, &var)),
+        })
+        .collect())
 }
 
 /// Standard base64 with padding, for basic sign-in.

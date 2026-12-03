@@ -51,6 +51,11 @@ pub enum ProvidesKind {
     Inventory,
     /// A runbook step: the program does the step's work on the OpSkills server.
     Step,
+    /// A runbook notification: the program tells a service about a run, on the server.
+    Notification,
+    /// A kind only a newer OpSkills knows. A plugin that provides one needs that OpSkills.
+    #[serde(other)]
+    Unknown,
 }
 
 /// How often a step a plugin provides runs.
@@ -64,7 +69,8 @@ pub enum StepScope {
     Group,
 }
 
-/// One thing a plugin provides: an inventory source or a step, with its own settings.
+/// One thing a plugin provides: an inventory source, a step or a notification, with its
+/// own settings.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Provides {
     #[serde(rename = "type")]
@@ -176,6 +182,16 @@ pub fn validate_plugin_name(n: &str) -> Result<(), String> {
     if name_ok(n) { Ok(()) } else { Err(format!("{n:?} is not a plugin name: lowercase letters, digits and dashes.")) }
 }
 
+/// The name of something a plugin provides, like a step or a notification.
+pub fn validate_provided_name(n: &str) -> Result<(), String> {
+    if name_ok(n) { Ok(()) } else { Err(format!("{n:?} is not a name of something a plugin provides: lowercase letters, digits and dashes.")) }
+}
+
+/// A setting's key, like `PROJECT`.
+pub fn validate_setting_key(k: &str) -> Result<(), String> {
+    if setting_key_ok(k) { Ok(()) } else { Err(format!("{k:?} is not a setting's key: uppercase letters, digits and underscores.")) }
+}
+
 fn setting_key_ok(k: &str) -> bool {
     !k.is_empty() && k.len() <= 40 && k.starts_with(|c: char| c.is_ascii_uppercase()) && k.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
 }
@@ -214,6 +230,9 @@ impl PluginManifest {
         }
         if self.provides.len() > 60 {
             return Err(format!("{}: a plugin provides at most 60 things.", self.name));
+        }
+        if self.provides.iter().any(|p| p.kind == ProvidesKind::Unknown) {
+            return Err(format!("{} {} provides something OpSkills {} doesn't know. It needs OpSkills {} or later.", self.title, self.version, crate::VERSION, self.min_opskills));
         }
         let items = self.items();
         for (i, item) in items.iter().enumerate() {
@@ -309,6 +328,11 @@ impl PluginManifest {
     /// The step called `name`.
     pub fn step(&self, name: &str) -> Option<Provides> {
         self.items().into_iter().find(|i| i.kind == ProvidesKind::Step && i.name == name)
+    }
+
+    /// The notification called `name`.
+    pub fn notification(&self, name: &str) -> Option<Provides> {
+        self.items().into_iter().find(|i| i.kind == ProvidesKind::Notification && i.name == name)
     }
 
     /// Whether this OpSkills (`current`, like `0.19.0`) is new enough for it.
@@ -631,11 +655,17 @@ args = ["inventory"]
             (TOOLS.replace("name = \"check\"", "name = \"deploy\""), "a name of its own"),
             (TOOLS.replace("args = [\"inventory\"]", "scope = \"group\""), "only a step has a scope"),
             (TOOLS.replace("type = \"block\"", "type = \"blob\""), "isn't valid"),
+            (TOOLS.replace("type = \"step\"\nname = \"check\"", "type = \"dashboard\"\nname = \"check\""), "provides something OpSkills"),
         ] {
             assert!(PluginManifest::parse(&bad).unwrap_err().contains(want), "{want}");
         }
         // Two things of different kinds may share a name.
         assert!(PluginManifest::parse(&TOOLS.replace("name = \"hosts\"", "name = \"deploy\"")).is_ok());
+        // A notification has settings, and no scope or bridge.
+        let with_notice = format!("{TOOLS}\n[[provides]]\ntype = \"notification\"\nname = \"page\"\ntitle = \"Page\"\n\n[[provides.settings]]\nkey = \"WHO\"\nlabel = \"Who\"\ntype = \"text\"\n");
+        let m = PluginManifest::parse(&with_notice).unwrap();
+        assert_eq!((m.notification("page").unwrap().settings.len(), m.notification("deploy").is_none(), m.step("page").is_none()), (1, true, true));
+        assert!(PluginManifest::parse(&with_notice.replace("title = \"Page\"", "title = \"Page\"\nscope = \"group\"")).unwrap_err().contains("only a step has a scope"));
     }
 
     #[test]

@@ -51,6 +51,7 @@ mod workspace_archives;
 mod files;
 mod templates;
 mod connections;
+mod plugin_notifications;
 
 struct TestServer {
     app: Router,

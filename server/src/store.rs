@@ -58,7 +58,7 @@ const CONNECTIONS: TableDefinition<&str, &str> = TableDefinition::new("connectio
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 22;
+pub const SCHEMA_VERSION: u64 = 23;
 
 /// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
 /// server with a large history would grow into; this is plenty for what OpSkills reads
@@ -73,7 +73,7 @@ type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync), (14, "workspace archives", migrate_archives), (15, "steps from plugins", migrate_plugin_steps), (16, "plugins on a host", migrate_plugin_hosts), (17, "conditions, ends and captures", migrate_flow), (18, "output views", migrate_output_views), (19, "host order, tiers and picks", migrate_host_order), (20, "SSH jump hosts", migrate_jump_hosts), (21, "file inputs", migrate_file_inputs), (22, "plugin connections", migrate_connections)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync), (14, "workspace archives", migrate_archives), (15, "steps from plugins", migrate_plugin_steps), (16, "plugins on a host", migrate_plugin_hosts), (17, "conditions, ends and captures", migrate_flow), (18, "output views", migrate_output_views), (19, "host order, tiers and picks", migrate_host_order), (20, "SSH jump hosts", migrate_jump_hosts), (21, "file inputs", migrate_file_inputs), (22, "plugin connections", migrate_connections), (23, "notifications from plugins", migrate_plugin_notifications)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -326,6 +326,13 @@ fn migrate_file_inputs(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<
 /// source's connection when it saves it, refuses the database.
 fn migrate_connections(w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     w.open_table(CONNECTIONS)?;
+    Ok(())
+}
+
+/// Version 23: notifications that plugins send. No data changes; the version changes so
+/// an older server, which can't read a runbook with such a notification, refuses the
+/// database instead.
+fn migrate_plugin_notifications(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     Ok(())
 }
 

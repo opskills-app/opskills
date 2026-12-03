@@ -246,7 +246,7 @@ async fn a_plugins_step_runs_on_the_server_with_its_settings() {
     assert_eq!(list["installed"][0]["used_by"], json!([{"workspace": "default", "runbook": "Greeter"}]));
     let r = call(&s.app, "DELETE", "/api/v1/plugins/tools", None, Some(&c), true).await;
     assert_eq!(r.status, StatusCode::CONFLICT);
-    assert!(r.body.contains("Runbooks have steps of it: Greeter (default)"), "{}", r.body);
+    assert!(r.body.contains("Runbooks use it: Greeter (default)"), "{}", r.body);
 
     // The plugin's inventory source is named in a source.
     let r = call(&s.app, "POST", "/api/v1/inventory/sources", Some(json!({"name": "Acme", "type": "plugin", "plugin": "tools", "source": "hosts", "settings": {"PREFIX": "db"}})), Some(&c), true).await;

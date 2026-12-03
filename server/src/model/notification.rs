@@ -1,5 +1,6 @@
 //! Notifications: when and where a runbook reports its runs, and email settings.
 
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -31,7 +32,8 @@ impl NotifyEvent {
     }
 }
 
-/// Tell people about this runbook's runs, by email or with a webhook call.
+/// Tell people about this runbook's runs: by email, with a webhook call, or through a
+/// plugin.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Notification {
@@ -56,8 +58,70 @@ pub struct Notification {
     /// placeholders like `{{ run.status }}` and `{{ secrets.NAME }}`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body: Option<String>,
+    /// Or one of a plugin's notifications, like a comment on an issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugin: Option<PluginNotify>,
     #[serde(default = "yes")]
     pub enabled: bool,
+}
+
+/// A notification a plugin sends: which plugin and which of its notifications, the
+/// connection it uses, and its settings. The plugin's program runs on the OpSkills server.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PluginNotify {
+    /// The plugin's name, like `jira`.
+    pub name: String,
+    /// Which of the plugin's notifications, like `comment`.
+    pub notify: String,
+    /// For a plugin with connections: the workspace's connection it uses, by name. Left
+    /// out, it uses the plugin's default connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
+    /// Its settings by key, as the plugin's manifest describes them. Text values may use
+    /// the placeholders a custom webhook body can, like `{{ run.inputs.ticket }}`; a
+    /// secret setting names one of the runbook's secrets.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, String>,
+}
+
+impl PluginNotify {
+    /// What can be checked without the plugin: the names, and that every placeholder in a
+    /// value is one a plugin's notification can use. The API checks the settings against
+    /// the plugin's manifest.
+    fn validate(&mut self) -> Result<(), String> {
+        self.name = self.name.trim().to_string();
+        self.notify = self.notify.trim().to_string();
+        validate_plugin_name(&self.name)?;
+        validate_provided_name(&self.notify)?;
+        if let Some(c) = &self.connection {
+            self.connection = Some(validate_connection_name(c)?);
+        }
+        if self.settings.len() > 50 {
+            return Err("a plugin's notification has at most 50 settings.".into());
+        }
+        for (k, v) in &self.settings {
+            validate_setting_key(k)?;
+            for p in placeholders(v).map_err(|e| format!("{k}: {e}"))? {
+                if let Piece::Var(var) = p {
+                    if var.starts_with("secrets.") {
+                        return Err(format!("{k}: {{{{ {var} }}}} can't be used here. A plugin gets a secret through one of its secret settings."));
+                    }
+                    check_run_var(&var, "a plugin's setting").map_err(|e| format!("{k}: {e} or run.shared.NAME."))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Who gets it, for the run page: the plugin, its notification and the connection
+    /// when one is named.
+    pub fn label(&self) -> String {
+        match &self.connection {
+            Some(c) => format!("{}: {} ({c})", self.name, self.notify),
+            None => format!("{}: {}", self.name, self.notify),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -191,16 +255,27 @@ fn check_body_var(v: &str) -> Result<(), String> {
     if let Some(name) = v.strip_prefix("secrets.") {
         return validate_secret_ref(name);
     }
+    check_run_var(v, "the body").map_err(|e| format!("{e}, run.shared.NAME or secrets.NAME."))
+}
+
+/// A placeholder for a value of the run, as a custom body and a plugin's settings use them:
+/// the default body's fields, an input, or a value the run's steps shared.
+fn check_run_var(v: &str, place: &str) -> Result<(), String> {
     if let Some(name) = v.strip_prefix("run.inputs.")
         && !name.is_empty()
         && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
     {
         return Ok(());
     }
+    if let Some(name) = v.strip_prefix("run.shared.")
+        && crate::template::valid_shared_name(name)
+    {
+        return Ok(());
+    }
     if BODY_VARS.contains(&v) {
         return Ok(());
     }
-    Err(format!("{{{{ {v} }}}} is not something the body can use. Use one of {}, run.inputs.NAME or secrets.NAME.", BODY_VARS.join(", ")))
+    Err(format!("{{{{ {v} }}}} is not something {place} can use. Use one of {}, run.inputs.NAME", BODY_VARS.join(", ")))
 }
 
 /// The strings of a JSON document, wherever they are (keys aren't filled in).
@@ -309,8 +384,8 @@ impl Notification {
         self.email = self.email.iter().map(|e| e.trim().to_string()).filter(|e| !e.is_empty()).collect();
         self.email.dedup();
         self.webhook = self.webhook.take().map(|w| w.trim().to_string()).filter(|w| !w.is_empty());
-        match (self.email.is_empty(), &self.webhook) {
-            (false, None) => {
+        match (self.email.is_empty(), &self.webhook, &mut self.plugin) {
+            (false, None, None) => {
                 if self.email.len() > 20 {
                     return Err("send to at most 20 email addresses.".into());
                 }
@@ -318,8 +393,9 @@ impl Notification {
                     e.parse::<lettre::Address>().map_err(|_| format!("{e:?} is not an email address."))?;
                 }
             }
-            (true, Some(url)) => check_written_webhook_url(url)?,
-            _ => return Err("send either to email addresses or to a webhook URL.".into()),
+            (true, Some(url), None) => check_written_webhook_url(url)?,
+            (true, None, Some(p)) => p.validate()?,
+            _ => return Err("send to email addresses, to a webhook URL or through a plugin: one of them.".into()),
         }
         self.body = self.body.take().filter(|b| !b.trim().is_empty());
         if self.webhook.is_none() && (!self.headers.is_empty() || self.auth.is_some() || self.body.is_some()) {
@@ -390,9 +466,19 @@ impl Notification {
     /// Who gets it, for logs and the run page. A webhook shows only its host, since
     /// the rest of the URL is often the secret (as with Slack).
     pub fn target_label(&self) -> String {
-        match &self.webhook {
-            Some(url) => format!("webhook {}", webhook_host(url)),
-            None => self.email.join(", "),
+        match (&self.webhook, &self.plugin) {
+            (Some(url), _) => format!("webhook {}", webhook_host(url)),
+            (None, Some(p)) => p.label(),
+            (None, None) => self.email.join(", "),
+        }
+    }
+
+    /// Its kind, for metrics: email, webhook or plugin.
+    pub fn kind(&self) -> &'static str {
+        match (&self.webhook, &self.plugin) {
+            (Some(_), _) => "webhook",
+            (None, Some(_)) => "plugin",
+            (None, None) => "email",
         }
     }
 }

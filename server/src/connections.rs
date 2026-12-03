@@ -79,8 +79,8 @@ pub fn given(store: &Store, vault: &Vault, workspace: &str, manifest: &PluginMan
 }
 
 /// What in the connection's workspace relies on it, for messages: the runbooks with a
-/// step that names it and the inventory sources that name it, and when it is its
-/// plugin's default, those of its plugin that name none.
+/// step or a notification that names it and the inventory sources that name it, and when
+/// it is its plugin's default, those of its plugin that name none.
 pub fn users(store: &Store, c: &Connection) -> anyhow::Result<Vec<String>> {
     let uses = |named: &Option<String>| match named {
         Some(n) => *n == c.name,
@@ -90,7 +90,10 @@ pub fn users(store: &Store, c: &Connection) -> anyhow::Result<Vec<String>> {
         .runbooks()?
         .into_iter()
         .filter(|rb| rb.workspace == c.workspace)
-        .filter(|rb| rb.steps.iter().filter_map(|s| s.plugin.as_ref()).any(|p| p.name == c.plugin && uses(&p.connection)))
+        .filter(|rb| {
+            rb.steps.iter().filter_map(|s| s.plugin.as_ref()).any(|p| p.name == c.plugin && uses(&p.connection))
+                || rb.notifications.iter().filter_map(|n| n.plugin.as_ref()).any(|p| p.name == c.plugin && uses(&p.connection))
+        })
         .map(|rb| format!("the runbook {}", rb.name))
         .collect();
     out.extend(

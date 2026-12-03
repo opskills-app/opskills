@@ -87,6 +87,11 @@ struct TestTarget {
     auth: Option<crate::model::WebhookAuth>,
     #[serde(default)]
     body: Option<String>,
+    #[serde(default)]
+    plugin: Option<crate::model::PluginNotify>,
+    /// Example values for `{{ run.inputs.NAME }}`, like the runbook's input defaults.
+    #[serde(default)]
+    inputs: std::collections::BTreeMap<String, String>,
 }
 
 /// Send a test message to a target, so people can check it before relying on it.
@@ -101,21 +106,34 @@ async fn test_notification(State(st): State<Arc<AppState>>, Extension(InWorkspac
         headers: t.headers,
         auth: t.auth,
         body: t.body,
+        plugin: t.plugin,
         enabled: true,
     };
-    n.validate().map_err(|e| bad(format!("{}{}", e[..1].to_uppercase(), &e[1..])))?;
-    if n.webhook.is_none() && !st.notifier.email_enabled() {
+    let capital = |e: String| format!("{}{}", e[..1].to_uppercase(), &e[1..]);
+    n.validate().map_err(|e| bad(capital(e)))?;
+    if n.webhook.is_none() && n.plugin.is_none() && !st.notifier.email_enabled() {
         return Err(ApiError::new(StatusCode::CONFLICT, "Email isn't set up on this server yet. Set it up under Settings > Email."));
     }
-    for name in n.secret_refs() {
+    let names = n.secret_refs();
+    if let Some(p) = n.plugin.as_mut() {
+        let installed = crate::plugins::installed(&st)?;
+        let connections = st.store.connections(&ws)?;
+        for (label, reference) in super::runbooks::check_plugin_notify(&installed, &connections, p).map_err(|e| bad(capital(e)))? {
+            if let Err(why) = crate::secret_refs::check(&st.store, &ws, &reference)? {
+                return Err(bad(format!("{label}: {why}")));
+            }
+        }
+    }
+    for name in names {
         if let Err(why) = crate::secret_refs::check(&st.store, &ws, &name)? {
             return Err(bad(why));
         }
     }
     let notifier = st.notifier.clone();
     let target = n.target_label();
-    match tokio::task::spawn_blocking(move || notifier.send_test(&n, &ws)).await.map_err(|e| anyhow::anyhow!("test send: {e}"))? {
-        Ok(()) => Ok(Json(json!({ "sent": true, "target": target }))),
+    let inputs = t.inputs;
+    match tokio::task::spawn_blocking(move || notifier.send_test(&n, &ws, inputs)).await.map_err(|e| anyhow::anyhow!("test send: {e}"))? {
+        Ok(message) => Ok(Json(json!({ "sent": true, "target": target, "message": message }))),
         Err(e) => Err(ApiError::new(StatusCode::BAD_GATEWAY, format!("Sending to {target} failed: {e}"))),
     }
 }
