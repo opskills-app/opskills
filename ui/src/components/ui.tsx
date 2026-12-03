@@ -6,6 +6,20 @@ export function cx(...parts: (string | false | null | undefined)[]) {
   return parts.filter(Boolean).join(" ");
 }
 
+/** Is the window at least as wide as a tablet (768 px)? For the few places where a
+ * narrow screen gets another layout, not only other sizes. */
+export function useWide(): boolean {
+  const query = "(min-width: 768px)";
+  const [wide, setWide] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const onChange = () => setWide(media.matches);
+    media.addEventListener("change", onChange);
+    return () => media.removeEventListener("change", onChange);
+  }, []);
+  return wide;
+}
+
 const badgeTone = {
   green: "border-emerald-500 bg-emerald-500/15 text-emerald-700 dark:border-emerald-400/70 dark:text-emerald-300",
   red: "border-rose-500 bg-rose-500/15 text-rose-700 dark:border-rose-400/70 dark:text-rose-300",

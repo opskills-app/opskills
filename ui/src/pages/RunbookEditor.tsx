@@ -1080,7 +1080,14 @@ function PluginSettingField({ def, id, value, secrets, onChange, onPickSecret }:
   if (def.type === "boolean") {
     return (
       <label className="flex items-start gap-3 text-sm sm:col-span-2">
-        <input type="checkbox" checked={(value || def.default) === "true"} onChange={(e) => onChange(e.target.checked ? "true" : "")} className="mt-0.5 size-4 accent-[var(--color-accent)]" />
+        <input
+          type="checkbox"
+          checked={(value || def.default) === "true"}
+          // An empty value means the default, so a box that is on by default is turned
+          // off by saying false, and one that is off by default is turned on by saying true.
+          onChange={(e) => onChange(e.target.checked === (def.default === "true") ? "" : e.target.checked ? "true" : "false")}
+          className="mt-0.5 size-4 accent-[var(--color-accent)]"
+        />
         <span>
           {def.label}
           {def.help && <span className="block text-xs text-muted">{def.help}</span>}
