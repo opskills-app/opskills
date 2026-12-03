@@ -88,6 +88,8 @@ export interface PluginStep {
   all_hosts?: boolean;
   /** The enrolled host the plugin's program runs on, by id; the OpSkills server when left out. */
   on?: string | null;
+  /** The workspace's connection it uses, by name; the plugin's default when left out. */
+  connection?: string | null;
 }
 
 export type ConditionOp = "equals" | "not_equals" | "contains" | "not_contains" | "matches" | "not_matches" | "empty" | "not_empty" | "greater_than" | "less_than";
@@ -564,7 +566,7 @@ export type SourceKind =
   | { type: "static"; hosts: SourceHost[] }
   | { type: "url"; url: string; header?: string | null; secret?: string | null }
   | { type: "program"; command: string; args?: string[]; config?: Record<string, string>; secrets?: string[] }
-  | { type: "plugin"; plugin: string; source?: string | null; settings?: Record<string, string> };
+  | { type: "plugin"; plugin: string; source?: string | null; settings?: Record<string, string>; connection?: string | null };
 
 /** A setting a plugin asks for, from its manifest. */
 export interface PluginSettingDef {
@@ -590,6 +592,45 @@ export interface Provided {
   settings: PluginSettingDef[];
 }
 
+/** What a plugin's connection holds: where and as whom it works, saved once per workspace. */
+export interface ConnectionSpec {
+  /** What a connection of the plugin is, like "Jira site". */
+  title?: string;
+  description?: string;
+  /** The plugin can check a saved connection. */
+  check?: string[];
+  settings: PluginSettingDef[];
+}
+
+/** A plugin's connection in a workspace. */
+export interface Connection {
+  workspace: string;
+  name: string;
+  plugin: string;
+  description?: string;
+  settings: Record<string, string>;
+  /** The one the plugin's steps and sources use when they name none. */
+  default: boolean;
+  created_at: number;
+  updated_at: number;
+  updated_by?: string | null;
+  /** The plugin's title, or null when it isn't installed any more. */
+  plugin_title: string | null;
+  /** What a connection of the plugin is, like "Jira site". */
+  what: string | null;
+  can_check: boolean;
+  /** The runbooks and inventory sources that rely on it, in words. */
+  used_by: string[];
+}
+
+export interface ConnectionInput {
+  name?: string;
+  plugin?: string;
+  description?: string;
+  settings: Record<string, string>;
+  default?: boolean;
+}
+
 /** An installed plugin a source can use. */
 export interface AvailablePlugin {
   name: string;
@@ -599,6 +640,7 @@ export interface AvailablePlugin {
   homepage?: string | null;
   settings: PluginSettingDef[];
   provides: Provided[];
+  connection?: ConnectionSpec | null;
 }
 
 /** A group of runbook templates. */
@@ -648,6 +690,7 @@ export interface StepPlugin {
   description: string;
   homepage?: string | null;
   steps: Provided[];
+  connection?: ConnectionSpec | null;
 }
 
 export interface InstalledPlugin {
@@ -664,6 +707,8 @@ export interface InstalledPlugin {
   /** The inventory sources and runbooks that use it. */
   used_by: { workspace: string; source?: string; runbook?: string }[];
   provides: { type: "inventory" | "step"; name: string; title: string }[];
+  /** The workspaces' connections for it, as "name (workspace)". */
+  connections?: string[];
   /** A newer catalog version that runs on this server. */
   update: string | null;
 }
@@ -1155,7 +1200,7 @@ export interface ArchiveReport {
     name: string;
     version: string;
     exported_at: string;
-    contains: { runbooks: number; inventory_sources: number; webhooks: number; members: number; secrets: number; secret_values: boolean };
+    contains: { runbooks: number; inventory_sources: number; webhooks: number; members: number; secrets: number; connections?: number; secret_values: boolean };
     /** Whether it carries the vault's values, and whether the passphrase given opened them. */
     secret_values: boolean;
     secret_values_opened: boolean;
@@ -1168,6 +1213,8 @@ export interface ArchiveReport {
   secrets: ArchivePart[];
   /** Shared secrets the workspace uses that this server doesn't have for it. */
   shared_secrets: ArchivePart[];
+  /** Plugin connections, known by their name. */
+  connections: ArchivePart[];
   /** How many things have a problem; with any, nothing is imported. */
   refused: number;
 }
@@ -1530,6 +1577,11 @@ export const api = {
   plugins: (refresh = false) => request<PluginsOverview>("GET", refresh ? "/plugins?refresh=true" : "/plugins"),
   availablePlugins: () => request<AvailablePlugin[]>("GET", "/plugins/available"),
   stepPlugins: () => request<StepPlugin[]>("GET", "/plugins/steps"),
+  connections: () => request<Connection[]>("GET", "/connections"),
+  createConnection: (c: ConnectionInput) => request<Connection>("POST", "/connections", c),
+  updateConnection: (name: string, c: ConnectionInput) => request<Connection>("PUT", `/connections/${encodeURIComponent(name)}`, c),
+  deleteConnection: (name: string) => request<void>("DELETE", `/connections/${encodeURIComponent(name)}`),
+  checkConnection: (name: string) => request<{ ok: boolean; message: string }>("POST", `/connections/${encodeURIComponent(name)}/check`),
   runbookTemplates: (refresh = false) => request<RunbookTemplates>("GET", `/runbook-templates${refresh ? "?refresh=true" : ""}`),
   runbookTemplate: (id: string) => request<RunbookTemplateDraft>("GET", `/runbook-templates/${encodeURIComponent(id)}`),
   installPlugin: (name: string, version?: string) => request<{ name: string; title: string; version: string; origin: string }>("POST", "/plugins/install", { name, version }),

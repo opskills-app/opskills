@@ -8,6 +8,7 @@ import { PluginsCard } from "./Plugins";
 import { size, timeAgo } from "../format";
 import { describeRetention, RetentionForm } from "../components/Retention";
 import { GitCard } from "../components/GitSync";
+import { ConnectionsCard } from "../components/Connections";
 import { PauseCard } from "../components/Pause";
 import { ArchiveCard, ArchiveImportDialog } from "../components/WorkspaceArchive";
 import { Avatar, Button, Card, CardHeader, CardLinkContext, cx, ErrorNote, Modal, PageHeader, useWide } from "../components/ui";
@@ -1564,6 +1565,7 @@ export function SettingsPage({ group, card }: { group?: string; card?: string })
         {section("workspace", <ThisWorkspaceCard />)}
         {section("pause", <PauseCard scope="workspace" />)}
         {section("git", <GitCard />)}
+        {section("connections", <ConnectionsCard />)}
         {section("run-history", <RunHistoryCard />)}
       </Fragment>
       {section("archive", <ArchiveCard onImported={() => setImports((n) => n + 1)} />)}
