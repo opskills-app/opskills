@@ -8,10 +8,16 @@ runs on the OpSkills server. A plugin can provide:
 - **Inventory sources**, like **Amazon EC2**, which lists your EC2 instances as hosts.
   See [Inventory](inventory.md).
 
+A plugin that works with another service can also take its site and sign-in from a
+**connection**, saved once for the workspace. See [Connections](#connections).
+
 | Official plugin | Provides | |
 |---|---|---|
 | Ansible | Steps that run playbooks and modules on a runbook's hosts, through OpSkills' agents and SSH hosts; an inventory source for Ansible inventories | [Guide](https://github.com/opskills-app/plugins/tree/main/ansible) |
 | Amazon EC2 | An inventory source for EC2 instances | [Guide](https://github.com/opskills-app/plugins/tree/main/ec2) |
+| Google Cloud | An inventory source for Compute Engine instances | [Guide](https://github.com/opskills-app/plugins/tree/main/gcp) |
+| Azure | An inventory source for Azure virtual machines | [Guide](https://github.com/opskills-app/plugins/tree/main/azure) |
+| Kubernetes | Steps that apply manifests, roll out, run jobs and drain nodes, talking to the cluster's API itself; an inventory source for a cluster's nodes | [Guide](https://github.com/opskills-app/plugins/tree/main/kubernetes) |
 
 Official plugins live in their own repository,
 [opskills-app/plugins](https://github.com/opskills-app/plugins), under the Apache-2.0
@@ -31,7 +37,8 @@ you can add.
 
 When a newer version that runs on your OpSkills is out, the plugin shows **Update to**.
 Sources use the new version from their next refresh, and steps from the next run that
-reaches them. **Remove** works once no source and no runbook uses the plugin.
+reaches them. **Remove** works once no source and no runbook uses the plugin, and no
+workspace has a [connection](#connections) for it.
 
 ## Steps from plugins
 
@@ -105,6 +112,58 @@ settings fit. A run whose plugin has since been removed fails at that step and s
 Installed plugins live in the data folder (`<data dir>/plugins`), so they stay through
 upgrades of OpSkills and of its Docker image.
 
+## Connections
+
+Some plugins work with another service, like a help desk or a ticket system: they need
+its address and an account. Instead of repeating those in every step, a workspace saves
+them once as a **connection**, under a name, and the plugin's steps and inventory
+sources use it.
+
+**Settings > Workspace > Connections** lists the workspace's connections. Its Admins add
+them with **New connection**: the plugin, a name like `acme-desk` (lowercase letters,
+digits and dashes), a description, and the plugin's connection settings. Secret settings
+name a secret of the workspace's vault, or a shared one: the connection holds the name,
+the vault keeps the value. **Check** runs the plugin's own check with the connection,
+such as signing in, and shows what it said, with secret values hidden.
+
+- **One default for each plugin.** A plugin's first connection in a workspace is its
+  default. **Make default** moves the mark to another one.
+- **Steps and sources pick one.** In the runbook editor and in a plugin source's form,
+  **Connection** is "The default" or a connection by name. The default follows the
+  workspace: make another connection the default, and the steps and sources that use
+  the default work with it from their next run or refresh. A step or source of the
+  plugin can't be saved while the workspace has no connection for it.
+- **A name stays.** Steps, sources and [runbook files](runbook-files.md) use a
+  connection's name, so it can't change. To rename one, add the new one, move what
+  uses it, and remove the old one.
+- **In use, it stays.** A connection that a runbook or source names, or that is the
+  default for one that names none, can't be removed; the card says what uses each one.
+  A vault secret a connection names can't be deleted, and a plugin with connections
+  can't be removed.
+- **Who:** anyone in the workspace sees its connections, with secrets by name only, so
+  Editors can pick them; its Admins add, change, check and remove them. Each change is in
+  the [audit log](audit.md).
+- **Per workspace.** Each workspace has its own connections. A
+  [workspace archive](workspace-archives.md) carries them, with secrets by name.
+
+The plugin's program gets the connection's settings like its own, as
+`OPSKILLS_CONFIG_<KEY>`, and the connection's name as `OPSKILLS_CONNECTION`; secret
+values are hidden in the run's output. In a runbook file a step names its connection:
+
+```yaml
+steps:
+  - name: Open a ticket
+    plugin:
+      name: acme-desk
+      step: ticket
+      connection: acme-desk-prod
+      settings:
+        SUMMARY: "Disk full on {{ host.name }}"
+```
+
+Left out, the step uses the plugin's default. An inventory source takes
+`"connection": "acme-desk-prod"` the same way.
+
 ## How OpSkills trusts a plugin
 
 A plugin runs on your server with the settings and secrets its sources give it, so
@@ -168,6 +227,34 @@ gets `OPSKILLS_BRIDGE_URL` and `OPSKILLS_BRIDGE_TOKEN`, to run commands on its h
 [plugin format](https://github.com/opskills-app/plugins#several-things-in-one-plugin-and-steps)
 has all of it.
 
+A plugin that works with another service declares its [connection](#connections) in the
+manifest, with settings of their own (OpSkills 0.41.0 or later):
+
+```toml
+[connection]
+title = "Acme desk site"
+description = "The desk's address and an API token of a user who may open tickets."
+check = ["check"]
+
+[[connection.settings]]
+key = "SITE"
+label = "Site address"
+type = "text"
+required = true
+
+[[connection.settings]]
+key = "TOKEN"
+label = "API token"
+type = "secret"
+required = true
+```
+
+Its settings take the same fields as a step's, and their keys can't be keys of the
+plugin's steps or sources too. `check`, if given, are the arguments OpSkills runs the
+program with when an Admin presses **Check**: with the connection's settings in its
+environment, it ends with 0 when the connection works, and the last line it prints is
+shown (what it wrote to stderr, when it fails).
+
 ## Configuration
 
 | Setting | Environment variable | Default |
@@ -191,7 +278,7 @@ Server admins:
 | `DELETE /plugins/{name}` | Remove a plugin no source uses |
 
 A workspace's Admins: `GET /plugins/available`, the installed plugins with what they
-provide and their settings, for building a source. Anyone who can read the workspace's
+provide, their settings and their `connection`, for building a source. Anyone who can read the workspace's
 runbooks: `GET /plugins/steps`, the installed plugins that have steps, with each step's
 settings. A plugin source's body (with `"source": "<name>"` when its plugin has more
 than one inventory source):
@@ -200,3 +287,14 @@ than one inventory source):
 {"name": "AWS prod", "type": "plugin", "plugin": "ec2",
  "settings": {"REGIONS": "us-east-1,eu-west-1", "ACCESS_KEY_ID": "aws/ACCESS_KEY_ID", "SECRET_ACCESS_KEY": "aws/SECRET_ACCESS_KEY"}}
 ```
+
+A workspace's connections (`?workspace=` as everywhere):
+
+| Request | Who | What it does |
+|---|---|---|
+| `GET /connections` | Viewer | The connections, with `plugin_title`, `default`, `can_check` and `used_by` |
+| `GET /connections/{name}` | Viewer | One connection |
+| `POST /connections` | Admin | `{"name": "acme-desk-prod", "plugin": "acme-desk", "description": "...", "settings": {...}, "default": true}`; a plugin's first connection is its default |
+| `PUT /connections/{name}` | Admin | New `description`, `settings`, or `"default": true`; the name and plugin stay |
+| `DELETE /connections/{name}` | Admin | Remove one that nothing uses (409 otherwise, naming what does) |
+| `POST /connections/{name}/check` | Admin | Run the plugin's check: `{"ok": true, "message": "..."}` |

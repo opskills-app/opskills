@@ -120,6 +120,7 @@ kept with the server's data:
 | Pausing new runs | Settings > Maintenance | `/#/settings/server/maintenance` | [Pause new runs](maintenance.md) |
 | Where ended runs' output goes | Settings > Output storage | `/#/settings/server/output-storage` | [Output storage](output-storage.md) |
 | Plugins | Settings > Plugins | `/#/settings/plugins` | [Plugins](plugins.md) |
+| A workspace's plugin connections (its Admins) | Settings > Workspace > Connections | `/#/settings/workspace/connections` | [Plugins](plugins.md#connections) |
 
 ### Finding a setting
 

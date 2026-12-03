@@ -9,6 +9,7 @@ workspaces they belong to.
 | Runbooks, with their schedules, webhooks and notifications | User accounts and server admins |
 | Runs and their output | Email settings |
 | Vault secrets (the same name can exist in two workspaces, with different values) | API tokens (each acts with its owner's role in each workspace) |
+| [Plugin connections](plugins.md#connections), like a help desk's site and account | Installed plugins |
 | | Shared secrets, which server admins share with chosen workspaces or all |
 | Hosts (a host can be shared with more than one workspace) | The OpSkills server itself, which every workspace can run on |
 | Members and their roles | The audit log, where each event names its workspace |

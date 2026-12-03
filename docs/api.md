@@ -84,6 +84,7 @@ Paths are under `/api/v1`. Rows link to the guide with the details.
 | `PUT /workspaces/{slug}/tag-rules` | Replace the workspace's tag rules |
 | `POST /hosts/{id}/ssh/test`, `GET /hosts/{id}/ssh/keys`, `POST /hosts/{id}/ssh/accept` | Hosts over SSH: test the connection, see and accept host keys (Admin); see [Hosts over SSH](ssh.md#api) |
 | `GET /plugins`, `POST /plugins/install`, `POST /plugins/upload`, `DELETE /plugins/{name}` | Plugins and the official catalog (server admins); `GET /plugins/available` for a workspace's Admins; `GET /plugins/steps`, the steps plugins provide, for anyone who can read runbooks. See [Plugins](plugins.md#api) |
+| `GET`, `POST /connections`, `GET`, `PUT`, `DELETE /connections/{name}`, `POST /connections/{name}/check` | A workspace's plugin connections: anyone in it reads them, its Admins change and check them. See [Plugins](plugins.md#connections) |
 | `GET /hosts/packages` | Agent packages for this version |
 
 A few paths are at the server's root, not under `/api/v1`, and need no sign-in:
