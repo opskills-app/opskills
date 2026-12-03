@@ -1,8 +1,10 @@
 import { useState } from "react";
-import { Bell, Check, Mail, Plus, Send, Trash2, Webhook as WebhookIcon, X } from "lucide-react";
-import { api, useData, type Notification, type NotifyEvent, type WebhookAuth } from "../api";
+import { Bell, Check, Mail, Plus, Puzzle, Send, Trash2, Webhook as WebhookIcon, X } from "lucide-react";
+import { api, useData, type Connection, type Notification, type NotificationPlugin, type NotifyEvent, type PluginNotify, type WebhookAuth } from "../api";
 import { timeAgo } from "../format";
-import { Card, CardHeader, cx } from "./ui";
+import { ConnectionPicker } from "./Connections";
+import { PluginSettingField } from "./PluginSettings";
+import { Card, CardHeader, cx, ErrorNote } from "./ui";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
 
@@ -20,9 +22,17 @@ export function newNotification(): Notification {
   return { id: "", on: ["failed"], webhook: "", enabled: true };
 }
 
+type Kind = "webhook" | "email" | "plugin";
+
+const kindOf = (n: Notification): Kind => (n.plugin ? "plugin" : n.webhook === undefined ? "email" : "webhook");
+
 /** Only what the API needs: one target kind, and slow_after_seconds only for "slow". */
 export function cleanNotification(n: Notification): Notification {
   const base = { id: n.id, on: n.on, enabled: n.enabled, slow_after_seconds: n.on.includes("slow") ? n.slow_after_seconds : undefined };
+  if (n.plugin) {
+    const settings = Object.fromEntries(Object.entries(n.plugin.settings ?? {}).filter(([, v]) => v.trim() !== ""));
+    return { ...base, plugin: { name: n.plugin.name, notify: n.plugin.notify, connection: n.plugin.connection || undefined, settings: Object.keys(settings).length ? settings : undefined } };
+  }
   if (n.webhook === undefined) return { ...base, email: (n.email ?? []).map((e) => e.trim()).filter(Boolean) };
   const headers = (n.headers ?? []).filter((h) => h.name.trim() || h.value.trim()).map((h) => ({ name: h.name.trim(), value: h.value }));
   return { ...base, webhook: n.webhook.trim(), headers: headers.length ? headers : undefined, auth: n.auth, body: n.body?.trim() ? n.body : undefined };
@@ -46,7 +56,7 @@ const acmeBody = `{
   "links": [{ "href": "{{ run.url }}", "text": "Open the run in OpSkills" }]
 }`;
 
-const bodyVars = "text, event, runbook.id, runbook.name, run.id, run.number, run.status, run.trigger, run.started_by, run.started_at, run.finished_at, run.duration_seconds, run.url, run.error, run.failed_step.name, run.failed_step.host, run.failed_step.exit_code, run.inputs.NAME, output_tail, secrets.NAME";
+const bodyVars = "text, event, runbook.id, runbook.name, run.id, run.number, run.status, run.trigger, run.started_by, run.started_at, run.finished_at, run.duration_seconds, run.url, run.error, run.failed_step.name, run.failed_step.host, run.failed_step.exit_code, run.inputs.NAME, run.shared.NAME, output_tail, secrets.NAME";
 
 function BodyEditor({ n, index, onChange }: { n: Notification; index: number; onChange: (n: Notification) => void }) {
   const custom = n.body !== undefined;
@@ -174,10 +184,113 @@ function WebhookExtras({ n, index, secrets, onChange }: { n: Notification; index
   );
 }
 
+/** One of a plugin's notifications: which one, the connection it uses and its settings. */
+function PluginNotifyFields({
+  n,
+  index,
+  plugins,
+  loading,
+  connections,
+  secrets,
+  onChange,
+  onPickSecret,
+}: {
+  n: Notification;
+  index: number;
+  plugins: NotificationPlugin[];
+  loading: boolean;
+  connections: Connection[] | undefined;
+  secrets: string[];
+  onChange: (n: Notification) => void;
+  onPickSecret: (name: string) => void;
+}) {
+  const p: PluginNotify = n.plugin ?? { name: "", notify: "" };
+  const owner = plugins.find((x) => x.name === p.name);
+  const item = owner?.notifications.find((x) => x.name === p.notify);
+  const chosen = p.name ? `${p.name}/${p.notify}` : "";
+  const settings = p.settings ?? {};
+  const set = (patch: Partial<PluginNotify>) => onChange({ ...n, plugin: { ...p, ...patch } });
+  const texts = (item?.settings ?? []).some((d) => d.type === "text" || d.type === "block" || d.type === "list");
+  return (
+    <div className="space-y-4">
+      <div>
+        <label className="text-xs font-medium text-muted" htmlFor={`nt-plugin-${index}`}>
+          Send with
+        </label>
+        <select
+          id={`nt-plugin-${index}`}
+          value={chosen}
+          onChange={(e) => {
+            const [name, notify] = e.target.value.split("/");
+            onChange({ ...n, plugin: { name: name ?? "", notify: notify ?? "", settings: {}, connection: name === p.name ? p.connection : undefined } });
+          }}
+          className={`mt-1.5 ${field}`}
+        >
+          <option value="">Choose a plugin's notification</option>
+          {plugins.map((x) => (
+            <optgroup key={x.name} label={x.title}>
+              {x.notifications.map((i) => (
+                <option key={i.name} value={`${x.name}/${i.name}`}>
+                  {x.title}: {i.title}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+          {p.name && !item && <option value={chosen}>{chosen} (not installed)</option>}
+        </select>
+        {item?.description && <p className="mt-1.5 text-xs text-muted">{item.description}</p>}
+        {p.name && !item && !loading && <ErrorNote>{owner ? `${owner.title} has no notification called ${p.notify}.` : `The plugin ${p.name} isn't installed. A server admin can install it in Settings > Plugins.`}</ErrorNote>}
+      </div>
+      {item && (
+        <div className="grid grid-cols-1 gap-4 rounded-xl bg-surface-2/60 p-4 sm:grid-cols-2">
+          {owner?.connection && (
+            <ConnectionPicker id={`nt-connection-${index}`} className="sm:col-span-2" plugin={owner.name} title={owner.title} value={p.connection} connections={connections} onChange={(connection) => set({ connection })} />
+          )}
+          {item.settings.map((d) => (
+            <PluginSettingField key={d.key} def={d} id={`nt-${index}-${d.key}`} value={settings[d.key] ?? ""} secrets={secrets} onChange={(v) => set({ settings: { ...settings, [d.key]: v } })} onPickSecret={onPickSecret} />
+          ))}
+          {texts && (
+            <p className="text-xs text-muted sm:col-span-2">
+              Text settings can use the run's values, like <code className="font-mono">{"{{ run.status }}"}</code>, <code className="font-mono">{"{{ run.url }}"}</code>, <code className="font-mono">{"{{ run.inputs.NAME }}"}</code> and{" "}
+              <code className="font-mono">{"{{ run.shared.NAME }}"}</code>. The plugin runs on the OpSkills server when the run gets there; what it says it did shows on the run's page.
+            </p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 const splitEmails = (s: string) => s.split(/[\s,;]+/).filter(Boolean);
 
-function NotificationCard({ n, index, emailReady, secrets, onChange, onRemove }: { n: Notification; index: number; emailReady: boolean | undefined; secrets: string[]; onChange: (n: Notification) => void; onRemove: () => void }) {
-  const byEmail = n.webhook === undefined;
+function NotificationCard({
+  n,
+  index,
+  emailReady,
+  secrets,
+  plugins,
+  pluginsLoading,
+  connections,
+  inputs,
+  onChange,
+  onRemove,
+  onPickSecret,
+}: {
+  n: Notification;
+  index: number;
+  emailReady: boolean | undefined;
+  secrets: string[];
+  plugins: NotificationPlugin[];
+  pluginsLoading: boolean;
+  connections: Connection[] | undefined;
+  /** Example values for the run's inputs in a test. */
+  inputs: Record<string, string>;
+  onChange: (n: Notification) => void;
+  onRemove: () => void;
+  onPickSecret: (name: string) => void;
+}) {
+  const kind = kindOf(n);
+  const byEmail = kind === "email";
   const [emails, setEmails] = useState((n.email ?? []).join(", "));
   const [test, setTest] = useState<{ busy?: boolean; ok?: string; error?: string }>({});
   const minutes = n.slow_after_seconds ? Math.max(1, Math.round(n.slow_after_seconds / 60)) : 30;
@@ -191,8 +304,10 @@ function NotificationCard({ n, index, emailReady, secrets, onChange, onRemove }:
     setTest({ busy: true });
     try {
       const clean = cleanNotification(n);
-      const r = await api.testNotification(byEmail ? { email: splitEmails(emails) } : { webhook: clean.webhook, headers: clean.headers, auth: clean.auth, body: clean.body });
-      setTest({ ok: `Sent to ${r.target}.` });
+      const r = await api.testNotification(
+        kind === "plugin" ? { plugin: clean.plugin, inputs } : byEmail ? { email: splitEmails(emails) } : { webhook: clean.webhook, headers: clean.headers, auth: clean.auth, body: clean.body },
+      );
+      setTest({ ok: `Sent to ${r.target}.${r.message ? ` ${r.message}` : ""}` });
     } catch (e) {
       setTest({ error: e instanceof Error ? e.message : String(e) });
     }
@@ -203,8 +318,11 @@ function NotificationCard({ n, index, emailReady, secrets, onChange, onRemove }:
       <div className="flex flex-wrap items-center gap-3">
         <div role="radiogroup" aria-label={`Notification ${index + 1} kind`} className="inline-flex gap-1 rounded-xl bg-surface-2 p-1">
           {[
-            { on: !byEmail, label: "Webhook", icon: WebhookIcon, pick: () => onChange({ ...n, webhook: n.webhook ?? "", email: undefined }) },
-            { on: byEmail, label: "Email", icon: Mail, pick: () => onChange({ ...n, webhook: undefined, headers: undefined, auth: undefined, body: undefined, email: splitEmails(emails) }) },
+            { on: kind === "webhook", label: "Webhook", icon: WebhookIcon, pick: () => onChange({ ...n, webhook: n.webhook ?? "", email: undefined, plugin: undefined }) },
+            { on: byEmail, label: "Email", icon: Mail, pick: () => onChange({ ...n, webhook: undefined, headers: undefined, auth: undefined, body: undefined, plugin: undefined, email: splitEmails(emails) }) },
+            ...(plugins.length > 0 || n.plugin
+              ? [{ on: kind === "plugin", label: "Plugin", icon: Puzzle, pick: () => onChange({ ...n, webhook: undefined, headers: undefined, auth: undefined, body: undefined, email: undefined, plugin: n.plugin ?? { name: "", notify: "", settings: {} } }) }]
+              : []),
           ].map((o) => (
             <button key={o.label} type="button" role="radio" aria-checked={o.on} onClick={o.pick} className={cx("flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium", o.on ? "bg-surface text-accent shadow-sm" : "text-muted hover:text-ink")}>
               <o.icon className="size-3.5" /> {o.label}
@@ -248,7 +366,9 @@ function NotificationCard({ n, index, emailReady, secrets, onChange, onRemove }:
         </div>
       </div>
 
-      {byEmail ? (
+      {kind === "plugin" ? (
+        <PluginNotifyFields n={n} index={index} plugins={plugins} loading={pluginsLoading} connections={connections} secrets={secrets} onChange={onChange} onPickSecret={onPickSecret} />
+      ) : byEmail ? (
         <div>
           <label className="text-xs font-medium text-muted" htmlFor={`nt-email-${index}`}>
             Send to
@@ -305,7 +425,7 @@ function NotificationCard({ n, index, emailReady, secrets, onChange, onRemove }:
         <button
           type="button"
           onClick={sendTest}
-          disabled={test.busy || (byEmail ? splitEmails(emails).length === 0 : !(n.webhook ?? "").trim())}
+          disabled={test.busy || (kind === "plugin" ? !(n.plugin?.name && n.plugin.notify) : byEmail ? splitEmails(emails).length === 0 : !(n.webhook ?? "").trim())}
           className="flex h-9 items-center gap-1.5 rounded-lg bg-surface-2 px-3 text-xs font-medium hover:text-accent disabled:opacity-50"
         >
           <Send className="size-3.5" /> {test.busy ? "Sending..." : "Send a test"}
@@ -317,15 +437,31 @@ function NotificationCard({ n, index, emailReady, secrets, onChange, onRemove }:
   );
 }
 
-export function NotificationsEditor({ notifications, onChange }: { notifications: Notification[]; onChange: (n: Notification[]) => void }) {
+export function NotificationsEditor({
+  notifications,
+  onChange,
+  connections,
+  inputs,
+  onPickSecret,
+}: {
+  notifications: Notification[];
+  onChange: (n: Notification[]) => void;
+  /** The workspace's plugin connections. */
+  connections: Connection[] | undefined;
+  /** Example values for the run's inputs in a test: the runbook's defaults. */
+  inputs: Record<string, string>;
+  /** A secret a plugin's setting names joins the runbook's secrets. */
+  onPickSecret: (name: string) => void;
+}) {
   const settings = useData(() => api.notificationSettings(), []);
   const vault = useData(() => api.secrets(), []);
+  const plugins = useData(() => api.notificationPlugins(), []);
   const secretNames = (vault.data ?? []).map((s) => s.name);
   return (
     <div className="space-y-4">
       <div>
         <h3 className="pt-4 text-[19px] font-semibold">Notifications</h3>
-        <p className="mt-1 text-sm text-muted">Tell people when runs start, succeed, fail or run long, by email or in a chat channel.</p>
+        <p className="mt-1 text-sm text-muted">Tell people when runs start, succeed, fail or run long: by email, in a chat channel, or through a plugin, like a ticket system.</p>
       </div>
       {notifications.map((n, i) => (
         <NotificationCard
@@ -334,8 +470,13 @@ export function NotificationsEditor({ notifications, onChange }: { notifications
           index={i}
           emailReady={settings.data?.email}
           secrets={secretNames}
+          plugins={plugins.data ?? []}
+          pluginsLoading={plugins.loading}
+          connections={connections}
+          inputs={inputs}
           onChange={(x) => onChange(notifications.map((y, k) => (k === i ? x : y)))}
           onRemove={() => onChange(notifications.filter((_, k) => k !== i))}
+          onPickSecret={onPickSecret}
         />
       ))}
       {notifications.length < 10 && (
@@ -367,7 +508,7 @@ export function RunNotices({ runId, active }: { runId: string; active: boolean }
               <div className="break-words">
                 <span className="font-medium">{eventLabel(n.event)}</span> <span className="text-muted">to {n.target}</span>
               </div>
-              <div className={cx("text-xs", n.ok ? "text-muted" : "text-rose-600 dark:text-rose-400")}>{n.ok ? `Sent ${timeAgo(n.at)}` : n.error}</div>
+              <div className={cx("text-xs break-words", n.ok ? "text-muted" : "text-rose-600 dark:text-rose-400")}>{n.ok ? `Sent ${timeAgo(n.at)}${n.message ? `: ${n.message}` : ""}` : n.error}</div>
             </div>
           </li>
         ))}

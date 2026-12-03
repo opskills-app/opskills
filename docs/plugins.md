@@ -7,6 +7,8 @@ runs on the OpSkills server. A plugin can provide:
   [Steps from plugins](#steps-from-plugins).
 - **Inventory sources**, like **Amazon EC2**, which lists your EC2 instances as hosts.
   See [Inventory](inventory.md).
+- **Notifications**, like a comment on an issue when a run fails. See
+  [Notifications from plugins](#notifications-from-plugins).
 
 A plugin that works with another service can also take its site and sign-in from a
 **connection**, saved once for the workspace. See [Connections](#connections).
@@ -31,14 +33,15 @@ you can add.
 1. Select **Install** next to a plugin. OpSkills downloads the build for its platform
    (Linux amd64 or arm64), checks it, and installs it.
 2. What it provides is there to use: Editors pick its steps in the runbook editor
-   (**Plugin** in a step's type switch), and Workspace Admins add its inventory sources
-   under **Hosts > Inventory sources > Add source > Plugin**. Each form shows the
-   plugin's own settings; secret settings are vault secrets.
+   (**Plugin** in a step's type switch) and its notifications under a runbook's
+   **Notifications** (**Plugin**), and Workspace Admins add its inventory sources under
+   **Hosts > Inventory sources > Add source > Plugin**. Each form shows the plugin's own
+   settings; secret settings are vault secrets.
 
 When a newer version that runs on your OpSkills is out, the plugin shows **Update to**.
 Sources use the new version from their next refresh, and steps from the next run that
-reaches them. **Remove** works once no source and no runbook uses the plugin, and no
-workspace has a [connection](#connections) for it.
+reaches them. **Remove** works once no source and no runbook (with a step or a
+notification) uses the plugin, and no workspace has a [connection](#connections) for it.
 
 ## Steps from plugins
 
@@ -112,6 +115,42 @@ settings fit. A run whose plugin has since been removed fails at that step and s
 Installed plugins live in the data folder (`<data dir>/plugins`), so they stay through
 upgrades of OpSkills and of its Docker image.
 
+## Notifications from plugins
+
+A runbook's [notifications](runbooks.md#notifications) go by email, to a webhook, or
+through a plugin, which can do more than send a message: open an issue when a run
+fails, comment on the one a run was for, close it when the run succeeds. In the editor,
+under **Notifications**, pick **Plugin**, then the plugin's notification, its
+[connection](#connections) (if the plugin has them) and its settings.
+
+- **Settings can use the run's values.** Text settings take the placeholders a
+  [custom webhook body](runbooks.md#notifications) takes, like `{{ run.status }}`,
+  `{{ run.url }}`, `{{ run.inputs.ticket }}` and `{{ run.shared.NAME }}` (a value the
+  run's steps shared), so an issue key can come from an input or from a step. A secret
+  goes in one of the plugin's secret settings, and is one of the runbook's secrets.
+- **It runs on the OpSkills server** when the run gets there: started, succeeded,
+  failed, running long, or waiting for approval. The plugin's program has an empty
+  folder of its own and 60 seconds; it doesn't hold up the run.
+- **The run's page says how it went.** Each notification is listed with what the
+  plugin said it did, like "Created ACME-123", or, when it failed, the reason it gave,
+  with secret values hidden.
+- **Nothing is tried twice.** Opening an issue twice is worse than not at all, so
+  OpSkills doesn't repeat a plugin's notification that failed; the plugin retries what
+  it knows is safe to retry.
+- **Send a test** sends it for real, with example values and the event `test`; the
+  runbook's input defaults stand in for its inputs.
+
+In a runbook's file or the API, such a notification reads:
+
+```json
+{"on": ["failed"], "plugin": {"name": "acme-desk", "notify": "comment", "connection": "acme-desk-prod",
+  "settings": {"ISSUE": "{{ run.inputs.ticket }}", "TEXT": "{{ text }}"}}}
+```
+
+Left out, `connection` is the plugin's default. Saving a runbook checks that the plugin
+is installed and has the notification, that the settings fit, and that the workspace
+has the connection.
+
 ## Connections
 
 Some plugins work with another service, like a help desk or a ticket system: they need
@@ -128,16 +167,17 @@ such as signing in, and shows what it said, with secret values hidden.
 
 - **One default for each plugin.** A plugin's first connection in a workspace is its
   default. **Make default** moves the mark to another one.
-- **Steps and sources pick one.** In the runbook editor and in a plugin source's form,
-  **Connection** is "The default" or a connection by name. The default follows the
-  workspace: make another connection the default, and the steps and sources that use
-  the default work with it from their next run or refresh. A step or source of the
-  plugin can't be saved while the workspace has no connection for it.
+- **Steps, notifications and sources pick one.** In the runbook editor and in a plugin
+  source's form, **Connection** is "The default" or a connection by name. The default
+  follows the workspace: make another connection the default, and the steps,
+  notifications and sources that use the default work with it from their next use. One
+  of the plugin's can't be saved while the workspace has no connection for it.
 - **A name stays.** Steps, sources and [runbook files](runbook-files.md) use a
   connection's name, so it can't change. To rename one, add the new one, move what
   uses it, and remove the old one.
-- **In use, it stays.** A connection that a runbook or source names, or that is the
-  default for one that names none, can't be removed; the card says what uses each one.
+- **In use, it stays.** A connection that a runbook (in a step or a notification) or a
+  source names, or that is the default for one that names none, can't be removed; the
+  card says what uses each one.
   A vault secret a connection names can't be deleted, and a plugin with connections
   can't be removed.
 - **Who:** anyone in the workspace sees its connections, with secrets by name only, so
@@ -227,6 +267,33 @@ gets `OPSKILLS_BRIDGE_URL` and `OPSKILLS_BRIDGE_TOKEN`, to run commands on its h
 [plugin format](https://github.com/opskills-app/plugins#several-things-in-one-plugin-and-steps)
 has all of it.
 
+A notification's program (OpSkills 0.42.0 or later; `type = "notification"` in
+`[[provides]]`) runs on the server in an empty folder that is also its `HOME`, with the
+same kind of environment plus `OPSKILLS_EVENT` (`started`, `succeeded`, `failed`,
+`slow`, `waiting`, or `test`), `OPSKILLS_NOTIFICATION` (its name), `OPSKILLS_RUN_ID`,
+`OPSKILLS_WORKSPACE` and, with a connection, `OPSKILLS_CONNECTION`. Its input is a JSON
+document: the default webhook body (`event`, `text`, `runbook`, `run` with its inputs and
+shared values, `output_tail`), plus `format` (1), `workspace`, `hosts` (each with
+`id`, `name` and `status`: `succeeded`, `failed`, `cancelled` or `unfinished`),
+`notification` (`plugin`, `version`, `notify`), `settings` (filled in) and `connection`.
+It has 60 seconds. Exit 0 means it was sent; a line `::notice <text>` says what it did
+(the run page shows it). Otherwise the last line it printed, on stderr if it wrote any
+there, is the reason shown.
+
+```toml
+[[provides]]
+type = "notification"
+name = "comment"
+title = "Comment on an issue"
+args = ["notify", "comment"]
+
+[[provides.settings]]
+key = "ISSUE"
+label = "Issue"
+type = "text"
+required = true
+```
+
 A plugin that works with another service declares its [connection](#connections) in the
 manifest, with settings of their own (OpSkills 0.41.0 or later):
 
@@ -280,7 +347,8 @@ Server admins:
 A workspace's Admins: `GET /plugins/available`, the installed plugins with what they
 provide, their settings and their `connection`, for building a source. Anyone who can read the workspace's
 runbooks: `GET /plugins/steps`, the installed plugins that have steps, with each step's
-settings. A plugin source's body (with `"source": "<name>"` when its plugin has more
+settings, and `GET /plugins/notifications`, those that send notifications, with each
+one's settings. A plugin source's body (with `"source": "<name>"` when its plugin has more
 than one inventory source):
 
 ```json

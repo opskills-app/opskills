@@ -55,7 +55,7 @@ Paths are under `/api/v1`. Rows link to the guide with the details.
 | `POST /hooks/{token}` | Called by other systems: start a run from a JSON body (no sign-in; see [Webhooks](runbooks.md#webhooks)) |
 | `GET`, `PUT`, `DELETE /settings/email` | Email (SMTP) settings: `{"smtp_host", "smtp_port", "security", "username", "password_secret", "from"}`, where `password_secret` names a shared secret, like `shared/smtp/SMTP_PASSWORD`. Read-only when set in the config file |
 | `GET /notifications/settings` | Whether email is set up, where (`config`, `settings` or `off`), and the sender |
-| `POST /notifications/test` | Send a test message: `{"webhook": "https://...", "headers": [...], "auth": {...}, "body": "..."}` or `{"email": ["a@example.com"]}` |
+| `POST /notifications/test` | Send a test message: `{"webhook": "https://...", "headers": [...], "auth": {...}, "body": "..."}`, `{"email": ["a@example.com"]}`, or `{"plugin": {...}, "inputs": {...}}`; a plugin's answer has its `message` |
 | `GET /runs/{id}/notifications` | The notifications sent about a run and whether each got through |
 | `POST /runbooks/{id}/runs` | Start a run; body `{"inputs": {...}}` when the runbook has inputs. `409` when the runbook is off, or runs one at a time and a run is still going |
 | `POST /runbooks/{id}/files?name=<file name>` | Send a file for one of the runbook's [file inputs](runbooks.md#file-inputs): the body is the file. Answers `201` with the `id` to give as the input's value. `413` when it is too large, `409` when the runbook has no file input |
@@ -83,7 +83,7 @@ Paths are under `/api/v1`. Rows link to the guide with the details.
 | `POST /inventory/sources/{id}/refresh` | Refresh a source now; `{"accept_empty": true}` takes an empty list |
 | `PUT /workspaces/{slug}/tag-rules` | Replace the workspace's tag rules |
 | `POST /hosts/{id}/ssh/test`, `GET /hosts/{id}/ssh/keys`, `POST /hosts/{id}/ssh/accept` | Hosts over SSH: test the connection, see and accept host keys (Admin); see [Hosts over SSH](ssh.md#api) |
-| `GET /plugins`, `POST /plugins/install`, `POST /plugins/upload`, `DELETE /plugins/{name}` | Plugins and the official catalog (server admins); `GET /plugins/available` for a workspace's Admins; `GET /plugins/steps`, the steps plugins provide, for anyone who can read runbooks. See [Plugins](plugins.md#api) |
+| `GET /plugins`, `POST /plugins/install`, `POST /plugins/upload`, `DELETE /plugins/{name}` | Plugins and the official catalog (server admins); `GET /plugins/available` for a workspace's Admins; `GET /plugins/steps` and `GET /plugins/notifications`, the steps and notifications plugins provide, for anyone who can read runbooks. See [Plugins](plugins.md#api) |
 | `GET`, `POST /connections`, `GET`, `PUT`, `DELETE /connections/{name}`, `POST /connections/{name}/check` | A workspace's plugin connections: anyone in it reads them, its Admins change and check them. See [Plugins](plugins.md#connections) |
 | `GET /hosts/packages` | Agent packages for this version |
 

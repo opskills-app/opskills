@@ -13,7 +13,7 @@ use serde_norway::{Mapping, Value};
 
 use crate::model::{Capture, Color, Condition, EndScope, EndStep, Highlight, HostOrder, OutputOptions, RefreshStep};
 use crate::model::{
-    ApprovalStep, CallStep, CopyStep, FailurePolicy, HttpStep, InputDef, InputKind, LimitAction, Notification, OutputLimit, PluginStep, Rollout, RolloutMode, Runbook, RunbookInput, Schedule, Step,
+    ApprovalStep, CallStep, CopyStep, FailurePolicy, HttpStep, InputDef, InputKind, LimitAction, Notification, OutputLimit, PluginNotify, PluginStep, Rollout, RolloutMode, Runbook, RunbookInput, Schedule, Step,
     Targets, WebhookAuth, WebhookHeader, DEFAULT_STEP_TIMEOUT, LOCAL_HOST_ID, RUNBOOK_FILE_FORMAT,
 };
 
@@ -347,7 +347,7 @@ fn schedule(s: &Schedule) -> Value {
 }
 
 fn notification(n: &Notification) -> Value {
-    let Notification { id: _, on, slow_after_seconds, email, webhook, headers, auth, body, enabled } = n;
+    let Notification { id: _, on, slow_after_seconds, email, webhook, headers, auth, body, plugin, enabled } = n;
     let mut m = Map::default();
     m.list("on", on.iter().map(|event| text(event.as_str())).collect());
     m.opt_number("slow_after_seconds", *slow_after_seconds);
@@ -381,6 +381,14 @@ fn notification(n: &Notification) -> Value {
         m.put("auth", a.done());
     }
     m.opt_text("body", body);
+    if let Some(PluginNotify { name, notify, connection, settings }) = plugin {
+        let mut p = Map::default();
+        p.put("name", text(name));
+        p.put("notify", text(notify));
+        p.opt_text("connection", connection);
+        p.pairs("settings", settings);
+        m.put("plugin", p.done());
+    }
     m.off("enabled", *enabled);
     m.done()
 }

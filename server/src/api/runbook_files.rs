@@ -171,7 +171,10 @@ fn keep_schedule_ids(schedules: &mut [Schedule], stored: &[Schedule]) {
 fn keep_notification_ids(notifications: &mut [Notification], stored: &[Notification]) {
     let mut used: Vec<&str> = notifications.iter().filter(|n| !n.id.is_empty()).map(|n| n.id.as_str()).collect();
     let same: [fn(&Notification, &Notification) -> bool; 2] =
-        [|a, b| Notification { id: String::new(), ..a.clone() } == Notification { id: String::new(), ..b.clone() }, |a, b| a.webhook == b.webhook && a.email == b.email];
+        [|a, b| Notification { id: String::new(), ..a.clone() } == Notification { id: String::new(), ..b.clone() }, |a, b| {
+            let place = |n: &Notification| n.plugin.as_ref().map(|p| (p.name.clone(), p.notify.clone(), p.connection.clone()));
+            a.webhook == b.webhook && a.email == b.email && place(a) == place(b)
+        }];
     let mut ids: Vec<Option<String>> = notifications.iter().map(|n| Some(n.id.clone()).filter(|id| !id.is_empty())).collect();
     for like in same {
         for (i, n) in notifications.iter().enumerate() {

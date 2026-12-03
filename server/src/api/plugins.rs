@@ -21,6 +21,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/plugins", get(list_plugins))
         .route("/plugins/available", get(available))
         .route("/plugins/steps", get(steps))
+        .route("/plugins/notifications", get(notifications))
         .route("/plugins/install", post(install))
         .route("/plugins/upload", post(upload).layer(DefaultBodyLimit::max(crate::plugins::MAX_ARCHIVE as usize)))
         .route("/plugins/{name}", delete(remove))
@@ -30,6 +31,7 @@ pub(super) const ACCESS: &[(&str, &str, Access)] = &[
     ("GET", "/plugins", Access::ServerAdmin),
     ("GET", "/plugins/available", Access::Role(Role::Admin, Scope::Query)),
     ("GET", "/plugins/steps", Access::Role(Role::Viewer, Scope::Query)),
+    ("GET", "/plugins/notifications", Access::Role(Role::Viewer, Scope::Query)),
     ("POST", "/plugins/install", Access::ServerAdmin),
     ("POST", "/plugins/upload", Access::ServerAdmin),
     ("DELETE", "/plugins/{name}", Access::ServerAdmin),
@@ -136,6 +138,19 @@ async fn steps(State(st): State<Arc<AppState>>) -> ApiResult<Json<Vec<serde_json
             .filter_map(|p| {
                 let steps: Vec<crate::model::Provides> = p.manifest.items().into_iter().filter(|i| i.kind == crate::model::ProvidesKind::Step).collect();
                 (!steps.is_empty()).then(|| json!({ "name": p.manifest.name, "title": p.manifest.title, "version": p.manifest.version, "description": p.manifest.description, "homepage": p.manifest.homepage, "steps": steps, "connection": p.manifest.connection }))
+            })
+            .collect(),
+    ))
+}
+
+/// The notifications installed plugins send, by plugin, for the runbook editor.
+async fn notifications(State(st): State<Arc<AppState>>) -> ApiResult<Json<Vec<serde_json::Value>>> {
+    Ok(Json(
+        crate::plugins::installed(&st)?
+            .into_iter()
+            .filter_map(|p| {
+                let items: Vec<crate::model::Provides> = p.manifest.items().into_iter().filter(|i| i.kind == crate::model::ProvidesKind::Notification).collect();
+                (!items.is_empty()).then(|| json!({ "name": p.manifest.name, "title": p.manifest.title, "version": p.manifest.version, "description": p.manifest.description, "homepage": p.manifest.homepage, "notifications": items, "connection": p.manifest.connection }))
             })
             .collect(),
     ))

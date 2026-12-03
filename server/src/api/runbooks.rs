@@ -69,6 +69,7 @@ impl Given<'_> {
 pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored: Option<&Runbook>, given: &Given) -> ApiResult<RunbookInput> {
     let mut input = input.validate_against(stored).map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
     check_plugin_steps(st, ws, &mut input, given)?;
+    check_plugin_notifications(st, ws, &mut input, given)?;
     // Every secret a reference can stand for must be there for this workspace, for
     // every choice of the inputs that pick its folders.
     for reference in &input.secrets {
@@ -167,6 +168,56 @@ fn check_plugin_steps(st: &AppState, ws: &str, input: &mut RunbookInput, given: 
         }
     }
     Ok(())
+}
+
+/// Check the notifications that plugins send, as [`check_plugin_notify`] does, and that a
+/// secret setting names one of the runbook's own secrets, as for a plugin's step.
+fn check_plugin_notifications(st: &AppState, ws: &str, input: &mut RunbookInput, given: &Given) -> ApiResult<()> {
+    if !input.notifications.iter().any(|n| n.plugin.is_some()) {
+        return Ok(());
+    }
+    let installed = crate::plugins::installed(st)?;
+    let stored;
+    let connections = match given.connections {
+        Some(c) => c,
+        None => {
+            stored = st.store.connections(ws)?;
+            &stored
+        }
+    };
+    for (i, n) in input.notifications.iter_mut().enumerate() {
+        let Some(p) = n.plugin.as_mut() else { continue };
+        let secrets = check_plugin_notify(&installed, connections, p).map_err(|e| bad(format!("Notification {}: {e}", i + 1)))?;
+        for (label, reference) in secrets {
+            if !input.secrets.contains(&reference) {
+                return Err(bad(format!("Notification {}: {label} names the secret {reference}, which isn't one of this runbook's secrets. Add it to the runbook's secrets first.", i + 1)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check a notification a plugin sends against what is installed: the plugin has it, its
+/// settings fit the manifest (empty ones go), and the connection it names, or the plugin's
+/// default, is among `connections`. Its secret settings, as (label, reference), for the
+/// caller to check.
+pub(super) fn check_plugin_notify(installed: &[crate::plugins::Installed], connections: &[crate::model::Connection], p: &mut crate::model::PluginNotify) -> Result<Vec<(String, String)>, String> {
+    let owner = installed
+        .iter()
+        .find(|i| i.manifest.name == p.name)
+        .ok_or_else(|| format!("the plugin {} isn't installed. A server admin can install it in Settings > Plugins.", p.name))?;
+    let m = &owner.manifest;
+    let item = m.notification(&p.notify).ok_or_else(|| {
+        let has: Vec<String> = m.items().into_iter().filter(|i| i.kind == crate::model::ProvidesKind::Notification).map(|i| i.name).collect();
+        if has.is_empty() { format!("{} sends no notifications.", m.title) } else { format!("{} has no notification called {}. It has {}.", m.title, p.notify, has.join(", ")) }
+    })?;
+    item.check_settings(&m.title, &mut p.settings, true)?;
+    crate::connections::resolve(connections, m, p.connection.as_deref())?;
+    Ok(item
+        .secret_settings(&p.settings)
+        .into_iter()
+        .map(|(key, reference)| (item.settings.iter().find(|s| s.key == key).map_or_else(|| key.to_string(), |s| s.label.clone()), reference.to_string()))
+        .collect())
 }
 
 /// Check call steps against `all`, the workspace's runbooks as they will be (calls stay

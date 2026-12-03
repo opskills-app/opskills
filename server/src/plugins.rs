@@ -110,7 +110,8 @@ pub fn find(st: &AppState, name: &str) -> anyhow::Result<Option<Installed>> {
     Ok(installed(st)?.into_iter().find(|p| p.manifest.name == name))
 }
 
-/// Something that uses a plugin: an inventory source, or a runbook with one of its steps.
+/// Something that uses a plugin: an inventory source, or a runbook with one of its steps
+/// or notifications.
 pub struct PluginUse {
     pub workspace: String,
     pub name: String,
@@ -131,7 +132,7 @@ pub fn used_by(st: &AppState, name: &str) -> anyhow::Result<Vec<PluginUse>> {
         st.store
             .runbooks()?
             .into_iter()
-            .filter(|rb| rb.steps.iter().any(|s| s.plugin.as_ref().is_some_and(|p| p.name == name)))
+            .filter(|rb| rb.steps.iter().any(|s| s.plugin.as_ref().is_some_and(|p| p.name == name)) || rb.notifications.iter().any(|n| n.plugin.as_ref().is_some_and(|p| p.name == name)))
             .map(|rb| PluginUse { workspace: rb.workspace, name: rb.name, runbook: true }),
     );
     Ok(out)
@@ -405,7 +406,7 @@ pub fn install_upload(st: &AppState, archive: &[u8], allow_custom: bool, by: &By
 /// Remove an installed plugin. Refused while sources or runbooks use it.
 pub fn remove(st: &AppState, name: &str, by: &By) -> Result<(), String> {
     let users = used_by(st, name).map_err(|e| e.to_string())?;
-    for (runbook, what) in [(false, "Inventory sources use"), (true, "Runbooks have steps of")] {
+    for (runbook, what) in [(false, "Inventory sources use"), (true, "Runbooks use")] {
         let list: Vec<String> = users.iter().filter(|u| u.runbook == runbook).map(|u| format!("{} ({})", u.name, u.workspace)).collect();
         if !list.is_empty() {
             return Err(format!("{what} it: {}. Remove or change them first.", list.join(", ")));
