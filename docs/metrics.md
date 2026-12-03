@@ -34,7 +34,7 @@ docker run ... \
   -e OPSKILLS_METRICS__ENABLED=true \
   -e OPSKILLS_METRICS__TOKEN="$(cat metrics-token)" \
   -e OPSKILLS_METRICS__LISTEN=0.0.0.0:9101 \
-  opskills/opskills:0.41.0
+  opskills/opskills:0.42.0
 ```
 
 Publish the metrics port only where Prometheus runs (for example `-p 127.0.0.1:9101:9101`,
@@ -80,7 +80,7 @@ Counters count from when the server started, as Prometheus expects; use `rate()`
 | `opskills_hosts` | gauge | `reach`, `online` | Hosts by how steps reach them (`agent`, `ssh`, `listed`) and whether they're online; a host in several workspaces counts once |
 | `opskills_agent_polls` | gauge | | Agents waiting for work on an open connection now |
 | `opskills_inventory_sources` | gauge | `workspace`, `failing` | Inventory sources, and whether their last refresh failed |
-| `opskills_notifications_total` | counter | `kind`, `result` | Notifications by `webhook` or `email`, `sent` or `failed` |
+| `opskills_notifications_total` | counter | `kind`, `result` | Notifications by `webhook`, `email` or `plugin`, `sent` or `failed` |
 | `opskills_schedule_fires_total` | counter | `workspace`, `result` | Scheduled runs that `started`, or `failed` to start |
 | `opskills_webhook_calls_total` | counter | `result` | Calls to inbound webhooks that `started` a run, or were `refused` (bad signature, bad body). Calls to unknown webhook URLs aren't counted |
 | `opskills_ssh_host_key_changes_total` | counter | | Steps refused because a host's SSH key changed |

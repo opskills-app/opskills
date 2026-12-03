@@ -782,7 +782,8 @@ didn't. The last 20 calls are kept and returned by
 
 ## Notifications
 
-Tell people about a runbook's runs, by email or in a chat channel. In the editor,
+Tell people about a runbook's runs: by email, in a chat channel, or through a
+[plugin](plugins.md#notifications-from-plugins), like one that comments on an issue. In the editor,
 use **Add notification** under the steps, pick when (**Started**, **Succeeded**,
 **Failed**, **Running long** with a number of minutes, **Waiting for approval**) and
 where, then **Send a test** to check it before saving.
@@ -803,6 +804,7 @@ where, then **Send a test** to check it before saving.
 | `body` | A custom JSON body for the webhook, as a string (see below) |
 | `auth` | Sign the webhook call in: `{"type": "bearer", "secret": "HOOK_TOKEN"}` or `{"type": "basic", "username": "ops", "secret": "HOOK_PASSWORD"}` |
 | `email` | Or up to 20 addresses; email must be set up first ([how](install.md#sending-email)) |
+| `plugin` | Or one of a plugin's notifications: `{"name": "acme-desk", "notify": "comment", "connection": "acme-desk-prod", "settings": {...}}` ([how](plugins.md#notifications-from-plugins)) |
 | `enabled` | Default `true` |
 
 A runbook can have up to 10. Runs that a call step starts don't send their own
@@ -845,6 +847,7 @@ use placeholders, which take the same fields as the default body:
 | `{{ run.started_at }}`, `{{ run.finished_at }}`, `{{ run.duration_seconds }}` | Epoch milliseconds, and seconds |
 | `{{ run.failed_step.name }}`, `{{ run.failed_step.host }}`, `{{ run.failed_step.exit_code }}` | The step that failed |
 | `{{ run.inputs.NAME }}` | An input value (secret inputs are masked) |
+| `{{ run.shared.NAME }}` | A value the run's steps [shared](#values-every-host-can-read), as the run has it when the message goes out |
 | `{{ output_tail }}` | The last 20 output lines of a failed run |
 | `{{ secrets.NAME }}` | A vault secret by its full name, like `{{ secrets.prod/ACME_API_KEY }}` or `{{ secrets.shared/ACME_API_KEY }}`, read when the message goes out |
 
@@ -888,7 +891,7 @@ who started it, how long it took, the inputs (secret ones masked) and, for
 failures, the last output lines.
 
 Sending never holds up a run. The run page lists each notification it sent and
-whether it got through, with the reason if it didn't. Webhook URLs are often
+whether it got through, with the reason if it didn't, and what a plugin said it did. Webhook URLs are often
 secret themselves (as Slack's are), so only their host is shown there and in logs. The
 URL itself is part of the runbook, which everyone who can see the runbook can read, and
 it is in the runbook's file. To keep it out of both, store it in the vault and write
