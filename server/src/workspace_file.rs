@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_norway::Value;
 
-use crate::model::{HostSsh, InventorySource, Retention, Role, Secret, SourceHost, SourceInput, SourceKind, SourceSsh, SshAuth, TagRule, Webhook, Workspace, DEFAULT_INTERVAL};
+use crate::model::{Connection, HostSsh, InventorySource, Retention, Role, Secret, SourceHost, SourceInput, SourceKind, SourceSsh, SshAuth, TagRule, Webhook, Workspace, DEFAULT_INTERVAL};
 use crate::runbook_file::{explain, text, word, Map};
 
 pub const ARCHIVE_FORMAT: &str = "workspace-archive/v1";
@@ -20,11 +20,13 @@ pub const SOURCE_FORMAT: &str = "inventory-source/v1";
 pub const WEBHOOKS_FORMAT: &str = "webhooks/v1";
 pub const MEMBERS_FORMAT: &str = "members/v1";
 pub const SECRETS_FORMAT: &str = "secrets/v1";
+pub const CONNECTIONS_FORMAT: &str = "connections/v1";
 
 pub const WORKSPACE_FILE: &str = "workspace.yaml";
 pub const WEBHOOKS_FILE: &str = "webhooks.yaml";
 pub const MEMBERS_FILE: &str = "members.yaml";
 pub const SECRETS_FILE: &str = "secrets.yaml";
+pub const CONNECTIONS_FILE: &str = "connections.yaml";
 pub const SECRET_VALUES_FILE: &str = "secrets.enc";
 pub const RUNBOOKS_FOLDER: &str = "runbooks/";
 pub const INVENTORY_FOLDER: &str = "inventory/";
@@ -51,6 +53,8 @@ pub struct Contains {
     pub members: usize,
     #[serde(default)]
     pub secrets: usize,
+    #[serde(default)]
+    pub connections: usize,
     /// Whether the vault's values are in it, encrypted with a passphrase.
     #[serde(default)]
     pub secret_values: bool,
@@ -76,13 +80,14 @@ pub struct Manifest {
 }
 
 pub fn manifest(version: &str, ws: &Workspace, exported_at_ms: u64, contains: &Contains) -> String {
-    let Contains { runbooks, inventory_sources, webhooks, members, secrets, secret_values } = contains;
+    let Contains { runbooks, inventory_sources, webhooks, members, secrets, connections, secret_values } = contains;
     let mut c = Map::default();
     c.put("runbooks", number(*runbooks as u64));
     c.put("inventory_sources", number(*inventory_sources as u64));
     c.put("webhooks", number(*webhooks as u64));
     c.put("members", number(*members as u64));
     c.put("secrets", number(*secrets as u64));
+    c.put("connections", number(*connections as u64));
     c.put("secret_values", Value::Bool(*secret_values));
     let mut m = Map::default();
     m.put("opskills", text(ARCHIVE_FORMAT));
@@ -228,10 +233,11 @@ pub fn source(src: &InventorySource) -> String {
             m.pairs("config", config);
             m.texts("secrets", secrets);
         }
-        SourceKind::Plugin { plugin, source, settings } => {
+        SourceKind::Plugin { plugin, source, settings, connection } => {
             m.put("type", text("plugin"));
             m.put("plugin", text(plugin));
             m.opt_text("source", source);
+            m.opt_text("connection", connection);
             m.pairs("settings", settings);
         }
     }
@@ -448,6 +454,58 @@ pub fn read_secrets(content: &str) -> Result<SecretsDoc, String> {
     Ok(doc)
 }
 
+/// A plugin connection in an archive: its name, its plugin and its settings, secrets by
+/// name. Whether it is its plugin's default here goes with it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConnectionDoc {
+    pub name: String,
+    pub plugin: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub default: bool,
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConnectionsDoc {
+    opskills: String,
+    #[serde(default)]
+    connections: Vec<ConnectionDoc>,
+}
+
+/// One connection as an archive has it.
+pub fn connection(c: &Connection) -> Value {
+    let mut one = Map::default();
+    one.put("name", text(&c.name));
+    one.put("plugin", text(&c.plugin));
+    if !c.description.is_empty() {
+        one.put("description", text(&c.description));
+    }
+    one.flag("default", c.default);
+    one.pairs("settings", &c.settings);
+    one.done()
+}
+
+/// The workspace's connections, by plugin, then name.
+pub fn connections(list: &[Connection]) -> String {
+    let mut sorted: Vec<&Connection> = list.iter().collect();
+    sorted.sort_by(|a, b| (&a.plugin, &a.name).cmp(&(&b.plugin, &b.name)));
+    let mut m = Map::default();
+    m.put("opskills", text(CONNECTIONS_FORMAT));
+    m.put("connections", Value::Sequence(sorted.into_iter().map(connection).collect()));
+    crate::yaml::write(&m.done())
+}
+
+pub fn read_connections(content: &str) -> Result<Vec<ConnectionDoc>, String> {
+    let doc: ConnectionsDoc = read(content)?;
+    check_format(&doc.opskills, CONNECTIONS_FORMAT)?;
+    Ok(doc.connections)
+}
+
 /// A file name for something with this name: `Web servers` gives `web-servers`, and a
 /// name already taken gets a number.
 pub fn file_stem(name: &str, taken: &[String]) -> String {
@@ -512,7 +570,7 @@ mod tests {
             SourceKind::Url { url: "https://cmdb.acme.example/hosts.json".into(), header: Some("X-Api-Key".into()), secret: Some("CMDB_KEY".into()) },
             SourceKind::Url { url: "https://cmdb.acme.example/hosts.json".into(), header: None, secret: None },
             SourceKind::Program { command: "/opt/acme/list-hosts".into(), args: vec!["--all".into()], config: [("REGION".to_string(), "eu-west-1".to_string())].into(), secrets: vec!["shared/acme/TOKEN".into()] },
-            SourceKind::Plugin { plugin: "ec2".into(), source: None, settings: [("region".to_string(), "eu-west-1".to_string())].into() },
+            SourceKind::Plugin { plugin: "ec2".into(), source: None, settings: [("region".to_string(), "eu-west-1".to_string())].into(), connection: None },
         ];
         for kind in kinds {
             for ssh in [None, Some(ssh.clone())] {
@@ -567,12 +625,43 @@ mod tests {
     }
 
     #[test]
-    fn a_manifest_says_what_the_archive_is() {
-        let written = manifest("0.31.0", &ws(), 1_796_000_000_000, &Contains { runbooks: 12, inventory_sources: 2, webhooks: 3, members: 4, secrets: 5, secret_values: true });
+    fn connections_are_written_by_plugin_and_name_and_read_back() {
+        let c = |name: &str, plugin: &str, default: bool, settings: &[(&str, &str)]| Connection {
+            workspace: "shop".into(),
+            name: name.into(),
+            plugin: plugin.into(),
+            description: if name == "acme-jira" { "Acme's Jira, for incidents".into() } else { String::new() },
+            settings: settings.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            default,
+            created_at: 1,
+            updated_at: 2,
+            updated_by: Some("maria".into()),
+        };
+        let written = connections(&[
+            c("snow-test", "servicenow", false, &[("INSTANCE", "https://acme-test.service-now.example")]),
+            c("acme-jira", "jira", true, &[("SITE", "https://acme.atlassian.example"), ("TOKEN", "jira/TOKEN"), ("PORT", "8443")]),
+        ]);
         assert_eq!(
             written,
-            "opskills: workspace-archive/v1\nversion: \"0.31.0\"\nworkspace: shop\nname: \"Shop: web\"\nexported_at: \"2026-11-30T00:53:20Z\"\ncontains:\n  runbooks: 12\n  inventory_sources: 2\n  webhooks: 3\n  members: 4\n  secrets: 5\n  secret_values: true\n"
+            "opskills: connections/v1\nconnections:\n  - name: acme-jira\n    plugin: jira\n    description: Acme's Jira, for incidents\n    default: true\n    settings:\n      PORT: \"8443\"\n      SITE: https://acme.atlassian.example\n      TOKEN: jira/TOKEN\n  - name: snow-test\n    plugin: servicenow\n    settings:\n      INSTANCE: https://acme-test.service-now.example\n"
         );
+        let back = read_connections(&written).unwrap();
+        assert_eq!(back.len(), 2);
+        assert_eq!((back[0].name.as_str(), back[0].plugin.as_str(), back[0].default, back[0].settings["PORT"].as_str()), ("acme-jira", "jira", true, "8443"));
+        assert!(!back[1].default);
+        assert!(read_connections("opskills: connections/v1\nconnections:\n  - name: a\n    plugin: jira\n    token: x\n").unwrap_err().contains("unknown field `token`"));
+        assert!(read_connections("opskills: connections/v2\n").unwrap_err().contains("reads connections/v1"));
+    }
+
+    #[test]
+    fn a_manifest_says_what_the_archive_is() {
+        let written = manifest("0.31.0", &ws(), 1_796_000_000_000, &Contains { runbooks: 12, inventory_sources: 2, webhooks: 3, members: 4, secrets: 5, connections: 6, secret_values: true });
+        assert_eq!(
+            written,
+            "opskills: workspace-archive/v1\nversion: \"0.31.0\"\nworkspace: shop\nname: \"Shop: web\"\nexported_at: \"2026-11-30T00:53:20Z\"\ncontains:\n  runbooks: 12\n  inventory_sources: 2\n  webhooks: 3\n  members: 4\n  secrets: 5\n  connections: 6\n  secret_values: true\n"
+        );
+        // An archive from before connections counts none.
+        assert_eq!(read_manifest("opskills: workspace-archive/v1\ncontains:\n  runbooks: 1\n").unwrap().contains.connections, 0);
         let back = read_manifest(&written).unwrap();
         assert_eq!((back.version.as_str(), back.workspace.as_str(), back.contains.runbooks, back.contains.secret_values), ("0.31.0", "shop", 12, true));
         // A later version may say more; only the first line decides.

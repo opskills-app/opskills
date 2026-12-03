@@ -43,6 +43,7 @@ mod pause;
 mod git;
 mod archives;
 mod templates;
+mod connections;
 
 pub use hosts::{Package, packages, release_url};
 pub(crate) use runbook_files::{import_files, GitImport, ImportFile, ImportOptions, Report};
@@ -76,6 +77,7 @@ pub fn router(state: Arc<AppState>) -> Router<Arc<AppState>> {
         .merge(git::routes())
         .merge(archives::routes())
         .merge(templates::routes())
+        .merge(connections::routes())
         .fallback(|| async { ApiError::new(StatusCode::NOT_FOUND, "No such API endpoint.") })
         .layer(middleware::from_fn_with_state(state, guard))
 }
@@ -202,6 +204,7 @@ const RULES: &[Rules] = &[
     git::ACCESS,
     archives::ACCESS,
     templates::ACCESS,
+    connections::ACCESS,
 ];
 
 /// Every access rule, as `(method, route, rule)`.
@@ -458,6 +461,7 @@ mod tests {
             include_str!("git.rs"),
             include_str!("archives.rs"),
             include_str!("templates.rs"),
+            include_str!("connections.rs"),
         ];
         let route = regex::Regex::new(r#"\.route\("([^"]+)",\s*(.+)\)\s*$"#).unwrap();
         let method = regex::Regex::new(r"\b(get|post|put|delete|patch)\(").unwrap();

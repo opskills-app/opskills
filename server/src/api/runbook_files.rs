@@ -244,6 +244,8 @@ pub(crate) struct ImportOptions {
 pub(crate) struct ArchiveImport {
     /// The workspace's vault secrets as they will be once the archive is in.
     pub secrets: Vec<String>,
+    /// And its plugin connections.
+    pub connections: Vec<crate::model::Connection>,
 }
 
 /// An import that is the workspace's repository at one commit. Its runbooks become
@@ -382,7 +384,7 @@ pub(crate) fn plan_files(st: &AppState, ws: &str, files: Vec<ImportFile>, q: &Im
     let going: Vec<String> = entries.iter().filter(|e| e.gone == Some(Removed::Delete)).filter_map(|e| e.existing.as_ref().map(|r| r.id.clone())).collect();
     names.runbooks.retain(|(id, _)| !going.contains(id));
 
-    let given = Given { secrets: q.archive.as_ref().map(|a| a.secrets.as_slice()).unwrap_or_default(), any_shared: q.archive.is_some() };
+    let given = Given { secrets: q.archive.as_ref().map(|a| a.secrets.as_slice()).unwrap_or_default(), any_shared: q.archive.is_some(), connections: q.archive.as_ref().map(|a| a.connections.as_slice()) };
     for (entry, input) in entries.iter_mut().zip(inputs) {
         let (Some(mut input), Some(id), Some(slug)) = (input, entry.item.id.clone(), entry.item.slug.clone()) else { continue };
         let unresolved = runbook_file::resolve(&mut input, &names, q.archive.is_some());

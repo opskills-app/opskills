@@ -259,10 +259,11 @@ fn step(s: &Step, names: &Names) -> Value {
         h.flag("follow_redirects", *follow_redirects);
         m.put("http", h.done());
     }
-    if let Some(PluginStep { name, step, settings, all_hosts, on }) = plugin {
+    if let Some(PluginStep { name, step, settings, all_hosts, on, connection }) = plugin {
         let mut p = Map::default();
         p.put("name", text(name));
         p.put("step", text(step));
+        p.opt_text("connection", connection);
         // The host the plugin runs on goes by its name, like a targeted host.
         if let Some(host) = on {
             p.put("on", text(&names.host_out(host)));

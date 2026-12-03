@@ -117,7 +117,8 @@ pub struct PluginUse {
     pub runbook: bool,
 }
 
-/// The inventory sources and runbooks that use plugin `name`.
+/// The inventory sources and runbooks that use plugin `name`. (Its connections are
+/// [`connections_of`].)
 pub fn used_by(st: &AppState, name: &str) -> anyhow::Result<Vec<PluginUse>> {
     let mut out: Vec<PluginUse> = st
         .store
@@ -134,6 +135,11 @@ pub fn used_by(st: &AppState, name: &str) -> anyhow::Result<Vec<PluginUse>> {
             .map(|rb| PluginUse { workspace: rb.workspace, name: rb.name, runbook: true }),
     );
     Ok(out)
+}
+
+/// The connections saved for plugin `name`, as "name (workspace)".
+pub fn connections_of(st: &AppState, name: &str) -> anyhow::Result<Vec<String>> {
+    Ok(st.store.all_connections()?.into_iter().filter(|c| c.plugin == name).map(|c| format!("{} (workspace {})", c.name, c.workspace)).collect())
 }
 
 fn http(redirects: u32, timeout: Duration) -> ureq::Agent {
@@ -404,6 +410,10 @@ pub fn remove(st: &AppState, name: &str, by: &By) -> Result<(), String> {
         if !list.is_empty() {
             return Err(format!("{what} it: {}. Remove or change them first.", list.join(", ")));
         }
+    }
+    let connections = connections_of(st, name).map_err(|e| e.to_string())?;
+    if !connections.is_empty() {
+        return Err(format!("Workspaces have connections for it: {}. Remove them first, in {}.", connections.join(", "), crate::connections::WHERE));
     }
     let mut records = st.store.plugin_records().map_err(|e| e.to_string())?;
     let Some(rec) = records.remove(name) else {

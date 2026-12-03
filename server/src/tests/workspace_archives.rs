@@ -15,7 +15,7 @@ async fn raw(s: &TestServer, method: &str, path: &str, cookie: &str, content_typ
     (status, res.into_body().collect().await.unwrap().to_bytes().to_vec())
 }
 
-async fn export(s: &TestServer, cookie: &str, ws: &str) -> Vec<u8> {
+pub(super) async fn export(s: &TestServer, cookie: &str, ws: &str) -> Vec<u8> {
     let (status, bytes) = raw(s, "GET", &format!("/api/v1/workspaces/{ws}/export"), cookie, None, vec![]).await;
     assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
     bytes
@@ -26,7 +26,7 @@ async fn export_with_values(s: &TestServer, cookie: &str, ws: &str, passphrase: 
 }
 
 /// Send an archive as it is, the way `curl --data-binary @file` does.
-async fn import(s: &TestServer, cookie: &str, path: &str, archive: &[u8]) -> Reply {
+pub(super) async fn import(s: &TestServer, cookie: &str, path: &str, archive: &[u8]) -> Reply {
     let (status, bytes) = raw(s, "POST", path, cookie, Some("application/gzip"), archive.to_vec()).await;
     Reply { status, cookie: None, body: String::from_utf8_lossy(&bytes).into() }
 }
@@ -39,7 +39,7 @@ async fn import_with(s: &TestServer, cookie: &str, path: &str, archive: &[u8], p
 }
 
 /// The files of an archive, by name.
-fn files(archive: &[u8]) -> BTreeMap<String, String> {
+pub(super) fn files(archive: &[u8]) -> BTreeMap<String, String> {
     crate::archive::unpack(archive).unwrap().into_iter().map(|(k, v)| (k, String::from_utf8(v).unwrap())).collect()
 }
 
@@ -50,7 +50,7 @@ fn pack(list: &[(&str, &str)]) -> Vec<u8> {
 }
 
 /// The same archive with one file replaced, added (`Some`) or taken out (`None`).
-fn with_file(archive: &[u8], name: &str, content: Option<&str>) -> Vec<u8> {
+pub(super) fn with_file(archive: &[u8], name: &str, content: Option<&str>) -> Vec<u8> {
     let mut all = files(archive);
     match content {
         Some(c) => all.insert(name.to_string(), c.to_string()),
@@ -161,7 +161,7 @@ async fn an_archive_holds_what_a_workspace_is_made_of() {
     let all = files(&bytes);
     assert_eq!(
         all.keys().map(String::as_str).collect::<Vec<_>>(),
-        ["inventory/cmdb.yaml", "inventory/fleet.yaml", "manifest.yaml", "members.yaml", "runbooks/check-disks.yaml", "runbooks/drain-web.yaml", "runbooks/patch-web-1.yaml", "runbooks/restart-web.yaml", "secrets.yaml", "webhooks.yaml", "workspace.yaml"]
+        ["connections.yaml", "inventory/cmdb.yaml", "inventory/fleet.yaml", "manifest.yaml", "members.yaml", "runbooks/check-disks.yaml", "runbooks/drain-web.yaml", "runbooks/patch-web-1.yaml", "runbooks/restart-web.yaml", "secrets.yaml", "webhooks.yaml", "workspace.yaml"]
     );
     // One folder, named after the workspace, so that unpacking it makes no mess.
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(bytes.as_slice()));
@@ -169,7 +169,9 @@ async fn an_archive_holds_what_a_workspace_is_made_of() {
 
     let manifest = &all["manifest.yaml"];
     assert!(manifest.starts_with(&format!("opskills: workspace-archive/v1\nversion: \"{}\"\nworkspace: shop\nname: The shop\nexported_at: ", crate::VERSION)), "{manifest}");
-    assert!(manifest.ends_with("contains:\n  runbooks: 4\n  inventory_sources: 2\n  webhooks: 2\n  members: 2\n  secrets: 3\n  secret_values: false\n"), "{manifest}");
+    assert!(manifest.ends_with("contains:\n  runbooks: 4\n  inventory_sources: 2\n  webhooks: 2\n  members: 2\n  secrets: 3\n  connections: 0\n  secret_values: false\n"), "{manifest}");
+    // A workspace without connections has an empty list of them.
+    assert_eq!(all["connections.yaml"], "opskills: connections/v1\nconnections: []\n");
     assert_eq!(all["workspace.yaml"], "opskills: workspace/v1\nslug: shop\nname: The shop\ndescription: Everything the shop runs on.\ntag_rules:\n  - filter: os:debian*\n    tags:\n      - debian\nretention:\n  runs_days: 90\n  output_days: 30\n  keep_last: 20\n");
     // A runbook's file is the one a runbook export gives: hosts by name, calls by slug.
     let id = get(&s, &c, "/api/v1/runbooks?workspace=shop").await.as_array().unwrap().iter().find(|r| r["slug"] == "patch-web-1").unwrap()["id"].as_str().unwrap().to_string();
@@ -654,7 +656,7 @@ async fn what_changed_meanwhile_stops_the_whole_write() {
         serde_json::from_value(json!({"id": "s1", "workspace": "ops", "name": "fleet", "type": "static", "hosts": [], "interval_seconds": 300, "enabled": false, "created_at": 1, "updated_at": 1})).unwrap();
     let runbooks = [runbook];
     let write = |workspace: ArchiveWorkspace, secrets: &[StoredSecret], sources: &[InventorySource]| {
-        store.apply_archive(&ArchiveChange { workspace, runbooks: &runbooks, secrets, sources, webhooks: &[], webhook_changes: &[], members: &[("nobody".to_string(), crate::model::Role::Admin)] }).unwrap()
+        store.apply_archive(&ArchiveChange { workspace, runbooks: &runbooks, secrets, sources, webhooks: &[], webhook_changes: &[], members: &[("nobody".to_string(), crate::model::Role::Admin)], connections: &[] }).unwrap()
     };
     let nothing_written = || assert!(store.runbook("r1").unwrap().is_none(), "the runbook of a refused write was saved");
     let keep = || ArchiveWorkspace::Keep { slug: "ops" };
@@ -685,7 +687,7 @@ async fn what_changed_meanwhile_stops_the_whole_write() {
 
     // And a runbook that took the slug meanwhile.
     let taken: Runbook = Runbook { id: "r2".into(), ..runbooks[0].clone() };
-    let change = ArchiveChange { workspace: keep(), runbooks: std::slice::from_ref(&taken), secrets: &[secret("LATER", true)], sources: &[], webhooks: &[], webhook_changes: &[], members: &[] };
+    let change = ArchiveChange { workspace: keep(), runbooks: std::slice::from_ref(&taken), secrets: &[secret("LATER", true)], sources: &[], webhooks: &[], webhook_changes: &[], members: &[], connections: &[] };
     assert_eq!(store.apply_archive(&change).unwrap(), Err("A runbook with the slug hello was saved".to_string()));
     assert!(store.secret("ops", "LATER").unwrap().is_none(), "the secret of a refused write was saved");
 }

@@ -98,6 +98,7 @@ fn users_of(st: &AppState, ws: &str, name: &str) -> ApiResult<Vec<String>> {
     if st.store.git_sync(ws)?.is_some_and(|g| g.auth.secret() == Some(name)) {
         users.push("Settings > Git".into());
     }
+    users.extend(crate::connections::using_secret(&st.store, Some(ws), name)?);
     Ok(users)
 }
 

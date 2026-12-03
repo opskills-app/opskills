@@ -49,6 +49,8 @@ struct Users {
     email: bool,
     sign_in: bool,
     storage: bool,
+    /// Plugin connections that name it, as "Settings > Workspace > Connections > name (workspace)".
+    connections: Vec<String>,
 }
 
 impl Users {
@@ -58,7 +60,8 @@ impl Users {
         let email = st.store.email_settings()?.is_some_and(|e| e.password_secret.as_deref() == Some(reference.as_str()));
         let sign_in = st.store.sign_in_settings()?.oidc.is_some_and(|o| o.client_secret == reference);
         let storage = st.store.output_storage()?.s3.is_some_and(|s| s.uses_secret(&reference));
-        Ok(Users { runbooks, email, sign_in, storage })
+        let connections = crate::connections::using_secret(&st.store, None, &reference)?;
+        Ok(Users { runbooks, email, sign_in, storage, connections })
     }
 
     fn describe(&self) -> Vec<String> {
@@ -72,6 +75,7 @@ impl Users {
         if self.sign_in {
             out.push("Settings > Sign-in".into());
         }
+        out.extend(self.connections.iter().cloned());
         out
     }
 }

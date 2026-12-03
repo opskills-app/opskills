@@ -1,6 +1,7 @@
 //! Workspace archives: a workspace as one file, to take to another server or to start a
 //! new workspace from. An archive holds what the workspace is made of (its settings,
-//! runbooks, inventory sources, inbound webhooks, members and the names in its vault),
+//! runbooks, inventory sources, inbound webhooks, members, plugin connections and the
+//! names in its vault),
 //! not its hosts and not its run history. It comes in the way runbook files do: first
 //! as a check that changes nothing, then for real, all of it or none.
 
@@ -24,14 +25,14 @@ use crate::archive::{self, NotOpened};
 use crate::audit::{self, By};
 use crate::model::{
     now_ms, secret_binding, validate_hook_inputs, validate_interval, validate_secret_description, validate_secret_kind, validate_secret_value, validate_slug, validate_source_name, validate_tag_rules,
-    validate_workspace_description, validate_workspace_name, validate_workspace_secret_path, AuditTarget, InventorySource, Role, Secret, StoredSecret, StoredWebhook, Webhook, Workspace, DEFAULT_INTERVAL, MAX_SOURCES,
+    validate_workspace_description, validate_workspace_name, validate_workspace_secret_path, validate_connection_description, validate_connection_name, AuditTarget, Connection, InventorySource, MAX_CONNECTIONS, Role, Secret, StoredSecret, StoredWebhook, Webhook, Workspace, DEFAULT_INTERVAL, MAX_SOURCES,
     SHARED_PREFIX,
 };
 use crate::runbook_file;
 use crate::store::{ArchiveChange, ArchiveWorkspace, WebhookChange};
 use crate::vault::Sealed;
 use crate::web::AppState;
-use crate::workspace_file::{self, Contains, WebhookDoc, INVENTORY_FOLDER, MEMBERS_FILE, RUNBOOKS_FOLDER, SECRETS_FILE, SECRET_VALUES_FILE, WEBHOOKS_FILE, WORKSPACE_FILE};
+use crate::workspace_file::{self, Contains, WebhookDoc, CONNECTIONS_FILE, INVENTORY_FOLDER, MEMBERS_FILE, RUNBOOKS_FOLDER, SECRETS_FILE, SECRET_VALUES_FILE, WEBHOOKS_FILE, WORKSPACE_FILE};
 
 /// The most an import's body can be: the archive, or the archive as base64 in JSON.
 const MAX_IMPORT_BYTES: usize = archive::MAX_PACKED / 3 * 4 + 64 * 1024;
@@ -94,11 +95,15 @@ fn build(st: &AppState, slug: &str, passphrase: Option<&str>) -> ApiResult<Built
     }
     let members: Vec<(String, Role)> = st.store.users()?.into_iter().filter_map(|u| u.workspaces.get(slug).map(|role| (u.name.clone(), *role))).collect();
     let vault = st.store.secrets(slug)?;
+    let connections = st.store.connections(slug)?;
     // The shared secrets the workspace uses are a server's own: the archive names them.
     let mut shared: Vec<String> = runbooks.iter().flat_map(|r| r.secret_paths()).collect();
     for src in &sources {
         shared.extend(secret_refs(&src.kind, src.ssh.as_ref()));
         shared.extend(plugin_secret_refs(st, &src.kind)?);
+    }
+    for c in &connections {
+        shared.extend(c.settings.values().filter(|v| v.starts_with(SHARED_PREFIX)).cloned());
     }
     shared.retain(|r| r.starts_with(SHARED_PREFIX));
 
@@ -114,7 +119,7 @@ fn build(st: &AppState, slug: &str, passphrase: Option<&str>) -> ApiResult<Built
         values = Some(opened);
     }
 
-    let contains = Contains { runbooks: runbooks.len(), inventory_sources: sources.len(), webhooks: hooks.len(), members: members.len(), secrets: vault.len(), secret_values: values.is_some() };
+    let contains = Contains { runbooks: runbooks.len(), inventory_sources: sources.len(), webhooks: hooks.len(), members: members.len(), secrets: vault.len(), connections: connections.len(), secret_values: values.is_some() };
     let mut files: Vec<(String, Vec<u8>)> = vec![
         (archive::MANIFEST.to_string(), workspace_file::manifest(crate::VERSION, &ws, now, &contains).into_bytes()),
         (WORKSPACE_FILE.to_string(), workspace_file::workspace(&ws).into_bytes()),
@@ -131,6 +136,7 @@ fn build(st: &AppState, slug: &str, passphrase: Option<&str>) -> ApiResult<Built
     files.push((WEBHOOKS_FILE.to_string(), workspace_file::webhooks(&hooks).into_bytes()));
     files.push((MEMBERS_FILE.to_string(), workspace_file::members(&members).into_bytes()));
     files.push((SECRETS_FILE.to_string(), workspace_file::secrets(&vault, &shared).into_bytes()));
+    files.push((CONNECTIONS_FILE.to_string(), workspace_file::connections(&connections).into_bytes()));
     let count = values.as_ref().map_or(0, BTreeMap::len);
     if let (Some(passphrase), Some(values)) = (passphrase, &values) {
         files.push((SECRET_VALUES_FILE.to_string(), archive::seal_secret_values(passphrase, values)?.into_bytes()));
@@ -298,6 +304,8 @@ struct ArchiveReport {
     secrets: Vec<Part>,
     /// Shared secrets the workspace uses that this server doesn't have for it.
     shared_secrets: Vec<Part>,
+    /// Plugin connections, known by their name.
+    connections: Vec<Part>,
     /// How many things have a problem.
     refused: usize,
 }
@@ -313,6 +321,13 @@ struct SourcePlan {
     part: Part,
     built: Option<InventorySource>,
     existed: bool,
+}
+
+struct ConnectionPlan {
+    part: Part,
+    built: Option<Connection>,
+    /// The secrets it names.
+    secrets: Vec<String>,
 }
 
 struct WebhookPlan {
@@ -510,7 +525,114 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
     // The vault as it will be: what a runbook or source of the archive may name.
     let mut vault_after: Vec<String> = vault.iter().map(|s| s.name.clone()).collect();
     vault_after.extend(secrets.iter().filter(|s| s.part.action == "create").map(|s| s.part.name.clone()));
-    let given = Given { secrets: &vault_after, any_shared: true };
+    let given = Given { secrets: &vault_after, any_shared: true, connections: None };
+
+    // Plugin connections: known by their name. They come before the sources and runbooks
+    // that use them.
+    let stored_connections = st.store.connections(&slug)?;
+    let mut connections: Vec<ConnectionPlan> = Vec::new();
+    let connection_docs = match text_of(&files, CONNECTIONS_FILE).map(|t| workspace_file::read_connections(&t)) {
+        Some(Ok(docs)) => docs,
+        Some(Err(why)) => {
+            connections.push(ConnectionPlan { part: Part { file: Some(CONNECTIONS_FILE.into()), ..Part::named(CONNECTIONS_FILE) }.refuse(why), built: None, secrets: vec![] });
+            vec![]
+        }
+        None => vec![],
+    };
+    let installed = crate::plugins::installed(st)?;
+    for mut doc in connection_docs {
+        let unbuilt = |part: Part| ConnectionPlan { part, built: None, secrets: vec![] };
+        let part = Part::named(doc.name.trim());
+        let name = match validate_connection_name(&doc.name) {
+            Ok(name) => name,
+            Err(why) => {
+                connections.push(unbuilt(part.refuse(why)));
+                continue;
+            }
+        };
+        if connections.iter().any(|c| c.part.name == name) {
+            connections.push(unbuilt(part.refuse(format!("The archive lists the connection {name} twice."))));
+            continue;
+        }
+        let mut part = part;
+        let description = validate_connection_description(&doc.description).unwrap_or_else(|why| {
+            part.problems.push(why);
+            String::new()
+        });
+        let plugin = doc.plugin.trim().to_string();
+        let old = stored_connections.iter().find(|c| c.name == name);
+        let mut refs: Vec<String> = Vec::new();
+        if let Some(old) = old.filter(|o| o.plugin != plugin) {
+            part.problems.push(format!("This workspace has a connection called {name} for {}, not for {plugin}.", old.plugin));
+        } else {
+            match installed.iter().find(|p| p.manifest.name == plugin) {
+                None => part.problems.push(format!("The plugin {plugin} isn't installed here. A server admin can install it in Settings > Plugins.")),
+                Some(p) => match &p.manifest.connection {
+                    None => part.problems.push(format!("{} {} here has no connections.", p.manifest.title, p.manifest.version)),
+                    Some(spec) => {
+                        if let Err(why) = spec.check_settings(&p.manifest.title, &mut doc.settings) {
+                            part.problems.push(why);
+                        }
+                        refs = spec.secret_settings(&doc.settings).into_iter().map(|(_, r)| r.to_string()).collect();
+                        for reference in refs.iter().filter(|r| !given.covers(r)) {
+                            if let Err(why) = crate::secret_refs::check(&st.store, &slug, reference)? {
+                                part.problems.push(why);
+                            }
+                        }
+                    }
+                },
+            }
+        }
+        if !part.problems.is_empty() {
+            part.action = "refuse";
+            connections.push(unbuilt(part));
+            continue;
+        }
+        let built = Connection {
+            workspace: slug.clone(),
+            name,
+            plugin,
+            description,
+            settings: doc.settings,
+            default: doc.default,
+            created_at: old.map_or(now, |o| o.created_at),
+            updated_at: now,
+            updated_by: Some(user.user.clone()),
+        };
+        // An archive can make a connection the default; it can't take the mark away.
+        let after = |o: &Connection| Connection { default: o.default || built.default, ..built.clone() };
+        match old {
+            Some(o) if o.settings == built.settings && o.description == built.description && (o.default || !built.default) => {
+                part.action = "unchanged";
+                connections.push(ConnectionPlan { part, built: None, secrets: refs });
+            }
+            Some(o) => {
+                part.action = "update";
+                part.diff = Some(runbook_file::diff(&crate::yaml::write(&workspace_file::connection(o)), &crate::yaml::write(&workspace_file::connection(&after(o))))).filter(|d| !d.is_empty());
+                connections.push(ConnectionPlan { part, built: Some(built), secrets: refs });
+            }
+            None => {
+                part.action = "create";
+                connections.push(ConnectionPlan { part, built: Some(built), secrets: refs });
+            }
+        }
+    }
+    let mut room = MAX_CONNECTIONS.saturating_sub(stored_connections.len());
+    for c in connections.iter_mut().filter(|c| c.part.action == "create") {
+        if room == 0 {
+            c.part.action = "refuse";
+            c.part.problems.push(format!("A workspace can have at most {MAX_CONNECTIONS} connections."));
+            c.built = None;
+        } else {
+            room -= 1;
+        }
+    }
+    // The connections as they will be: what the sources and runbooks may use.
+    let mut connections_after = stored_connections.clone();
+    for c in connections.iter().filter_map(|c| c.built.clone()) {
+        crate::model::place(&mut connections_after, c);
+    }
+    let given = Given { secrets: &vault_after, any_shared: true, connections: Some(&connections_after) };
 
     // Inventory sources: each file a source, known by its name.
     let stored_sources: Vec<InventorySource> = st.store.inventory_sources()?.into_iter().filter(|s| s.workspace == slug).collect();
@@ -610,7 +732,7 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
         .filter(|(k, _)| k.starts_with(RUNBOOKS_FOLDER) && (k.ends_with(".yaml") || k.ends_with(".yml")))
         .map(|(k, v)| ImportFile { name: k.clone(), content: String::from_utf8_lossy(v).into_owned() })
         .collect();
-    let options = ImportOptions { check: q.check, enable_schedules: q.enable_schedules, git: None, archive: Some(ArchiveImport { secrets: vault_after.clone() }) };
+    let options = ImportOptions { check: q.check, enable_schedules: q.enable_schedules, git: None, archive: Some(ArchiveImport { secrets: vault_after.clone(), connections: connections_after.clone() }) };
     let mut planned = plan_files(st, &slug, runbook_files, &options)?;
 
     // Inbound webhooks: known by their runbook and their name.
@@ -723,6 +845,7 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
         shared_refs.extend(secret_refs(&s.kind, s.ssh.as_ref()));
         shared_refs.extend(plugin_secret_refs(st, &s.kind)?);
     }
+    shared_refs.extend(connections.iter().flat_map(|c| c.secrets.iter().cloned()));
     shared_refs.retain(|r| r.starts_with(SHARED_PREFIX));
     shared_refs.sort();
     shared_refs.dedup();
@@ -735,7 +858,13 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
 
     let refused = usize::from(workspace.action == "refuse")
         + planned.report.refused
-        + [secrets.iter().map(|s| &s.part).collect::<Vec<_>>(), sources.iter().map(|s| &s.part).collect(), webhooks.iter().map(|w| &w.part).collect(), members.iter().map(|m| &m.part).collect()]
+        + [
+            secrets.iter().map(|s| &s.part).collect::<Vec<_>>(),
+            connections.iter().map(|c| &c.part).collect(),
+            sources.iter().map(|s| &s.part).collect(),
+            webhooks.iter().map(|w| &w.part).collect(),
+            members.iter().map(|m| &m.part).collect(),
+        ]
             .concat()
             .iter()
             .filter(|p| p.action == "refuse")
@@ -808,6 +937,7 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
             }
         }
         let new_sources: Vec<InventorySource> = sources.iter().filter_map(|s| s.built.clone()).collect();
+        let new_connections: Vec<Connection> = connections.iter().filter_map(|c| c.built.clone()).collect();
         let new_members: Vec<(String, Role)> = members.iter().filter(|m| matches!(m.part.action, "add" | "change")).filter_map(|m| m.part.role.map(|role| (m.part.name.clone(), role))).collect();
         let change = ArchiveChange {
             workspace: match &new_ws {
@@ -821,6 +951,7 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
             webhooks: &new_hooks,
             webhook_changes: &hook_changes,
             members: &new_members,
+            connections: &new_connections,
         };
         if let Err(what) = st.store.apply_archive(&change)? {
             return Err(ApiError::new(StatusCode::CONFLICT, format!("{what} while this import ran. Nothing was imported; try again.")));
@@ -853,6 +984,11 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
                 _ => {}
             }
         }
+        for c in connections.iter().filter_map(|c| c.built.as_ref().map(|b| (b, c.part.action))) {
+            let (built, action) = c;
+            let action = if action == "update" { "connection.update" } else { "connection.create" };
+            audit::record(st, &by, Some(&slug), action, Some(AuditTarget::new("connection", &built.name, &built.name)), Some(format!("for {}, from a workspace archive", built.plugin)));
+        }
         for s in &sources {
             let Some(src) = &s.built else { continue };
             let action = if s.existed { "inventory_source.update" } else { "inventory_source.create" };
@@ -875,8 +1011,10 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
         }
         let count = |parts: Vec<&Part>, actions: &[&str]| parts.iter().filter(|p| actions.contains(&p.action)).count();
         let with_values = secrets.iter().filter(|s| s.value.is_some()).count();
+        // Connections are named only when there are some, as most workspaces have none.
+        let connections_said = if new_connections.is_empty() { String::new() } else { format!(", {}", counted(new_connections.len(), "connection", "connections")) };
         let summary = format!(
-            "{from}: {}, {}, {}, {} ({with_values} with a value), {}",
+            "{from}: {}{connections_said}, {}, {}, {} ({with_values} with a value), {}",
             counted(planned.report.created + planned.report.updated, "runbook", "runbooks"),
             counted(count(sources.iter().map(|s| &s.part).collect(), &["create", "update"]), "inventory source", "inventory sources"),
             counted(count(webhooks.iter().map(|w| &w.part).collect(), &["create", "update"]), "webhook", "webhooks"),
@@ -886,7 +1024,7 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
         tracing::info!(workspace = %slug, by = %user.user, new = new_ws.is_some(), "workspace archive imported");
         // An archive that found everything as it has it changed nothing, and the audit
         // log is about changes: a pipeline that imports on every push leaves no row.
-        let changed = new_ws.is_some() || settings_change || !change.runbooks.is_empty() || !new_secrets.is_empty() || !new_sources.is_empty() || !new_hooks.is_empty() || !hook_changes.is_empty() || !new_members.is_empty();
+        let changed = new_ws.is_some() || settings_change || !change.runbooks.is_empty() || !new_secrets.is_empty() || !new_sources.is_empty() || !new_hooks.is_empty() || !hook_changes.is_empty() || !new_members.is_empty() || !new_connections.is_empty();
         if changed {
             audit::record(st, &by, Some(&slug), "workspace.import", ws_target(), Some(summary));
         }
@@ -903,6 +1041,7 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
         members: members.into_iter().map(|m| m.part).collect(),
         secrets: secrets.into_iter().map(|s| s.part).collect(),
         shared_secrets,
+        connections: connections.into_iter().map(|c| c.part).collect(),
         refused,
     };
     if !q.check && !applied {

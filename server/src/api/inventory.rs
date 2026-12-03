@@ -70,10 +70,19 @@ pub(super) fn check_program(user: &CurrentUser, kind: &SourceKind) -> ApiResult<
 /// A plugin source: the plugin is installed, and its settings fit its manifest. Workspace
 /// Admins may use any installed plugin: a server admin vetted it when installing it.
 pub(super) fn check_plugin(st: &AppState, ws: &str, kind: &mut SourceKind, given: &Given) -> ApiResult<()> {
-    let SourceKind::Plugin { plugin, source, settings } = kind else { return Ok(()) };
+    let SourceKind::Plugin { plugin, source, settings, connection } = kind else { return Ok(()) };
     let p = crate::plugins::find(st, plugin)?.ok_or_else(|| bad(format!("The plugin {plugin} isn't installed. A server admin can install it in Settings > Plugins.")))?;
     let item = p.manifest.inventory(source.as_deref()).map_err(bad)?;
     item.check_settings(&p.manifest.title, settings, false).map_err(bad)?;
+    let stored;
+    let connections = match given.connections {
+        Some(c) => c,
+        None => {
+            stored = st.store.connections(ws)?;
+            &stored
+        }
+    };
+    crate::connections::resolve(connections, &p.manifest, connection.as_deref()).map_err(bad)?;
     for (key, reference) in item.secret_settings(settings) {
         if given.covers(reference) {
             continue;
@@ -100,7 +109,7 @@ pub(super) fn secret_refs(kind: &SourceKind, ssh: Option<&SourceSsh>) -> Vec<Str
 
 /// The secrets a plugin source's settings name; none when its plugin isn't installed.
 pub(super) fn plugin_secret_refs(st: &AppState, kind: &SourceKind) -> ApiResult<Vec<String>> {
-    let SourceKind::Plugin { plugin, source, settings } = kind else { return Ok(vec![]) };
+    let SourceKind::Plugin { plugin, source, settings, .. } = kind else { return Ok(vec![]) };
     Ok(crate::plugins::find(st, plugin)?
         .and_then(|p| p.manifest.inventory(source.as_deref()).ok())
         .map(|item| item.secret_settings(settings).into_iter().map(|(_, reference)| reference.to_string()).collect())

@@ -1462,6 +1462,20 @@ impl Executor {
                 filled.insert(s.key.clone(), v);
             }
         }
+        // The settings of the connection it uses, if the plugin has connections: the one
+        // it names, or the plugin's default, as the workspace has it now.
+        let workspace = sh.run.lock().unwrap().workspace.clone();
+        let (connection, connection_values) = match crate::connections::given(&self.store, &self.vault, &workspace, manifest, plugin.connection.as_deref()) {
+            Ok((name, values, hidden)) => {
+                let mut sink = sh.sink.lock().unwrap();
+                for v in hidden.iter().filter(|v| !v.is_empty()) {
+                    sink.add_mask(v);
+                }
+                (name, values)
+            }
+            Err(why) => return JobEnd::not_run(why),
+        };
+        filled.extend(connection_values);
         if let Err(err) = std::fs::create_dir_all(home) {
             return JobEnd::not_run(format!("Could not create the working directory: {err}"));
         }
@@ -1496,6 +1510,9 @@ impl Executor {
         env.push(("OPSKILLS_STEP".into(), number.to_string()));
         env.push(("OPSKILLS_STEP_ID".into(), step.id.clone()));
         env.push(("OPSKILLS_ATTEMPT".into(), attempt.to_string()));
+        if let Some(name) = &connection {
+            env.push(("OPSKILLS_CONNECTION".into(), name.clone()));
+        }
         env.extend(filled.iter().map(|(k, v)| (format!("OPSKILLS_CONFIG_{k}"), v.clone())));
         let mut document = serde_json::json!({
             "format": 1,
@@ -1504,6 +1521,9 @@ impl Executor {
             "hosts": hosts.iter().map(|h| host_document(h)).collect::<Vec<_>>(),
             "settings": filled,
         });
+        if let Some(name) = &connection {
+            document["connection"] = name.clone().into();
+        }
         if item.bridge {
             // Every host its token covers: the step's own, and more when the step says so.
             document["reach"] = reach.iter().map(host_document).collect::<Vec<_>>().into();

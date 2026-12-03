@@ -53,6 +53,8 @@ pub(super) struct Given<'a> {
     pub secrets: &'a [String],
     /// Shared secrets aren't looked for: whoever asks reports the missing ones itself.
     pub any_shared: bool,
+    /// The workspace's plugin connections as they will be; as they are when left out.
+    pub connections: Option<&'a [crate::model::Connection]>,
 }
 
 impl Given<'_> {
@@ -66,7 +68,7 @@ impl Given<'_> {
 /// its secrets are there for the workspace, and that its hosts exist in it.
 pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored: Option<&Runbook>, given: &Given) -> ApiResult<RunbookInput> {
     let mut input = input.validate_against(stored).map_err(|msg| ApiError::new(StatusCode::BAD_REQUEST, msg))?;
-    check_plugin_steps(st, ws, &mut input)?;
+    check_plugin_steps(st, ws, &mut input, given)?;
     // Every secret a reference can stand for must be there for this workspace, for
     // every choice of the inputs that pick its folders.
     for reference in &input.secrets {
@@ -107,11 +109,19 @@ pub(super) fn checked_input(st: &AppState, ws: &str, input: RunbookInput, stored
 /// settings fit what its manifest says, and a secret setting names one of the runbook's
 /// own secrets. Any Editor may use any installed plugin: a server admin vetted it when
 /// installing it.
-fn check_plugin_steps(st: &AppState, ws: &str, input: &mut RunbookInput) -> ApiResult<()> {
+fn check_plugin_steps(st: &AppState, ws: &str, input: &mut RunbookInput, given: &Given) -> ApiResult<()> {
     if !input.steps.iter().any(|s| s.plugin.is_some()) {
         return Ok(());
     }
     let installed = crate::plugins::installed(st)?;
+    let stored;
+    let connections = match given.connections {
+        Some(c) => c,
+        None => {
+            stored = st.store.connections(ws)?;
+            &stored
+        }
+    };
     for (i, step) in input.steps.iter_mut().enumerate() {
         let Some(plugin) = step.plugin.as_mut() else { continue };
         let n = i + 1;
@@ -128,6 +138,8 @@ fn check_plugin_steps(st: &AppState, ws: &str, input: &mut RunbookInput) -> ApiR
             })
         })?;
         item.check_settings(&p.manifest.title, &mut plugin.settings, true).map_err(|e| bad(format!("Step {n}: {e}")))?;
+        // The connection it names, or the plugin's default, must be there.
+        crate::connections::resolve(connections, &p.manifest, plugin.connection.as_deref()).map_err(|e| bad(format!("Step {n}: {e}")))?;
         // Where the plugin's program runs: here, or on an enrolled host of the workspace.
         if let Some(on) = &plugin.on {
             let host = crate::inventory::workspace_hosts(st, ws)?.into_iter().find(|h| &h.host.id == on);

@@ -50,6 +50,7 @@ mod git_sync;
 mod workspace_archives;
 mod files;
 mod templates;
+mod connections;
 
 struct TestServer {
     app: Router,
