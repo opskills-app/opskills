@@ -313,7 +313,7 @@ export interface Schedule {
 
 export type NotifyEvent = "started" | "succeeded" | "failed" | "slow" | "waiting";
 
-/** Tell people about runs: by email, or with a JSON POST to a webhook URL. */
+/** Tell people about runs: by email, with a JSON POST to a webhook URL, or through a plugin. */
 export interface Notification {
   id: string;
   on: NotifyEvent[];
@@ -325,7 +325,19 @@ export interface Notification {
   auth?: WebhookAuth;
   /** A JSON body to send instead of the default one, with {{ ... }} placeholders. */
   body?: string;
+  /** Or one of a plugin's notifications. */
+  plugin?: PluginNotify;
   enabled: boolean;
+}
+
+/** A notification a plugin sends: which one, its connection and its settings. */
+export interface PluginNotify {
+  name: string;
+  notify: string;
+  /** Left out, the plugin's default connection. */
+  connection?: string;
+  /** Text values may use the placeholders a custom body can; a secret setting names one of the runbook's secrets. */
+  settings?: Record<string, string>;
 }
 
 export type WebhookAuth = { type: "bearer"; secret: string } | { type: "basic"; username: string; secret: string };
@@ -374,6 +386,8 @@ export interface Notice {
   target: string;
   ok: boolean;
   error?: string;
+  /** What a plugin said it did, like "Created ACME-123". */
+  message?: string;
 }
 
 export interface ScheduleStatus {
@@ -579,9 +593,9 @@ export interface PluginSettingDef {
   help?: string;
 }
 
-/** One thing a plugin provides: an inventory source or a runbook step. */
+/** One thing a plugin provides: an inventory source, a runbook step or a notification. */
 export interface Provided {
-  type: "inventory" | "step";
+  type: "inventory" | "step" | "notification";
   name: string;
   title: string;
   description?: string;
@@ -693,6 +707,17 @@ export interface StepPlugin {
   connection?: ConnectionSpec | null;
 }
 
+/** An installed plugin that sends notifications, for the runbook editor. */
+export interface NotificationPlugin {
+  name: string;
+  title: string;
+  version: string;
+  description: string;
+  homepage?: string | null;
+  notifications: Provided[];
+  connection?: ConnectionSpec | null;
+}
+
 export interface InstalledPlugin {
   name: string;
   title: string;
@@ -706,7 +731,7 @@ export interface InstalledPlugin {
   installed_by: string | null;
   /** The inventory sources and runbooks that use it. */
   used_by: { workspace: string; source?: string; runbook?: string }[];
-  provides: { type: "inventory" | "step"; name: string; title: string }[];
+  provides: { type: "inventory" | "step" | "notification"; name: string; title: string }[];
   /** The workspaces' connections for it, as "name (workspace)". */
   connections?: string[];
   /** A newer catalog version that runs on this server. */
@@ -1489,7 +1514,8 @@ export const api = {
   emailSettings: () => request<{ source: EmailSource; settings: EmailSettings | null }>("GET", "/settings/email"),
   saveEmailSettings: (s: EmailSettings) => request<{ source: EmailSource; settings: EmailSettings }>("PUT", "/settings/email", s),
   deleteEmailSettings: () => request<void>("DELETE", "/settings/email"),
-  testNotification: (target: { email?: string[]; webhook?: string; headers?: Notification["headers"]; auth?: WebhookAuth; body?: string }) => request<{ sent: boolean; target: string }>("POST", "/notifications/test", target),
+  testNotification: (target: { email?: string[]; webhook?: string; headers?: Notification["headers"]; auth?: WebhookAuth; body?: string; plugin?: PluginNotify; inputs?: Record<string, string> }) =>
+    request<{ sent: boolean; target: string; message?: string | null }>("POST", "/notifications/test", target),
   runNotices: (runId: string) => request<Notice[]>("GET", `/runs/${encodeURIComponent(runId)}/notifications`),
   scheduleStatus: (runbookId: string) => request<ScheduleStatus[]>("GET", `/runbooks/${encodeURIComponent(runbookId)}/schedules`),
   previewSchedule: (cron: string, timezone: string) => request<{ next: number[] }>("POST", "/schedules/preview", { cron, timezone }),
@@ -1577,6 +1603,7 @@ export const api = {
   plugins: (refresh = false) => request<PluginsOverview>("GET", refresh ? "/plugins?refresh=true" : "/plugins"),
   availablePlugins: () => request<AvailablePlugin[]>("GET", "/plugins/available"),
   stepPlugins: () => request<StepPlugin[]>("GET", "/plugins/steps"),
+  notificationPlugins: () => request<NotificationPlugin[]>("GET", "/plugins/notifications"),
   connections: () => request<Connection[]>("GET", "/connections"),
   createConnection: (c: ConnectionInput) => request<Connection>("POST", "/connections", c),
   updateConnection: (name: string, c: ConnectionInput) => request<Connection>("PUT", `/connections/${encodeURIComponent(name)}`, c),

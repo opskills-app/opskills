@@ -74,7 +74,7 @@ export function PluginsCard() {
     <Card className="mb-4">
       <CardHeader
         title="Plugins"
-        hint="Programs that add to OpSkills: inventory sources, like one for a cloud provider, and steps for runbooks, like Ansible. Only server admins install them; workspace Admins then use them in inventory sources, and Editors in runbook steps."
+        hint="Programs that add to OpSkills: inventory sources, like one for a cloud provider, steps for runbooks, like Ansible, and notifications. Only server admins install them; workspace Admins then use them in inventory sources, and Editors in runbook steps and notifications."
         action={
           <span className="flex gap-2">
             <Button onClick={() => fileInput.current?.click()} disabled={busy !== null} title="Install a plugin file (.tar.gz), for servers without internet access or your own plugins">
@@ -130,7 +130,7 @@ export function PluginsCard() {
                       </span>
                       {(p.provides ?? []).length > 1 && (
                         <span className="mt-0.5 block text-xs text-muted">
-                          Provides {(p.provides ?? []).map((i) => `${i.title} (${i.type === "step" ? "step" : "inventory source"})`).join(", ")}
+                          Provides {(p.provides ?? []).map((i) => `${i.title} (${i.type === "step" ? "step" : i.type === "notification" ? "notification" : "inventory source"})`).join(", ")}
                         </span>
                       )}
                       <span className="mt-0.5 block text-xs text-muted">{p.used_by.length ? `Used by ${p.used_by.map((u) => `${u.runbook ? `the runbook ${u.runbook}` : u.source} (${u.workspace})`).join(", ")}` : "Not used yet"}</span>
