@@ -195,6 +195,10 @@ pub enum SourceKind {
         source: Option<String>,
         #[serde(default)]
         settings: BTreeMap<String, String>,
+        /// For a plugin with connections: the workspace's connection it uses, by name.
+        /// Left out, it uses the plugin's default connection.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connection: Option<String>,
     },
 }
 
@@ -259,12 +263,16 @@ impl SourceKind {
                 }
             }
             // Checked against the plugin's manifest by the API, which has it.
-            SourceKind::Plugin { plugin, source, settings } => {
+            SourceKind::Plugin { plugin, source, settings, connection } => {
                 *plugin = plugin.trim().to_string();
                 super::validate_plugin_name(plugin)?;
                 *source = source.take().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
                 if let Some(s) = source {
                     super::validate_plugin_name(s)?;
+                }
+                *connection = connection.take().map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+                if let Some(c) = connection {
+                    super::validate_connection_name(c)?;
                 }
                 if settings.len() > 50 {
                     return Err("At most 50 settings.".into());
@@ -316,7 +324,7 @@ pub fn check_source_fields(v: &serde_json::Value) -> Result<(), String> {
         Some("static") => &["hosts"],
         Some("url") => &["url", "header", "secret"],
         Some("program") => &["command", "args", "config", "secrets"],
-        Some("plugin") => &["plugin", "source", "settings"],
+        Some("plugin") => &["plugin", "source", "settings", "connection"],
         Some(other) => return Err(format!("{other:?} is not a source type. Use static, url, program or plugin.")),
         None => return Err("Give the source's type: static, url, program or plugin.".into()),
     };

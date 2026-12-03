@@ -117,6 +117,46 @@ pub struct PluginManifest {
     pub settings: Vec<PluginSetting>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub provides: Vec<Provides>,
+    /// Where and as whom the plugin works (a site's address and a token), saved once per
+    /// workspace as named connections that its steps and sources use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<ConnectionSpec>,
+}
+
+/// A plugin's `[connection]`: the settings a connection of it holds. A workspace's Admins
+/// save connections by name, and each step or source of the plugin uses one: the one it
+/// names, or the plugin's default. Its program gets the connection's settings as
+/// `OPSKILLS_CONFIG_<KEY>`, beside the step's or source's own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionSpec {
+    /// What a connection of it is, like "Jira site". "Connection" when left out.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub description: String,
+    /// Arguments that make the program check a connection and exit: 0 when it works,
+    /// with its last line of output saying so. Left out, connections can't be checked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub check: Vec<String>,
+    #[serde(default)]
+    pub settings: Vec<PluginSetting>,
+}
+
+impl ConnectionSpec {
+    /// What a connection of it is called, for messages and forms.
+    pub fn what(&self) -> &str {
+        if self.title.trim().is_empty() { "Connection" } else { self.title.trim() }
+    }
+
+    /// Check a connection's settings, as for a source: no `{{ ... }}` references.
+    pub fn check_settings(&self, title: &str, settings: &mut BTreeMap<String, String>) -> Result<(), String> {
+        check_values(title, &self.settings, settings, false)
+    }
+
+    /// Settings that are vault secrets: (key, reference).
+    pub fn secret_settings<'a>(&self, settings: &'a BTreeMap<String, String>) -> Vec<(&str, &'a str)> {
+        secret_values(&self.settings, settings)
+    }
 }
 
 pub const MANIFEST_FILE: &str = "opskills-plugin.toml";
@@ -207,6 +247,32 @@ impl PluginManifest {
                 }
             }
         }
+        if let Some(c) = &self.connection {
+            let what = format!("{} ([connection])", self.name);
+            if c.title.chars().count() > 80 || c.description.chars().count() > 500 {
+                return Err(format!("{what}: a title of at most 80 characters and a description of at most 500."));
+            }
+            if c.check.len() > 20 || c.check.iter().any(|a| a.is_empty() || a.len() > 200 || a.contains('\0')) {
+                return Err(format!("{what}: check takes at most 20 arguments of 1 to 200 characters."));
+            }
+            if c.settings.is_empty() || c.settings.len() > 30 {
+                return Err(format!("{what}: a connection has 1 to 30 settings."));
+            }
+            let mut seen = Vec::new();
+            for s in &c.settings {
+                if !setting_key_ok(&s.key) || seen.contains(&&s.key) {
+                    return Err(format!("{what}: setting key {:?} must be unique, in uppercase letters, digits and underscores.", s.key));
+                }
+                seen.push(&s.key);
+                if s.kind == SettingKind::Choice && (s.choices.is_empty() || s.default.as_ref().is_some_and(|d| !s.choices.contains(d))) {
+                    return Err(format!("{what}: setting {} needs choices that include its default.", s.key));
+                }
+                // Both reach the program as OPSKILLS_CONFIG_<KEY>: one name, one meaning.
+                if let Some(item) = items.iter().find(|i| i.settings.iter().any(|o| o.key == s.key)) {
+                    return Err(format!("{what}: setting {} is a setting of {} too. A connection's keys are its own.", s.key, item.name));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -265,59 +331,71 @@ impl Provides {
     /// `title` names the plugin in messages. With `references`, text values may hold
     /// `{{ ... }}` references (a step's settings), so numbers aren't checked when they do.
     pub fn check_settings(&self, title: &str, settings: &mut BTreeMap<String, String>, references: bool) -> Result<(), String> {
-        settings.retain(|k, v| {
-            // A block keeps its line breaks and indentation as written.
-            if !self.settings.iter().any(|s| &s.key == k && s.kind == SettingKind::Block) {
-                *v = v.trim().to_string();
-            }
-            !v.trim().is_empty()
-        });
-        for k in settings.keys() {
-            if !self.settings.iter().any(|s| &s.key == k) {
-                return Err(format!("{title} has no setting {k}."));
-            }
-        }
-        for s in &self.settings {
-            let v = settings.get(&s.key);
-            if s.required && v.is_none() && s.default.is_none() {
-                return Err(format!("{title}: set {}.", s.label));
-            }
-            let Some(v) = v else { continue };
-            let longest = if s.kind == SettingKind::Block { MAX_BLOCK_VALUE } else { MAX_SETTING_VALUE };
-            let many_lines = matches!(s.kind, SettingKind::Text | SettingKind::Block);
-            if v.chars().count() > longest || v.contains('\0') || (!many_lines && v.contains(['\n', '\r'])) {
-                return Err(format!("{title}: {} is too long or has characters it can't take.", s.label));
-            }
-            let filled_later = references && v.contains("{{");
-            let ok = match s.kind {
-                SettingKind::Text | SettingKind::List | SettingKind::Block => true,
-                SettingKind::Number => filled_later || v.parse::<f64>().is_ok(),
-                SettingKind::Boolean => v == "true" || v == "false",
-                SettingKind::Choice => s.choices.contains(v),
-                SettingKind::Secret => super::SecretRef::parse(v).is_ok(),
-            };
-            if !ok {
-                let what = match s.kind {
-                    SettingKind::Number => "a number".to_string(),
-                    SettingKind::Boolean => "true or false".to_string(),
-                    SettingKind::Choice => format!("one of {}", s.choices.join(", ")),
-                    _ => "a vault secret's name".to_string(),
-                };
-                return Err(format!("{title}: {} must be {what}.", s.label));
-            }
-        }
-        Ok(())
+        check_values(title, &self.settings, settings, references)
     }
 
     /// Settings that are vault secrets: (key, reference).
     pub fn secret_settings<'a>(&self, settings: &'a BTreeMap<String, String>) -> Vec<(&str, &'a str)> {
-        self.settings.iter().filter(|s| s.kind == SettingKind::Secret).filter_map(|s| settings.get(&s.key).map(|v| (s.key.as_str(), v.as_str()))).collect()
+        secret_values(&self.settings, settings)
     }
 
     /// Whether a setting's value can hold `{{ ... }}` references in a step.
     pub fn takes_references(kind: SettingKind) -> bool {
         matches!(kind, SettingKind::Text | SettingKind::List | SettingKind::Block | SettingKind::Number)
     }
+}
+
+/// Check the values given for the settings `defs` describe: known keys only, required
+/// ones set, values of the right kind. Secret settings hold vault references. Empty values
+/// go. `title` names the plugin in messages. With `references`, text values may hold
+/// `{{ ... }}` references (a step's settings), so numbers aren't checked when they do.
+fn check_values(title: &str, defs: &[PluginSetting], settings: &mut BTreeMap<String, String>, references: bool) -> Result<(), String> {
+    settings.retain(|k, v| {
+        // A block keeps its line breaks and indentation as written.
+        if !defs.iter().any(|s| &s.key == k && s.kind == SettingKind::Block) {
+            *v = v.trim().to_string();
+        }
+        !v.trim().is_empty()
+    });
+    for k in settings.keys() {
+        if !defs.iter().any(|s| &s.key == k) {
+            return Err(format!("{title} has no setting {k}."));
+        }
+    }
+    for s in defs {
+        let v = settings.get(&s.key);
+        if s.required && v.is_none() && s.default.is_none() {
+            return Err(format!("{title}: set {}.", s.label));
+        }
+        let Some(v) = v else { continue };
+        let longest = if s.kind == SettingKind::Block { MAX_BLOCK_VALUE } else { MAX_SETTING_VALUE };
+        let many_lines = matches!(s.kind, SettingKind::Text | SettingKind::Block);
+        if v.chars().count() > longest || v.contains('\0') || (!many_lines && v.contains(['\n', '\r'])) {
+            return Err(format!("{title}: {} is too long or has characters it can't take.", s.label));
+        }
+        let filled_later = references && v.contains("{{");
+        let ok = match s.kind {
+            SettingKind::Text | SettingKind::List | SettingKind::Block => true,
+            SettingKind::Number => filled_later || v.parse::<f64>().is_ok(),
+            SettingKind::Boolean => v == "true" || v == "false",
+            SettingKind::Choice => s.choices.contains(v),
+            SettingKind::Secret => super::SecretRef::parse(v).is_ok(),
+        };
+        if !ok {
+            let what = match s.kind {
+                SettingKind::Number => "a number".to_string(),
+                SettingKind::Boolean => "true or false".to_string(),
+                SettingKind::Choice => format!("one of {}", s.choices.join(", ")),
+                _ => "a vault secret's name".to_string(),
+            };
+            return Err(format!("{title}: {} must be {what}.", s.label));
+        }
+    }
+    Ok(())
+}
+
+fn secret_values<'a, 'd>(defs: &'d [PluginSetting], settings: &'a BTreeMap<String, String>) -> Vec<(&'d str, &'a str)> {
+    defs.iter().filter(|s| s.kind == SettingKind::Secret).filter_map(|s| settings.get(&s.key).map(|v| (s.key.as_str(), v.as_str()))).collect()
 }
 
 /// Where an installed plugin came from.

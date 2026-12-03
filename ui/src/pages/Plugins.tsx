@@ -134,6 +134,7 @@ export function PluginsCard() {
                         </span>
                       )}
                       <span className="mt-0.5 block text-xs text-muted">{p.used_by.length ? `Used by ${p.used_by.map((u) => `${u.runbook ? `the runbook ${u.runbook}` : u.source} (${u.workspace})`).join(", ")}` : "Not used yet"}</span>
+                      {(p.connections ?? []).length > 0 && <span className="mt-0.5 block text-xs text-muted">Connections: {(p.connections ?? []).join(", ")}</span>}
                     </span>
                     <span className="col-span-2 flex items-center justify-end gap-1 sm:col-span-1">
                       {p.update && (

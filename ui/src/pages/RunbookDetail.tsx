@@ -169,6 +169,7 @@ function StepBody({ step, plugins, hosts }: { step: Step; plugins?: StepPlugin[]
           <span className="text-xs text-muted">
             {owner ? `${p.name} ${owner.version}, on ${p.on ? (hostName(p.on) ?? "a host that is gone") : "the OpSkills server"}` : "this plugin isn't installed"}
             {item?.scope === "group" ? ", once for the hosts that go together" : ""}
+            {p.connection ? `, connection ${p.connection}` : owner?.connection ? ", the default connection" : ""}
             {p.all_hosts ? ", can reach every host of the workspace" : ""}
           </span>
         </p>

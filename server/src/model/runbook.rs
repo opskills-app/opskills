@@ -288,6 +288,10 @@ pub struct PluginStep {
     /// OpSkills server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on: Option<String>,
+    /// For a plugin with connections: the workspace's connection it uses, by name. Left
+    /// out, it uses the plugin's default connection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection: Option<String>,
 }
 
 impl PluginStep {
@@ -302,6 +306,10 @@ impl PluginStep {
         self.on = self.on.take().map(|h| h.trim().to_string()).filter(|h| !h.is_empty());
         if self.on.as_ref().is_some_and(|h| h.chars().count() > 100 || h.chars().any(char::is_control)) {
             return Err("the host to run the plugin on isn't a host's id.".into());
+        }
+        self.connection = self.connection.take().map(|c| c.trim().to_string()).filter(|c| !c.is_empty());
+        if let Some(c) = &self.connection {
+            super::validate_connection_name(c)?;
         }
         if self.settings.len() > 50 {
             return Err("a plugin step takes at most 50 settings.".into());

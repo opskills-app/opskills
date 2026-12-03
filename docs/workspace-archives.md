@@ -40,6 +40,7 @@ shop/
   webhooks.yaml           inbound webhooks: their runbook, name and input mapping
   members.yaml            who is a member, and their role
   secrets.yaml            the names in the vault, and the shared secrets it uses
+  connections.yaml        plugin connections: their plugin and settings, secrets by name
   secrets.enc             only when asked for: the vault's values, encrypted
 ```
 
@@ -52,6 +53,7 @@ shop/
 | Members: account names and roles | The accounts themselves: passwords, emails, API tokens |
 | The vault's names, kinds and descriptions | The vault's values, unless a server admin [asks for them](#with-the-vaults-values) |
 | The names of the shared secrets the workspace uses | Shared secrets themselves: they are the server's |
+| [Plugin connections](plugins.md#connections): their plugin, settings and which is the default, with secrets by name | The plugins: a server admin installs them on the other server |
 | | The [Git connection](git-sync.md), a [pause](maintenance.md), the audit log |
 
 Nothing in an archive was made up by a server: no ids, no times, no state. The same
@@ -304,6 +306,24 @@ secrets:
 shared:
   - shared/chat/TOKEN
 ```
+
+```yaml
+# connections.yaml
+opskills: connections/v1
+connections:
+  - name: acme-desk-prod
+    plugin: acme-desk
+    description: Acme's help desk
+    default: true
+    settings:
+      SITE: https://desk.acme.example
+      TOKEN: desk/TOKEN
+```
+
+A connection is known by its name. Its plugin must be installed on the server it goes
+to, and the secrets it names must be in the vault or arrive with the archive. An archive
+can make a connection the default; it doesn't take the mark from one. Archives from
+before 0.41.0 have no `connections.yaml`, which leaves connections alone.
 
 Runbook files are described in [Runbooks as files](runbook-files.md#the-format).
 

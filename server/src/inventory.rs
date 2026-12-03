@@ -109,7 +109,7 @@ pub fn fetch(st: &AppState, src: &InventorySource) -> Result<Vec<SourceHost>, St
             let out = run_program(cmd).map_err(|e| scrub(format!("{command}: {e}")))?;
             parse_hosts_document(&out).map_err(scrub)
         }
-        SourceKind::Plugin { plugin, source, settings } => {
+        SourceKind::Plugin { plugin, source, settings, connection } => {
             let p = crate::plugins::find(st, plugin)
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("The plugin {plugin} isn't installed. A server admin can install it in Settings > Plugins."))?;
@@ -117,7 +117,12 @@ pub fn fetch(st: &AppState, src: &InventorySource) -> Result<Vec<SourceHost>, St
             let item = p.manifest.inventory(source.as_deref()).map_err(|e| format!("{e} Edit the source."))?;
             let mut checked = settings.clone();
             item.check_settings(&p.manifest.title, &mut checked, false).map_err(|e| format!("{e} Edit the source."))?;
-            let (env, hidden) = crate::plugins::run_env(st, &p, &item, &src.workspace, &src.name, &checked)?;
+            let (mut env, mut hidden) = crate::plugins::run_env(st, &p, &item, &src.workspace, &src.name, &checked)?;
+            // And the settings of its connection, if the plugin has connections.
+            let (used, values, secret) = crate::connections::given(&st.store, &st.vault, &src.workspace, &p.manifest, connection.as_deref())?;
+            env.extend(used.map(|name| ("OPSKILLS_CONNECTION".to_string(), name)));
+            env.extend(values.into_iter().map(|(k, v)| (format!("OPSKILLS_CONFIG_{k}"), v)));
+            hidden.extend(secret);
             let mut cmd = Command::new(p.executable());
             cmd.args(&item.args).current_dir(&p.dir).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
             for k in ["PATH", "LANG", "HOME", "TMPDIR"] {
@@ -144,7 +149,7 @@ fn host_of(url: &str) -> String {
 }
 
 /// Run a program with a time limit; its standard output, or why it failed.
-fn run_program(mut cmd: Command) -> Result<Vec<u8>, String> {
+pub(crate) fn run_program(mut cmd: Command) -> Result<Vec<u8>, String> {
     let mut child = cmd.spawn().map_err(|e| format!("couldn't start: {e}"))?;
     let mut stdout = child.stdout.take().expect("piped");
     let mut stderr = child.stderr.take().expect("piped");

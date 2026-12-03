@@ -26,7 +26,7 @@ export interface SettingsSection {
 
 export const SETTINGS_GROUPS: SettingsGroup[] = [
   { id: "account", title: "Account", hint: "Your own password and API tokens." },
-  { id: "workspace", title: "Workspace", hint: "This workspace: its name, pausing it, runbooks from Git, how long it keeps runs, and its archive." },
+  { id: "workspace", title: "Workspace", hint: "This workspace: its name, pausing it, runbooks from Git, plugin connections, how long it keeps runs, and its archive." },
   { id: "members", title: "Members", hint: "Who is in this workspace, and what each role can do." },
   { id: "server", title: "Server", hint: "For the whole server: maintenance, workspaces, email, and where runs and their output are kept.", server: true },
   { id: "access", title: "Users and sign-in", hint: "Everyone who can sign in to this server, their tokens, and single sign-on.", server: true },
@@ -40,6 +40,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "workspace", group: "workspace", title: "Workspace name and description", words: "rename name description id this workspace", needs: "anyone" },
   { id: "pause", group: "workspace", title: "Pause this workspace", words: "pause freeze stop hold new runs incident change resume lift", needs: "admin" },
   { id: "git", group: "workspace", title: "Git", words: "runbooks from git repository sync deploy key branch apply webhook", needs: "admin" },
+  { id: "connections", group: "workspace", title: "Connections", words: "plugin connection jira servicenow site instance token account sign-in default saved settings credentials", needs: "anyone" },
   { id: "run-history", group: "workspace", title: "Run history", words: "retention keep runs output days delete old history cleanup", needs: "admin" },
   { id: "archive", group: "workspace", title: "Workspace archive", words: "export import download move backup copy another server file passphrase", needs: "admin" },
 

@@ -3,6 +3,7 @@ import { Database, Globe, KeyRound, PackageCheck, Pencil, Plug, Plus, RefreshCw,
 import { api, useData, type AvailablePlugin, type Host, type InventorySource, type PluginSettingDef, type SourceHost, type SourceInput, type TagRule } from "../api";
 import { timeAgo } from "../format";
 import { Badge, Button, Card, CardHeader, cx, ErrorNote, Modal, Tag } from "../components/ui";
+import { ConnectionPicker } from "../components/Connections";
 import { useIsServerAdmin } from "../session";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
@@ -29,6 +30,8 @@ interface PluginChoice {
   description: string;
   homepage?: string | null;
   settings: PluginSettingDef[];
+  /** The plugin takes its site and sign-in from a connection of the workspace. */
+  hasConnection: boolean;
 }
 
 function pluginChoices(plugins: AvailablePlugin[]): PluginChoice[] {
@@ -44,6 +47,7 @@ function pluginChoices(plugins: AvailablePlugin[]): PluginChoice[] {
       description: i.description || p.description,
       homepage: p.homepage,
       settings: i.settings,
+      hasConnection: !!p.connection,
     }));
   });
 }
@@ -134,6 +138,8 @@ function SourceEditor({ source, plugins: installed, onClose, onSaved }: { source
   const serverAdmin = useIsServerAdmin();
   const [plugin, setPlugin] = useState(savedKey ?? plugins[0]?.key ?? "");
   const [pluginSettings, setPluginSettings] = useState<Record<string, string>>(source?.type === "plugin" ? (source.settings ?? {}) : {});
+  const [connection, setConnection] = useState<string | undefined>(source?.type === "plugin" ? (source.connection ?? undefined) : undefined);
+  const connections = useData(() => api.connections(), []);
   const chosen = plugins.find((p) => p.key === plugin);
   const [kind, setKind] = useState<Kind>(source?.type ?? "static");
   const [name, setName] = useState(source?.name ?? "");
@@ -187,7 +193,8 @@ function SourceEditor({ source, plugins: installed, onClose, onSaved }: { source
     if (kind === "plugin") {
       if (!plugin) throw new Error("Choose a plugin. Server admins install them in Settings > Plugins.");
       const settings = Object.fromEntries(Object.entries(pluginSettings).filter(([, v]) => v.trim() !== ""));
-      return { ...common, type: "plugin", plugin: chosen?.plugin ?? saved?.plugin ?? plugin, ...(chosen?.source ? { source: chosen.source } : saved?.source ? { source: saved.source } : {}), settings };
+      const named = chosen?.hasConnection && connection ? { connection } : {};
+      return { ...common, type: "plugin", plugin: chosen?.plugin ?? saved?.plugin ?? plugin, ...(chosen?.source ? { source: chosen.source } : saved?.source ? { source: saved.source } : {}), settings, ...named };
     }
     return {
       ...common,
@@ -319,7 +326,12 @@ function SourceEditor({ source, plugins: installed, onClose, onSaved }: { source
                 <label className={label} htmlFor="src-plugin">
                   Plugin
                 </label>
-                <select id="src-plugin" value={plugin} disabled={!!source} onChange={(e) => setPlugin(e.target.value)} className={`mt-2 ${field}`}>
+                <select id="src-plugin" value={plugin} disabled={!!source} onChange={(e) => {
+                    setPlugin(e.target.value);
+                    setConnection(undefined);
+                  }}
+                  className={`mt-2 ${field}`}
+                >
                   {plugins.map((p) => (
                     <option key={p.key} value={p.key}>
                       {p.title} {p.version}
@@ -339,6 +351,9 @@ function SourceEditor({ source, plugins: installed, onClose, onSaved }: { source
               </div>
             )}
             {source?.type === "plugin" && !chosen && <ErrorNote>The plugin {source.plugin} isn't installed any more. A server admin can install it in Settings &gt; Plugins.</ErrorNote>}
+            {chosen?.hasConnection && (
+              <ConnectionPicker id="src-connection" plugin={chosen.plugin} title={chosen.title} value={connection} connections={connections.data} onChange={setConnection} />
+            )}
             {chosen && (
               <div className="grid gap-4 sm:grid-cols-2">
                 {chosen.settings.map((d) => (
@@ -601,7 +616,7 @@ export function InventorySources({ onChange }: { onChange: () => void }) {
                         {k.label}
                         {s.type === "url" && ` · ${s.url.replace(/^https?:\/\//, "").split(/[/?]/)[0]}`}
                         {s.type === "program" && ` · ${s.command}`}
-                        {s.type === "plugin" && ` · ${(plugins.data ?? []).find((p) => p.name === s.plugin)?.title ?? s.plugin}`}
+                        {s.type === "plugin" && ` · ${(plugins.data ?? []).find((p) => p.name === s.plugin)?.title ?? s.plugin}${s.connection ? `, connection ${s.connection}` : ""}`}
                         {s.ssh && ` · SSH as ${s.ssh.user}`}
                         {s.ssh?.jump && ` through ${s.ssh.jump.host}`}
                       </span>

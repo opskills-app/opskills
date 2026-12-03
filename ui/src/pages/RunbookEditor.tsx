@@ -22,6 +22,7 @@ import {
   type CallStep,
   type Capture,
   type Condition,
+  type Connection,
   type CopyStep,
   type EndStep,
   type FailurePolicy,
@@ -46,6 +47,7 @@ import {
   type StepPlugin,
   type Targets,
 } from "../api";
+import { ConnectionPicker } from "../components/Connections";
 import { Button, Card, cx, ErrorNote, PageHeader, StatusDot } from "../components/ui";
 import { stepOptions } from "./RunbookDetail";
 import { when, durationText } from "../format";
@@ -1158,6 +1160,7 @@ function PluginFields({
   loading,
   vaultNames,
   hosts,
+  connections,
   onChange,
   onPickSecret,
 }: {
@@ -1166,6 +1169,8 @@ function PluginFields({
   plugins: StepPlugin[];
   loading: boolean;
   vaultNames: string[];
+  /** The workspace's plugin connections. */
+  connections: Connection[] | undefined;
   /** The workspace's hosts with the agent: where the plugin can run besides the server. */
   hosts: Host[];
   onChange: (p: PluginStep) => void;
@@ -1200,7 +1205,7 @@ function PluginFields({
           value={chosen}
           onChange={(e) => {
             const [name, step] = e.target.value.split("/");
-            onChange({ name: name ?? "", step: step ?? "", settings: {}, on: plugin.on });
+            onChange({ name: name ?? "", step: step ?? "", settings: {}, on: plugin.on, connection: name === plugin.name ? plugin.connection : undefined });
           }}
           className={`mt-1.5 ${field}`}
         >
@@ -1244,6 +1249,17 @@ function PluginFields({
               that host.
             </p>
           </div>
+          {owner?.connection && (
+            <ConnectionPicker
+              id={`plugin-connection-${index}`}
+              className="sm:col-span-2"
+              plugin={owner.name}
+              title={owner.title}
+              value={plugin.connection}
+              connections={connections}
+              onChange={(connection) => onChange({ ...plugin, connection })}
+            />
+          )}
           {first.map(fieldFor)}
           {item.bridge && (
             <label className="flex items-start gap-3 text-sm sm:col-span-2">
@@ -1804,6 +1820,7 @@ function cleanStep(step: Step): Step {
     if (Object.keys(settings).length) plugin.settings = settings;
     if (p.all_hosts) plugin.all_hosts = true;
     if (p.on) plugin.on = p.on;
+    if (p.connection) plugin.connection = p.connection;
     return { ...s, run: "", copy: undefined, call: undefined, approval: undefined, http: undefined, plugin };
   }
   if (kind === "copy") {
@@ -1845,6 +1862,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
   const [error, setError] = useState<string | null>(null);
   const vault = useData(() => api.secrets(), []);
   const stepPlugins = useData(() => api.stepPlugins(), []);
+  const connections = useData(() => api.connections(), []);
   const allHosts = useData(() => api.hosts(), []);
   const others = useData(() => api.runbooks(), []);
   const [workspaceOf, setWorkspaceOf] = useState<string>();
@@ -2127,6 +2145,7 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
                   loading={stepPlugins.loading}
                   vaultNames={[...new Set([...(vault.data ?? []).map((s) => s.name), ...input.secrets])]}
                   hosts={(allHosts.data ?? []).filter((h) => !h.builtin && h.reach === "agent")}
+                  connections={connections.data}
                   onChange={(plugin) => setStep(i, { plugin })}
                   onPickSecret={(name) => setInput((s) => (s.secrets.includes(name) ? s : { ...s, secrets: [...s.secrets, name] }))}
                 />

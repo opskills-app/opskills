@@ -8,6 +8,7 @@ pub mod audit;
 pub mod bridge;
 pub mod auth;
 pub mod config;
+pub mod connections;
 pub mod executor;
 pub mod filter;
 pub mod firststart;

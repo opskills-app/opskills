@@ -1,6 +1,6 @@
 //! Settings > Plugins: the installed plugins and the official catalog, installing,
 //! updating, uploading and removing (server admins); the installed plugins' settings for
-//! the inventory source form (a workspace's Admins).
+//! the inventory source form and the Connections card (a workspace's Admins).
 
 use std::sync::Arc;
 
@@ -71,6 +71,7 @@ async fn list_plugins(State(st): State<Arc<AppState>>, Query(q): Query<Fresh>) -
             "installed_at": p.record.as_ref().map(|r| r.installed_at),
             "installed_by": p.record.as_ref().map(|r| r.installed_by.clone()),
             "used_by": users,
+            "connections": crate::plugins::connections_of(&st, &p.manifest.name)?,
             "provides": p.manifest.items().iter().map(|i| json!({ "type": i.kind, "name": i.name, "title": i.title })).collect::<Vec<_>>(),
             "update": update.map(|v| v.version.clone()),
         }));
@@ -119,6 +120,7 @@ async fn available(State(st): State<Arc<AppState>>) -> ApiResult<Json<Vec<serde_
                     // The plugin's inventory source when it has exactly one, as before 0.32.
                     "settings": p.manifest.inventory(None).map(|i| i.settings).unwrap_or_default(),
                     "provides": p.manifest.items(),
+                    "connection": p.manifest.connection,
                 })
             })
             .collect(),
@@ -133,7 +135,7 @@ async fn steps(State(st): State<Arc<AppState>>) -> ApiResult<Json<Vec<serde_json
             .into_iter()
             .filter_map(|p| {
                 let steps: Vec<crate::model::Provides> = p.manifest.items().into_iter().filter(|i| i.kind == crate::model::ProvidesKind::Step).collect();
-                (!steps.is_empty()).then(|| json!({ "name": p.manifest.name, "title": p.manifest.title, "version": p.manifest.version, "description": p.manifest.description, "homepage": p.manifest.homepage, "steps": steps }))
+                (!steps.is_empty()).then(|| json!({ "name": p.manifest.name, "title": p.manifest.title, "version": p.manifest.version, "description": p.manifest.description, "homepage": p.manifest.homepage, "steps": steps, "connection": p.manifest.connection }))
             })
             .collect(),
     ))

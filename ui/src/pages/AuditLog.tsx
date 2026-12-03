@@ -87,6 +87,9 @@ const LABELS: Record<string, string> = {
   "plugin.install": "Installed a plugin",
   "plugin.update": "Updated a plugin",
   "plugin.remove": "Removed a plugin",
+  "connection.create": "Added a plugin connection",
+  "connection.update": "Changed a plugin connection",
+  "connection.delete": "Removed a plugin connection",
   "settings.email_update": "Changed email settings",
   "settings.email_delete": "Turned email off",
   "settings.retention": "Changed the run history default",
@@ -109,6 +112,7 @@ const AREAS: [string, string][] = [
   ["host.", "Hosts"],
   ["inventory_source.", "Inventory"],
   ["plugin.", "Plugins"],
+  ["connection.", "Connections"],
   ["server.", "Maintenance"],
   ["settings.", "Settings"],
 ];

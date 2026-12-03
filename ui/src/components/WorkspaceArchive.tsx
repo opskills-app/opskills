@@ -191,7 +191,7 @@ export function ArchiveImportDialog({ into, onClose, onImported }: { into?: { sl
 
   const done = report?.applied === true;
   const stale = report !== null && checked !== JSON.stringify(options);
-  const parts = report ? [...report.inventory_sources, ...report.webhooks, ...report.members, ...report.secrets] : [];
+  const parts = report ? [...report.connections, ...report.inventory_sources, ...report.webhooks, ...report.members, ...report.secrets] : [];
   const changes = report ? parts.filter((p) => CHANGES.includes(p.action)).length + report.runbooks.created + report.runbooks.updated + (report.workspace.action === "create" || report.workspace.action === "update" ? 1 : 0) : 0;
   const waiting = report ? report.secrets.filter((s) => s.needs_value && s.action !== "refuse") : [];
   const canOpen = done && !into && session?.me.admin;
@@ -318,6 +318,11 @@ export function ArchiveImportDialog({ into, onClose, onImported }: { into?: { sl
               <Section title="Runbooks" count={report.runbooks.runbooks.length}>
                 {report.runbooks.runbooks.map((item, i) => (
                   <ImportRow key={i} item={item} done={done} />
+                ))}
+              </Section>
+              <Section title="Plugin connections" count={report.connections.length}>
+                {report.connections.map((p, i) => (
+                  <PartRow key={i} part={p} done={done} />
                 ))}
               </Section>
               <Section title="Inventory sources" count={report.inventory_sources.length}>

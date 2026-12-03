@@ -12,7 +12,7 @@ use anyhow::{Context, Result};
 use redb::{Database, ReadableDatabase, ReadableTable, TableDefinition};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{default_workspace, free_slug, slug_from_name, ApiToken, AuditEvent, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, OutputStore, PurgeReport, Retention, RetentionDefault, Role, Run, RunHead, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
+use crate::model::{default_workspace, free_slug, slug_from_name, ApiToken, AuditEvent, Connection, MAX_CONNECTIONS, DEFAULT_WORKSPACE, EnrollmentToken, FIRST_ADMIN, Host, LogLine, OutputStore, PurgeReport, Retention, RetentionDefault, Role, Run, RunHead, Runbook, InventorySource, PluginRecord, Secret, SharedSecret, SourceState, SshHostState, Status, StoredApiToken, StoredHost, StoredSecret, StoredSharedSecret, StoredUser, StoredWebhook, User, Webhook, Workspace, now_ms};
 
 const RUNBOOKS: TableDefinition<&str, &str> = TableDefinition::new("runbooks");
 const RUNS: TableDefinition<&str, &str> = TableDefinition::new("runs");
@@ -53,10 +53,12 @@ const SOURCE_STATE: TableDefinition<&str, &str> = TableDefinition::new("source_s
 /// Key: host id (a source host). Value: its pinned SSH keys and last connection.
 const SSH_HOSTS: TableDefinition<&str, &str> = TableDefinition::new("ssh_hosts");
 /// Key: "schema_version". Value: the version number.
+/// Plugin connections, by `<workspace>/<name>`.
+const CONNECTIONS: TableDefinition<&str, &str> = TableDefinition::new("connections");
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 21;
+pub const SCHEMA_VERSION: u64 = 22;
 
 /// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
 /// server with a large history would grow into; this is plenty for what OpSkills reads
@@ -71,7 +73,7 @@ type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync), (14, "workspace archives", migrate_archives), (15, "steps from plugins", migrate_plugin_steps), (16, "plugins on a host", migrate_plugin_hosts), (17, "conditions, ends and captures", migrate_flow), (18, "output views", migrate_output_views), (19, "host order, tiers and picks", migrate_host_order), (20, "SSH jump hosts", migrate_jump_hosts), (21, "file inputs", migrate_file_inputs)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync), (14, "workspace archives", migrate_archives), (15, "steps from plugins", migrate_plugin_steps), (16, "plugins on a host", migrate_plugin_hosts), (17, "conditions, ends and captures", migrate_flow), (18, "output views", migrate_output_views), (19, "host order, tiers and picks", migrate_host_order), (20, "SSH jump hosts", migrate_jump_hosts), (21, "file inputs", migrate_file_inputs), (22, "plugin connections", migrate_connections)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -319,6 +321,14 @@ fn migrate_file_inputs(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<
     Ok(())
 }
 
+/// Version 22: plugin connections. A new table; steps and sources read without a
+/// connection. The version changes so an older server, which would drop a step's or a
+/// source's connection when it saves it, refuses the database.
+fn migrate_connections(w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    w.open_table(CONNECTIONS)?;
+    Ok(())
+}
+
 /// Save runbooks and delete others (by id) in `w`. A slug must stay unique in its
 /// workspace: when one of them would share its slug with another runbook, nothing is
 /// written and the answer is that slug.
@@ -382,6 +392,8 @@ pub struct ArchiveChange<'a> {
     pub webhook_changes: &'a [WebhookChange],
     /// Accounts and the role each gets in the workspace.
     pub members: &'a [(String, Role)],
+    /// Plugin connections that are new or changed.
+    pub connections: &'a [Connection],
 }
 
 /// The ids of runs that have output rows, in order.
@@ -401,6 +413,30 @@ fn run_ids_with_rows(logs: &impl ReadableTable<&'static str, &'static str>) -> R
 
 fn secret_key(workspace: &str, name: &str) -> String {
     format!("{workspace}/{name}")
+}
+
+/// The connections of `workspace` in `t`, by name.
+fn connections_in(t: &impl ReadableTable<&'static str, &'static str>, workspace: &str) -> Result<Vec<Connection>> {
+    let (start, end) = (format!("{workspace}/"), format!("{workspace}/~"));
+    let mut out = Vec::new();
+    for item in t.range(start.as_str()..end.as_str())? {
+        let (_, v) = item?;
+        out.push(serde_json::from_str::<Connection>(v.value())?);
+    }
+    Ok(out)
+}
+
+/// Save a connection in `w`, keeping one default for each plugin of its workspace (see
+/// [`crate::model::place`]). The connection as saved.
+fn write_connection(w: &redb::WriteTransaction, c: Connection) -> Result<Connection> {
+    let mut t = w.open_table(CONNECTIONS)?;
+    let before = connections_in(&t, &c.workspace)?;
+    let mut after = before.clone();
+    let saved = crate::model::place(&mut after, c);
+    for changed in after.iter().filter(|c| !before.contains(c)) {
+        t.insert(secret_key(&changed.workspace, &changed.name).as_str(), serde_json::to_string(changed)?.as_str())?;
+    }
+    Ok(saved)
 }
 
 fn schema_version(db: &Database) -> Result<u64> {
@@ -655,6 +691,9 @@ impl Store {
                 u.user.workspaces.insert(slug.to_string(), *role);
                 users.insert(name.as_str(), serde_json::to_string(&u)?.as_str())?;
             }
+        }
+        for c in change.connections {
+            write_connection(&w, c.clone())?;
         }
         w.commit()?;
         Ok(Ok(()))
@@ -1164,6 +1203,70 @@ impl Store {
         self.put(SOURCE_STATE, id, &serde_json::to_string(s)?)
     }
 
+    // Plugin connections
+
+    /// The workspace's connections, by plugin, then name.
+    pub fn connections(&self, workspace: &str) -> Result<Vec<Connection>> {
+        let r = self.db.begin_read()?;
+        let mut list = connections_in(&r.open_table(CONNECTIONS)?, workspace)?;
+        list.sort_by(|a, b| (&a.plugin, &a.name).cmp(&(&b.plugin, &b.name)));
+        Ok(list)
+    }
+
+    /// Every workspace's connections.
+    pub fn all_connections(&self) -> Result<Vec<Connection>> {
+        Ok(self.values(CONNECTIONS)?.iter().filter_map(|s| serde_json::from_str(s).ok()).collect())
+    }
+
+    pub fn connection(&self, workspace: &str, name: &str) -> Result<Option<Connection>> {
+        Ok(self.get(CONNECTIONS, &secret_key(workspace, name))?.map(|s| serde_json::from_str(&s)).transpose()?)
+    }
+
+    /// Add a connection (`new`) or change one, in one write. A new one is refused when its
+    /// name is taken or the workspace has `MAX_CONNECTIONS`; a change, when the connection
+    /// is gone. The connection as saved: the first of its plugin is its default.
+    pub fn save_connection(&self, c: Connection, new: bool) -> Result<std::result::Result<Connection, String>> {
+        let w = self.db.begin_write()?;
+        let saved = {
+            let t = w.open_table(CONNECTIONS)?;
+            let all = connections_in(&t, &c.workspace)?;
+            drop(t);
+            let there = all.iter().any(|o| o.name == c.name);
+            if new && there {
+                return Ok(Err(format!("There's already a connection called {}.", c.name)));
+            }
+            if new && all.len() >= MAX_CONNECTIONS {
+                return Ok(Err(format!("A workspace can have at most {MAX_CONNECTIONS} connections.")));
+            }
+            if !new && !there {
+                return Ok(Err(format!("The connection {} was deleted a moment ago.", c.name)));
+            }
+            write_connection(&w, c)?
+        };
+        w.commit()?;
+        Ok(Ok(saved))
+    }
+
+    /// Remove a connection. When it was its plugin's default, the oldest of the plugin's
+    /// other connections becomes the default. The connection, if it was there.
+    pub fn delete_connection(&self, workspace: &str, name: &str) -> Result<Option<Connection>> {
+        let w = self.db.begin_write()?;
+        let gone = {
+            let mut t = w.open_table(CONNECTIONS)?;
+            let gone = t.remove(secret_key(workspace, name).as_str())?.map(|v| serde_json::from_str::<Connection>(v.value())).transpose()?;
+            if let Some(g) = gone.as_ref().filter(|g| g.default) {
+                let next = connections_in(&t, workspace)?.into_iter().filter(|o| o.plugin == g.plugin).min_by(|a, b| (a.created_at, &a.name).cmp(&(b.created_at, &b.name)));
+                if let Some(mut n) = next {
+                    n.default = true;
+                    t.insert(secret_key(&n.workspace, &n.name).as_str(), serde_json::to_string(&n)?.as_str())?;
+                }
+            }
+            gone
+        };
+        w.commit()?;
+        Ok(gone)
+    }
+
     /// The plugins OpSkills installed, by name.
     pub fn plugin_records(&self) -> Result<std::collections::BTreeMap<String, PluginRecord>> {
         Ok(self.get(SETTINGS, "plugins")?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default())
@@ -1590,6 +1693,8 @@ impl Store {
                 removed += 1;
             }
             w.open_table(SETTINGS)?.remove(format!("purge/{slug}").as_str())?;
+            let (start, end) = (format!("{slug}/"), format!("{slug}/~"));
+            w.open_table(CONNECTIONS)?.retain_in(start.as_str()..end.as_str(), |_, _| false)?;
             w.open_table(SETTINGS)?.remove(format!("pause/{slug}").as_str())?;
             w.open_table(SETTINGS)?.remove(format!("git/{slug}").as_str())?;
             w.open_table(SETTINGS)?.remove(format!("git-state/{slug}").as_str())?;
