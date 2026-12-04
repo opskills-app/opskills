@@ -480,7 +480,8 @@ impl Executor {
 
         let hosts = if run.hosts.is_empty() { vec![RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), tags: vec![], ssh: None }] } else { run.hosts.clone() };
         let per_host = run.steps.len() / hosts.len();
-        let group_steps = self.group_steps(&run.steps[..per_host]);
+        let group_steps = self.steps_with_scope(&run.steps[..per_host], crate::model::StepScope::Group);
+        let once: HashMap<usize, tokio::sync::Mutex<Option<OnceDone>>> = self.steps_with_scope(&run.steps[..per_host], crate::model::StepScope::Run).into_iter().map(|k| (k, tokio::sync::Mutex::new(None))).collect();
         let waves = run.rollout.waves_for(&hosts);
         let pause = run.rollout.pause_seconds;
         let shared = Shared {
@@ -498,6 +499,7 @@ impl Executor {
             run_limit,
             states: Mutex::default(),
             refreshed: Default::default(),
+            once,
         };
         for (w, wave) in waves.iter().enumerate() {
             let first = wave.hosts.start;
@@ -733,6 +735,11 @@ impl Executor {
             let more_after_failure = !last_on_host && (step.continue_on_error || finish_anyway);
             let mut attempt = 0;
             let mut key_changed = false;
+            // A step that runs once for the whole run: this host runs it, holding it until
+            // done, or takes how it went for the host that did.
+            let once = sh.once.get(&(number - 1)).filter(|_| missing.is_none());
+            let mut leading: Option<tokio::sync::MutexGuard<'_, Option<OnceDone>>> = None;
+            let mut followed = false;
             let result = loop {
                 attempt += 1;
                 if attempt > 1 {
@@ -770,14 +777,35 @@ impl Executor {
                     answer = json;
                     end
                 } else if let Some(plugin) = &step.plugin {
-                    let p = PluginRun { number, attempt, host, hosts: vec![host], home: &plugin_home, step: &step, plugin, values: &template_values, timeout };
-                    // The first attempt of a step that runs once for a group is made with
-                    // the group; a retry is for this host alone.
-                    match meet.and_then(|m| m.points.get(&(number - 1))).filter(|_| attempt == 1) {
-                        Some(point) => self.group_step(sh, meet.expect("has a point"), point, h, i, p, &mut cancel_rx).await,
-                        None => {
-                            let (end, marks) = self.plugin_step(sh, i, p, &mut cancel_rx).await;
-                            host_end(&end, marks.get(&host.id))
+                    let hosts = if once.is_some() { sh.hosts.iter().collect() } else { vec![host] };
+                    let p = PluginRun { number, attempt, host, hosts, home: &plugin_home, step: &step, plugin, values: &template_values, timeout };
+                    if let Some(cell) = once.filter(|_| attempt == 1) {
+                        match self.once_step(sh, cell, i, name, &mut cancel_rx).await {
+                            Some(Once::Lead(guard)) => {
+                                leading = Some(guard);
+                                self.plugin_step(sh, i, p, &mut cancel_rx).await.0
+                            }
+                            Some(Once::Follow(end)) => {
+                                followed = true;
+                                end
+                            }
+                            None => {
+                                followed = true;
+                                JobEnd { end: End::Cancelled, exit_code: None, error: None }
+                            }
+                        }
+                    } else if once.is_some() {
+                        // The host that runs it for the run tries again.
+                        self.plugin_step(sh, i, p, &mut cancel_rx).await.0
+                    } else {
+                        // The first attempt of a step that runs once for a group is made
+                        // with the group; a retry is for this host alone.
+                        match meet.and_then(|m| m.points.get(&(number - 1))).filter(|_| attempt == 1) {
+                            Some(point) => self.group_step(sh, meet.expect("has a point"), point, h, i, p, &mut cancel_rx).await,
+                            None => {
+                                let (end, marks) = self.plugin_step(sh, i, p, &mut cancel_rx).await;
+                                host_end(&end, marks.get(&host.id))
+                            }
                         }
                     }
                 } else if let Some(call) = &step.call {
@@ -851,8 +879,9 @@ impl Executor {
                     }
                 };
                 let succeeded = result.end == End::Exited && result.exit_code == Some(0);
-                // Trying again can't help while the host key doesn't match.
-                if succeeded || result.end == End::Cancelled || attempt >= tries || key_changed {
+                // Trying again can't help while the host key doesn't match, and a host that
+                // took another's result doesn't try on its own.
+                if succeeded || result.end == End::Cancelled || attempt >= tries || key_changed || followed {
                     break result;
                 }
                 sh.system(i, name, &failure_message(&result, timeout));
@@ -884,6 +913,11 @@ impl Executor {
                 }
                 (sink.limit_hit, sink.take_outputs(i), sink.shared.iter().map(|(k, (_, shown))| (k.clone(), shown.clone())).collect::<BTreeMap<String, String>>())
             };
+            // The hosts that reach a step that runs once for the run after this one take this.
+            if let Some(mut done) = leading.take() {
+                let version = sh.run.lock().unwrap().steps[i].plugin_version.clone();
+                *done = Some(OnceDone { end: result.clone(), outputs: outputs.clone(), host: name.to_string(), version });
+            }
             // Later steps on this host read them as `{{ steps.<id>.outputs.<name> }}`.
             if !step.id.is_empty() {
                 let prefix = format!("steps.{}.outputs.", step.id);
@@ -1039,6 +1073,28 @@ struct Shared<'a> {
     /// How each refresh step went, by its place among a host's steps: it is done once
     /// for the run, and every host's step reports the same.
     refreshed: tokio::sync::Mutex<HashMap<usize, Result<Vec<String>, String>>>,
+    /// The plugin steps that run once for the whole run, by their place among a host's
+    /// steps: empty until the host that runs one is done with it, held by that host while
+    /// it runs it.
+    once: HashMap<usize, tokio::sync::Mutex<Option<OnceDone>>>,
+}
+
+/// How a step that runs once for the whole run ended, for the hosts that reach it after.
+#[derive(Clone)]
+struct OnceDone {
+    end: JobEnd,
+    outputs: BTreeMap<String, (String, String)>,
+    /// The host that ran it, and the plugin's version it ran.
+    host: String,
+    version: Option<String>,
+}
+
+/// What a host does at a step that runs once for the whole run.
+enum Once<'s> {
+    /// Run it, for every host, holding the step until it's done.
+    Lead(tokio::sync::MutexGuard<'s, Option<OnceDone>>),
+    /// Take how it went for the host that ran it.
+    Follow(JobEnd),
 }
 
 /// A background task that ends with whatever holds this.
@@ -1303,7 +1359,8 @@ impl Executor {
         Ok(state.to_string())
     }
 
-    fn group_steps(&self, steps: &[StepResult]) -> Vec<usize> {
+    /// The places among a host's steps of the plugin steps that run with `scope`.
+    fn steps_with_scope(&self, steps: &[StepResult], scope: crate::model::StepScope) -> Vec<usize> {
         if !steps.iter().any(|s| s.plugin.is_some()) {
             return vec![];
         }
@@ -1312,10 +1369,40 @@ impl Executor {
             .iter()
             .enumerate()
             .filter(|(_, s)| {
-                s.plugin.as_ref().is_some_and(|p| installed.iter().find(|i| i.manifest.name == p.name).and_then(|i| i.manifest.step(&p.step)).is_some_and(|item| item.scope == crate::model::StepScope::Group))
+                s.plugin.as_ref().is_some_and(|p| installed.iter().find(|i| i.manifest.name == p.name).and_then(|i| i.manifest.step(&p.step)).is_some_and(|item| item.scope == scope))
             })
             .map(|(k, _)| k)
             .collect()
+    }
+
+    /// A plugin's step that runs once for the whole run, at host `name`: the first host to
+    /// get here runs it, holding the step; the others wait for it, then take its result and
+    /// outputs. None when the run is stopped while waiting.
+    async fn once_step<'s>(&self, sh: &Shared<'_>, cell: &'s tokio::sync::Mutex<Option<OnceDone>>, i: usize, name: &str, cancel_rx: &mut watch::Receiver<bool>) -> Option<Once<'s>> {
+        let guard = match cell.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                sh.sink.lock().unwrap().note(i, name, "This step runs once for the whole run, and another host is running it: waiting for it.");
+                tokio::select! {
+                    guard = cell.lock() => guard,
+                    _ = wait_cancel(cancel_rx) => return None,
+                }
+            }
+        };
+        let Some(done) = guard.as_ref().cloned() else {
+            if sh.hosts.len() > 1 {
+                sh.sink.lock().unwrap().note(i, name, "This step runs once for the whole run: here, for every host. The others take how it goes.");
+            }
+            return Some(Once::Lead(guard));
+        };
+        drop(guard);
+        sh.update(self, |r| r.steps[i].plugin_version = done.version.clone());
+        let mut sink = sh.sink.lock().unwrap();
+        sink.note(i, name, &format!("This step runs once for the whole run, and ran on {}: its output is there.", done.host));
+        for (key, (value, shown)) in &done.outputs {
+            sink.set_output(i, name, key, value, shown);
+        }
+        Some(Once::Follow(done.end))
     }
 
     /// A plugin's step that runs once for a group of hosts. Each host of the group waits
@@ -1375,6 +1462,15 @@ impl Executor {
                             r.steps[place(m)].plugin_version = version.clone();
                         }
                     });
+                    // It ran for each of them: each has its outputs.
+                    {
+                        let mut sink = sh.sink.lock().unwrap();
+                        if let Some(outputs) = sink.outputs.get(&place(members[0])).cloned() {
+                            for &m in &members[1..] {
+                                sink.outputs.insert(place(m), outputs.clone());
+                            }
+                        }
+                    }
                     let results: HashMap<usize, JobEnd> = members.iter().map(|&m| (m, host_end(&end, marks.get(&sh.hosts[m].id)))).collect();
                     let mine = results[&h].clone();
                     point.state.lock().unwrap().results = Some(results);
@@ -1438,7 +1534,8 @@ impl Executor {
         let Some(item) = manifest.step(&plugin.step) else {
             return JobEnd::not_run(format!("{} {} has no step called {}. Edit this step.", manifest.title, manifest.version, plugin.step));
         };
-        let grouped = item.scope == crate::model::StepScope::Group;
+        // A step for a group or for the run has its hosts in the document, not in the environment.
+        let grouped = item.scope.shared();
         // The plugin may have been updated since the runbook was saved.
         let mut settings = plugin.settings.clone();
         if let Err(why) = item.check_settings(&manifest.title, &mut settings, true) {
@@ -1533,7 +1630,7 @@ impl Executor {
         let input = serde_json::to_vec(&document).unwrap_or_default();
         let on_line = |stream: &'static str, line: String| {
             // How one host of a group fared: for OpSkills, not for the output.
-            if grouped
+            if item.scope == crate::model::StepScope::Group
                 && stream == "stdout"
                 && let Some(mark) = line.strip_prefix(HOST_MARK).and_then(HostMark::read)
             {

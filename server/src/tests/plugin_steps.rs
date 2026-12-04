@@ -90,6 +90,23 @@ label = "Note"
 type = "text"
 
 [[provides]]
+type = "step"
+name = "once"
+title = "Open a ticket"
+scope = "run"
+args = ["once"]
+
+[[provides.settings]]
+key = "FAIL_UNTIL"
+label = "Fail until attempt"
+type = "number"
+
+[[provides.settings]]
+key = "TITLE"
+label = "Title"
+type = "text"
+
+[[provides]]
 type = "inventory"
 name = "hosts"
 title = "Acme hosts"
@@ -136,7 +153,19 @@ case "$1" in
     [ "$OPSKILLS_ATTEMPT" -gt 1 ] && exit 0
     for id in $OPSKILLS_CONFIG_OK; do echo "::host $id ok"; done
     for id in $OPSKILLS_CONFIG_FAIL; do echo "::host $id failed could not reach it"; done
+    echo "::output release=r-$n"
     exit "${OPSKILLS_CONFIG_EXIT:-0}"
+    ;;
+  once)
+    doc=$(cat)
+    n=$(printf '%s' "$doc" | grep -o '"kind":' | wc -l | tr -d ' ')
+    sleep 1
+    echo "ticket for $n hosts, attempt $OPSKILLS_ATTEMPT, host variable [${OPSKILLS_HOST_NAME:-none}], title [$OPSKILLS_CONFIG_TITLE]"
+    echo "::output ticket=T-$OPSKILLS_ATTEMPT"
+    if [ -n "$OPSKILLS_CONFIG_FAIL_UNTIL" ] && [ "$OPSKILLS_ATTEMPT" -lt "$OPSKILLS_CONFIG_FAIL_UNTIL" ]; then
+      echo "the desk is down" >&2
+      exit 3
+    fi
     ;;
 esac
 "#;
@@ -185,10 +214,10 @@ async fn a_plugins_step_runs_on_the_server_with_its_settings() {
     // what each plugin provides.
     let viewer = user_with_role(&s, &c, "vera", "viewer").await;
     let steps = call(&s.app, "GET", "/api/v1/plugins/steps", None, Some(&viewer), false).await.json();
-    assert_eq!((steps[0]["name"].as_str(), steps[0]["steps"].as_array().map(Vec::len)), (Some("tools"), Some(3)), "{steps}");
+    assert_eq!((steps[0]["name"].as_str(), steps[0]["steps"].as_array().map(Vec::len)), (Some("tools"), Some(4)), "{steps}");
     assert_eq!((steps[0]["steps"][0]["name"].as_str(), steps[0]["steps"][0]["scope"].as_str(), steps[0]["steps"][0]["settings"][3]["type"].as_str()), (Some("greet"), Some("host"), Some("block")));
     let list = call(&s.app, "GET", "/api/v1/plugins", None, Some(&c), false).await.json();
-    assert_eq!(list["installed"][0]["provides"], json!([{"type": "step", "name": "greet", "title": "Greet someone"}, {"type": "step", "name": "sleep", "title": "Sleep"}, {"type": "step", "name": "deploy", "title": "Deploy together"}, {"type": "inventory", "name": "hosts", "title": "Acme hosts"}]));
+    assert_eq!(list["installed"][0]["provides"], json!([{"type": "step", "name": "greet", "title": "Greet someone"}, {"type": "step", "name": "sleep", "title": "Sleep"}, {"type": "step", "name": "deploy", "title": "Deploy together"}, {"type": "step", "name": "once", "title": "Open a ticket"}, {"type": "inventory", "name": "hosts", "title": "Acme hosts"}]));
 
     let rb = create(
         &s,
@@ -266,7 +295,7 @@ async fn a_plugins_step_is_checked_when_the_runbook_is_saved() {
     install(&s, &c, MANIFEST).await;
     assert_eq!(add_secret(&s, &c, "API_TOKEN", "t0ken-value-99").await.status, StatusCode::CREATED);
     for (step, secrets, want) in [
-        (json!({"name": "a", "plugin": {"name": "tools", "step": "nope"}}), json!([]), "Acme tools has no step called nope. It has greet, sleep, deploy."),
+        (json!({"name": "a", "plugin": {"name": "tools", "step": "nope"}}), json!([]), "Acme tools has no step called nope. It has greet, sleep, deploy, once."),
         (json!({"name": "a", "plugin": {"name": "tools", "step": "deploy", "settings": {"NOTE": "on {{ host.name }}"}}}), json!([]), "Deploy together runs once for several hosts, so its settings can't use {{ host.name }}"),
         (json!({"name": "a", "plugin": {"name": "tools", "step": "hosts"}}), json!([]), "has no step called hosts"),
         (greet(json!({})), json!([]), "Step 1: Acme tools: set Who."),
@@ -430,6 +459,101 @@ async fn a_step_for_a_group_runs_once_for_the_hosts_that_go_together() {
     let (steps, ran) = outcome(&done, &lines);
     assert_eq!(ran, ["deploying to 2 at once"], "{lines:#?}");
     assert_eq!(steps, ["w1 Greet succeeded", "w1 Deploy succeeded", "w2 Greet failed", "w2 Deploy skipped", "w3 Greet succeeded", "w3 Deploy succeeded"], "{lines:#?}");
+}
+
+#[tokio::test]
+async fn a_groups_outputs_reach_every_host_of_the_group() {
+    let s = server();
+    let c = sign_in(&s).await;
+    install(&s, &c, MANIFEST).await;
+    fleet(&s, &c).await;
+    let mut step = deploy(json!({}));
+    step["id"] = json!("deploy");
+    let rb = create(&s, &c, json!({"name": "Then each", "targets": {"tags": ["fleet"]}, "rollout": {"mode": "parallel"}, "steps": [step, greet(json!({"WHO": "{{ steps.deploy.outputs.release }}"}))]})).await;
+    let run = start(&s, &c, &rb).await;
+    let done = wait_finished(&s, &c, &run).await;
+    let lines = log_lines(&s, &c, &run).await;
+    assert_eq!(done["status"], "succeeded", "{lines:#?}");
+    for host in ["w1", "w2", "w3"] {
+        assert!(lines.iter().any(|l| l.starts_with(&format!("hello r-3 on {host},"))), "{host}: {lines:#?}");
+    }
+    assert!(done["steps"].as_array().unwrap().iter().filter(|s| s["name"] == "Deploy").all(|s| s["outputs"]["release"] == "r-3"), "{done}");
+}
+
+/// The step that runs once for the run, with an id, and a host step that reads its output.
+fn once(settings: Value) -> Value {
+    json!({"name": "Ticket", "id": "ticket", "plugin": {"name": "tools", "step": "once", "settings": settings}})
+}
+
+#[tokio::test]
+async fn a_step_for_the_run_runs_once_whatever_the_rollout() {
+    let s = server();
+    let c = sign_in(&s).await;
+    install(&s, &c, MANIFEST).await;
+    fleet(&s, &c).await;
+    let targets = json!({"tags": ["fleet"]});
+    let run_it = async |body: Value| {
+        let rb = create(&s, &c, body).await;
+        let run = start(&s, &c, &rb).await;
+        let done = wait_finished(&s, &c, &run).await;
+        let lines = log_lines(&s, &c, &run).await;
+        (done, lines)
+    };
+    let ran = |lines: &[String]| lines.iter().filter(|l| l.starts_with("ticket for")).cloned().collect::<Vec<_>>();
+    let statuses = |done: &Value| done["steps"].as_array().unwrap().iter().map(|s| format!("{} {} {}", s["host_name"].as_str().unwrap(), s["name"].as_str().unwrap(), s["status"].as_str().unwrap())).collect::<Vec<_>>();
+    let read_it = greet(json!({"WHO": "{{ steps.ticket.outputs.ticket }}"}));
+
+    // One host at a time: the first host runs it for the run, the others take its result
+    // and its outputs.
+    let (done, lines) = run_it(json!({"name": "In turn", "targets": targets, "steps": [once(json!({"TITLE": "Deploy {{ inputs.version }}"})), read_it.clone()], "inputs": [{"name": "version", "default": "2.4"}]})).await;
+    assert_eq!(done["status"], "succeeded", "{lines:#?}");
+    assert_eq!(ran(&lines), ["ticket for 3 hosts, attempt 1, host variable [none], title [Deploy 2.4]"], "{lines:#?}");
+    assert!(lines.iter().any(|l| l == "This step runs once for the whole run: here, for every host. The others take how it goes."), "{lines:#?}");
+    assert_eq!(lines.iter().filter(|l| *l == "This step runs once for the whole run, and ran on w1: its output is there.").count(), 2, "{lines:#?}");
+    for host in ["w1", "w2", "w3"] {
+        assert!(lines.iter().any(|l| l.starts_with(&format!("hello T-1 on {host},"))), "{host}: {lines:#?}");
+    }
+    let tickets: Vec<&Value> = done["steps"].as_array().unwrap().iter().filter(|s| s["name"] == "Ticket").collect();
+    assert!(tickets.iter().all(|s| s["status"] == "succeeded" && s["outputs"]["ticket"] == "T-1" && s["plugin_version"] == "1.0.0"), "{done}");
+
+    // All at once: one host runs it while the others wait for it.
+    let (done, lines) = run_it(json!({"name": "Together", "targets": targets, "rollout": {"mode": "parallel"}, "steps": [once(json!({})), read_it.clone()]})).await;
+    assert_eq!((done["status"].as_str(), ran(&lines).len()), (Some("succeeded"), 1), "{lines:#?}");
+    // Hosts that come while it runs wait; any that come after take the result at once.
+    assert!(lines.iter().any(|l| l == "This step runs once for the whole run, and another host is running it: waiting for it."), "{lines:#?}");
+    assert_eq!(lines.iter().filter(|l| l.starts_with("This step runs once for the whole run, and ran on")).count(), 2, "{lines:#?}");
+
+    // Its retries belong to the host that runs it; the others take the last attempt.
+    let mut step = once(json!({"FAIL_UNTIL": "2"}));
+    step["retries"] = json!(1);
+    let (done, lines) = run_it(json!({"name": "Retries", "targets": targets, "rollout": {"mode": "parallel"}, "steps": [step, read_it.clone()]})).await;
+    assert_eq!(done["status"], "succeeded", "{lines:#?}");
+    assert_eq!(ran(&lines).len(), 2, "{lines:#?}");
+    assert!(["w1", "w2", "w3"].iter().all(|h| lines.iter().any(|l| l.starts_with(&format!("hello T-2 on {h},")))), "{lines:#?}");
+
+    // It fails: every host that reaches it fails with it, and it isn't run again.
+    let (done, lines) = run_it(json!({"name": "Fails", "targets": targets, "rollout": {"on_host_failure": "continue"}, "steps": [once(json!({"FAIL_UNTIL": "9"})), read_it.clone()]})).await;
+    assert_eq!(done["status"], "failed", "{lines:#?}");
+    assert_eq!(ran(&lines).len(), 1, "{lines:#?}");
+    assert_eq!(statuses(&done), ["w1 Ticket failed", "w1 Greet skipped", "w2 Ticket failed", "w2 Greet skipped", "w3 Ticket failed", "w3 Greet skipped"], "{lines:#?}");
+
+    // A host whose conditions don't hold doesn't run it: the next one does.
+    let mut step = once(json!({}));
+    step["when"] = json!([{"value": "{{ host.name }}", "op": "not_equals", "to": "w1"}]);
+    let (done, lines) = run_it(json!({"name": "Not on w1", "targets": targets, "steps": [step]})).await;
+    assert_eq!(statuses(&done), ["w1 Ticket skipped", "w2 Ticket succeeded", "w3 Ticket succeeded"], "{lines:#?}");
+    assert_eq!(ran(&lines).len(), 1, "{lines:#?}");
+    assert!(lines.iter().any(|l| l == "This step runs once for the whole run, and ran on w2: its output is there."), "{lines:#?}");
+
+    // A runbook without hosts runs it once, on the server.
+    let (done, lines) = run_it(json!({"name": "No hosts", "steps": [once(json!({}))]})).await;
+    assert_eq!((done["status"].as_str(), ran(&lines)), (Some("succeeded"), vec!["ticket for 1 hosts, attempt 1, host variable [none], title []".to_string()]), "{lines:#?}");
+    assert!(!lines.iter().any(|l| l.starts_with("This step runs once")), "{lines:#?}");
+
+    // Its settings can't use what each host has its own value of.
+    let r = call(&s.app, "POST", "/api/v1/runbooks", Some(json!({"name": "Per host", "steps": [once(json!({"TITLE": "on {{ host.name }}"}))]})), Some(&c), true).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("Open a ticket runs once for the whole run, so its settings can't use {{ host.name }}"), "{}", r.body);
 }
 
 #[tokio::test]

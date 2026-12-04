@@ -155,10 +155,11 @@ fn check_plugin_steps(st: &AppState, ws: &str, input: &mut RunbookInput, given: 
             return Err(bad(format!("Step {n}: {} doesn't reach hosts through OpSkills, so it can't be given every host of the workspace.", item.title)));
         }
         // What differs from host to host has no one value in a step that runs once for several.
-        if item.scope == crate::model::StepScope::Group
+        if item.scope.shared()
             && let Some((scope, name)) = plugin.settings.values().flat_map(|v| crate::template::references(v)).find(|(scope, _)| scope == "host" || scope == "steps")
         {
-            return Err(bad(format!("Step {n}: {} runs once for several hosts, so its settings can't use {{{{ {scope}.{name} }}}}, which each host has its own value of.", item.title)));
+            let once = if item.scope == crate::model::StepScope::Run { "once for the whole run" } else { "once for several hosts" };
+            return Err(bad(format!("Step {n}: {} runs {once}, so its settings can't use {{{{ {scope}.{name} }}}}, which each host has its own value of.", item.title)));
         }
         for (key, reference) in item.secret_settings(&plugin.settings) {
             if !input.secrets.iter().any(|s| s == reference) {
