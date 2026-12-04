@@ -67,6 +67,17 @@ pub enum StepScope {
     Host,
     /// Once for the hosts that reach the step together.
     Group,
+    /// Once for the whole run, when every host has got there: the first host whose
+    /// conditions hold runs it, the others take its result and outputs.
+    Run,
+}
+
+impl StepScope {
+    /// Runs once for several hosts, so its settings can't use what each host has its own
+    /// value of.
+    pub fn shared(self) -> bool {
+        self != StepScope::Host
+    }
 }
 
 /// One thing a plugin provides: an inventory source, a step or a notification, with its
@@ -640,6 +651,9 @@ args = ["inventory"]
         let deploy = m.step("deploy").unwrap();
         assert_eq!((deploy.scope, deploy.args.as_slice()), (StepScope::Group, ["step".to_string(), "deploy".to_string()].as_slice()));
         assert_eq!(m.step("check").unwrap().scope, StepScope::Host);
+        let once = PluginManifest::parse(&TOOLS.replace("name = \"check\"\ntitle = \"Check\"", "name = \"check\"\ntitle = \"Check\"\nscope = \"run\"")).unwrap();
+        assert_eq!(once.step("check").unwrap().scope, StepScope::Run);
+        assert!(PluginManifest::parse(&TOOLS.replace("scope = \"group\"", "scope = \"wave\"")).unwrap_err().contains("isn't valid"));
         assert!(m.step("hosts").is_none() && m.step("nope").is_none());
         assert_eq!(m.inventory(None).unwrap().name, "hosts");
         // A block keeps its shape and can be long; a step's number can wait for a reference.

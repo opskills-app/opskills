@@ -227,8 +227,9 @@ settings:
 | `on` | The id of a host with the agent to run the plugin's program on (**Run the plugin on** in the editor). Left out, it runs on the OpSkills server. See [Running a plugin on a host](plugins.md#running-a-plugin-on-a-host) |
 
 - **The plugin's program runs on the OpSkills server,** or on a host with the agent that
-  the step names, once for each host, or once for the hosts that go together when the
-  step is made that way; then each host still gets its own result. [Steps from plugins](plugins.md#steps-from-plugins) has the details.
+  the step names: once for each host, or, when the step is made that way, once for the
+  hosts that go together or once for the whole run; then each host still gets its own
+  result. [Steps from plugins](plugins.md#steps-from-plugins) has the details.
 - **Its timeout, retries and "continue on error"** work as for a command, and so do its
   [outputs](#step-outputs).
 - **Saving checks it:** the plugin must be installed and have the step, and the settings

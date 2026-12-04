@@ -60,11 +60,27 @@ values to later steps. What differs:
   failed or was skipped before it.
 - **Each host still has its own result.** Such a step tells OpSkills which hosts failed,
   so only those fail, and **Retry** runs it again for them alone. Its output is under
-  the first host of the group.
+  the first host of the group, and each host of the group has its
+  [outputs](runbooks.md#step-outputs).
+- **Once for the whole run,** for steps made that way, like opening or closing a
+  ticket: the step waits until every host has got there. The steps before it are done
+  on every host first, as the rollout says (one at a time, in batches, with a canary);
+  then it runs once, for all of the run's hosts; then the hosts go on with the steps
+  after it, as the rollout says again. So "open the change, deploy, close the change"
+  closes the change after the last host. The first host whose conditions hold runs it,
+  and the others take its result and its outputs; their logs say where the output is.
+  The step's retries are made by the host that runs it, and the others take how the
+  last one went: if it failed, it isn't run again, and the hosts fail with it (or, when
+  the rollout stops at a failed host, don't go on). When the rollout stops before the
+  step, because a host failed, the step doesn't run.
 - **Settings in place of a command.** Text settings can use the runbook's values
   (`{{ inputs.version }}`, `{{ host.name }}`, step outputs) and its secrets as
-  `{{ secrets.NAME }}`; a step that runs once for several hosts can't use what each host
-  has its own value of (`{{ host.* }}`, step outputs). A secret setting is one of the
+  `{{ secrets.NAME }}`; a step that runs once for several hosts, or for the run, can't use
+  what each host has its own value of (`{{ host.* }}`, step outputs). It can use
+  [shared values](runbooks.md#values-every-host-can-read), and the outputs of an earlier
+  step that ran once for the whole run, which every host has the same: a step that
+  closes a ticket can name `{{ steps.open.outputs.key }}` of the step that opened it. A
+  secret setting is one of the
   runbook's secrets. The plugin sees only the secrets its settings name, not the
   runbook's others.
 - **Reaching the hosts.** A plugin can ask OpSkills to run commands on the hosts for it
@@ -261,7 +277,9 @@ output. Secret values are hidden in its errors.
 A step's program runs in a folder of its run, with the same kind of environment plus the
 run's own variables, and gets a JSON document on its input with the run, the step, its
 hosts and its settings. `::output name=value` lines hand values on, and
-`::host <id> failed <why>` lines say how single hosts fared. A step that asks for it
+`::host <id> failed <why>` lines say how single hosts fared. A step's `scope` in the
+manifest says how often it runs: `host` (the default), `group` (once for the hosts that
+go together) or `run` (once for the whole run; OpSkills 0.43.0 or later). A step that asks for it
 gets `OPSKILLS_BRIDGE_URL` and `OPSKILLS_BRIDGE_TOKEN`, to run commands on its hosts with
 `POST /api/v1/bridge/exec`. The
 [plugin format](https://github.com/opskills-app/plugins#several-things-in-one-plugin-and-steps)

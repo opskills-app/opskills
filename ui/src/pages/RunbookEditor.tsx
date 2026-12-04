@@ -1148,7 +1148,12 @@ function PluginFields({
         </select>
         {item && (
           <p className="mt-1.5 text-xs text-muted">
-            {item.description} {item.scope === "group" ? "It runs once for the hosts that go together in the rollout: all of them when they run all at once, each batch, or one host at a time." : "It runs once for each host."}
+            {item.description}{" "}
+            {item.scope === "group"
+              ? "It runs once for the hosts that go together in the rollout: all of them when they run all at once, each batch, or one host at a time."
+              : item.scope === "run"
+                ? "It runs once for the whole run, when every host has got here: the steps before it are done on every host first, and the hosts go on after it. The first host whose conditions hold runs it; the others take its result and its outputs."
+                : "It runs once for each host."}
           </p>
         )}
         {plugin.name && !item && !loading && <ErrorNote>{owner ? `${owner.title} has no step called ${plugin.step}.` : `The plugin ${plugin.name} isn't installed. A server admin can install it in Settings > Plugins.`}</ErrorNote>}

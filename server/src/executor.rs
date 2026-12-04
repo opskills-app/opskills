@@ -27,7 +27,7 @@ use crate::notify::Notifier;
 use crate::hub::{AgentMsg, CONTACT_TIMEOUT, End, Hub, Job, JobEnd, PICKUP_TIMEOUT};
 use crate::model::{
     Approval, ApprovalOutcome, ApprovalStep, CallStep, CopyStep, Decision, FailurePolicy, HttpStep, InputValue, LOCAL_HOST_ID, LOCAL_HOST_NAME, LimitAction, LogLine, MAX_CALL_DEPTH, MAX_OUTPUT_VALUE, MAX_STEP_OUTPUTS, PluginStep, Run, RunHost, Runbook, SettingKind,
-    Status, StepResult,
+    Status, StepResult, Wave,
     now_ms, resolve_inputs,
 };
 use crate::model::{Condition, EndScope, EndStatus, Ended, Highlight, OutputOptions, Shown, View, MAX_CAPTURED_OUTPUT, MAX_SHARED_VALUES};
@@ -480,7 +480,9 @@ impl Executor {
 
         let hosts = if run.hosts.is_empty() { vec![RunHost { id: LOCAL_HOST_ID.into(), name: LOCAL_HOST_NAME.into(), attributes: Default::default(), tags: vec![], ssh: None }] } else { run.hosts.clone() };
         let per_host = run.steps.len() / hosts.len();
-        let group_steps = self.group_steps(&run.steps[..per_host]);
+        let group_steps = self.steps_with_scope(&run.steps[..per_host], crate::model::StepScope::Group);
+        let once: HashMap<usize, tokio::sync::Mutex<Option<OnceDone>>> = self.steps_with_scope(&run.steps[..per_host], crate::model::StepScope::Run).into_iter().map(|k| (k, tokio::sync::Mutex::new(None))).collect();
+        let parts = parts(per_host, &once.keys().copied().collect::<Vec<_>>());
         let waves = run.rollout.waves_for(&hosts);
         let pause = run.rollout.pause_seconds;
         let shared = Shared {
@@ -498,44 +500,24 @@ impl Executor {
             run_limit,
             states: Mutex::default(),
             refreshed: Default::default(),
+            once,
         };
-        for (w, wave) in waves.iter().enumerate() {
-            let first = wave.hosts.start;
-            let (step0, name0) = (first * per_host, hosts[first].name.as_str());
-            if w > 0 && pause > 0 && shared.may_start_hosts() {
-                shared.system(step0, name0, &format!("Waiting {} before the next hosts.", human_duration(pause)));
-                let until = Instant::now() + Duration::from_secs(pause);
-                // Looks up now and then: a step may end the run while it waits.
-                while shared.may_start_hosts() && Instant::now() < until {
-                    tokio::select! {
-                        _ = tokio::time::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_secs(1))) => {}
-                        _ = wait_cancel(&mut cancel_rx) => break,
+        // What each host carries from one part of the run to the next.
+        let slots: Vec<Mutex<Option<HostRun>>> = hosts.iter().map(|_| Mutex::new(None)).collect();
+        for part in &parts {
+            let steps = match part {
+                Part::Hosts(steps) => steps.clone(),
+                Part::Once(k) => {
+                    // Every host has got here: the first one whose conditions hold runs
+                    // the step, and the others take how it went.
+                    for (h, slot) in slots.iter().enumerate() {
+                        self.run_host(&shared, h, *k..*k + 1, slot, cancel_rx.clone(), None).await;
                     }
+                    continue;
                 }
-            }
-            if *cancel_rx.borrow() {
-                shared.stopped();
-            }
-            if !wave.label.is_empty() && shared.may_start_hosts() {
-                let names: Vec<&str> = hosts[wave.hosts.clone()].iter().map(|h| h.name.as_str()).collect();
-                shared.system(step0, name0, &format!("{}: {}", wave.label, names.join(", ")));
-            }
-            if group_steps.is_empty() {
-                // Hosts of a wave run concurrently, at most `concurrency` at a time, all in this task.
-                stream::iter(wave.hosts.clone())
-                    .map(|h| self.run_host(&shared, h, cancel_rx.clone(), None))
-                    .buffer_unordered(wave.concurrency.max(1))
-                    .collect::<Vec<()>>()
-                    .await;
-            } else {
-                // A step that runs once for several hosts needs to know which: the hosts
-                // go in groups of `concurrency`, and a group's hosts meet at that step.
-                let members: Vec<usize> = wave.hosts.clone().collect();
-                for group in members.chunks(wave.concurrency.max(1)) {
-                    let meet = Meet::new(group, &group_steps);
-                    futures_util::future::join_all(group.iter().map(|h| self.run_host(&shared, *h, cancel_rx.clone(), Some(&meet)))).await;
-                }
-            }
+            };
+            let group_steps: Vec<usize> = group_steps.iter().copied().filter(|k| steps.contains(k)).collect();
+            self.roll_out(&shared, &waves, pause, &steps, &group_steps, &slots, &mut cancel_rx).await;
         }
 
         let Shared { run, sink, state, .. } = shared;
@@ -567,24 +549,95 @@ impl Executor {
         }
     }
 
-    /// Run every step of host `h`, one after another, unless the run already stopped
-    /// starting hosts. Updates the shared run as it goes.
-    async fn run_host(self: &Arc<Self>, sh: &Shared<'_>, h: usize, mut cancel_rx: watch::Receiver<bool>, meet: Option<&Meet>) {
+    /// One part of the run that goes host by host: the steps `steps` (places among a
+    /// host's steps) on every host, wave after wave as the rollout says.
+    #[allow(clippy::too_many_arguments)]
+    async fn roll_out(self: &Arc<Self>, shared: &Shared<'_>, waves: &[Wave], pause: u64, steps: &std::ops::Range<usize>, group_steps: &[usize], slots: &[Mutex<Option<HostRun>>], cancel_rx: &mut watch::Receiver<bool>) {
+        let hosts = shared.hosts;
+        for (w, wave) in waves.iter().enumerate() {
+            let first = wave.hosts.start;
+            let (step0, name0) = (first * shared.per_host + steps.start, hosts[first].name.as_str());
+            if w > 0 && pause > 0 && shared.may_start_hosts() {
+                shared.system(step0, name0, &format!("Waiting {} before the next hosts.", human_duration(pause)));
+                let until = Instant::now() + Duration::from_secs(pause);
+                // Looks up now and then: a step may end the run while it waits.
+                while shared.may_start_hosts() && Instant::now() < until {
+                    tokio::select! {
+                        _ = tokio::time::sleep(until.saturating_duration_since(Instant::now()).min(Duration::from_secs(1))) => {}
+                        _ = wait_cancel(cancel_rx) => break,
+                    }
+                }
+            }
+            if *cancel_rx.borrow() {
+                shared.stopped();
+            }
+            if !wave.label.is_empty() && shared.may_start_hosts() {
+                let names: Vec<&str> = hosts[wave.hosts.clone()].iter().map(|h| h.name.as_str()).collect();
+                shared.system(step0, name0, &format!("{}: {}", wave.label, names.join(", ")));
+            }
+            if group_steps.is_empty() {
+                // Hosts of a wave run concurrently, at most `concurrency` at a time, all in this task.
+                stream::iter(wave.hosts.clone())
+                    .map(|h| self.run_host(shared, h, steps.clone(), &slots[h], cancel_rx.clone(), None))
+                    .buffer_unordered(wave.concurrency.max(1))
+                    .collect::<Vec<()>>()
+                    .await;
+            } else {
+                // A step that runs once for several hosts needs to know which: the hosts
+                // go in groups of `concurrency`, and a group's hosts meet at that step.
+                let members: Vec<usize> = wave.hosts.clone().collect();
+                for group in members.chunks(wave.concurrency.max(1)) {
+                    let meet = Meet::new(group, group_steps);
+                    futures_util::future::join_all(group.iter().map(|h| self.run_host(shared, *h, steps.clone(), &slots[*h], cancel_rx.clone(), Some(&meet)))).await;
+                }
+            }
+        }
+    }
+
+    /// Run host `h`'s steps `steps` (places among its steps), one after another, unless
+    /// the run already stopped starting hosts. `slot` holds what the host carries from
+    /// one part of the run to the next. Updates the shared run as it goes.
+    #[allow(clippy::too_many_arguments)]
+    async fn run_host(self: &Arc<Self>, sh: &Shared<'_>, h: usize, steps: std::ops::Range<usize>, slot: &Mutex<Option<HostRun>>, mut cancel_rx: watch::Receiver<bool>, meet: Option<&Meet>) {
         let host = &sh.hosts[h];
-        let range = h * sh.per_host..(h + 1) * sh.per_host;
+        // All of this host's steps in the run, and those of this part.
+        let all = h * sh.per_host..(h + 1) * sh.per_host;
+        let range = all.start + steps.start..all.start + steps.end;
         // Whatever happens to this host, the others of its group must not wait for it at
         // a step it never reaches.
         let _leaving = meet.map(|m| Leaving { meet: m, host: h });
         if *cancel_rx.borrow() {
             sh.stopped();
         }
-        if !sh.may_start_hosts() {
+        let (run_id, run_timeout, finish_anyway, limit_lines, exact_order) = {
+            let r = sh.run.lock().unwrap();
+            (r.id.clone(), r.timeout_seconds, r.on_step_failure == FailurePolicy::FinishThenFail, r.output_limit.lines, r.exact_order)
+        };
+        let carried = slot.lock().unwrap().take();
+        let started_before = carried.is_some();
+        // Whether the host may take steps now. A host new to the run, or to this part of
+        // it, doesn't start once the rollout stopped after a failure; a host that failed
+        // and finishes its steps anyway goes on.
+        let may_go = |sh: &Shared<'_>, failed: bool| {
+            let s = sh.state.lock().unwrap();
+            s.halt.is_none() && (!s.stop_new_hosts || failed)
+        };
+        if carried.as_ref().is_some_and(|c| c.done) || !may_go(sh, carried.as_ref().is_some_and(|c| c.failed)) {
             sh.update(self, |r| range.clone().for_each(|i| r.steps[i].status = Status::Skipped));
+            if let Some(mut c) = carried {
+                c.done = true;
+                self.clean_up(sh, h, &run_id, &mut c).await;
+                *slot.lock().unwrap() = Some(c);
+            }
             return;
         }
-        let (run_id, run_timeout, finish_anyway, limit_lines, mut env, mut template_values, exact_order) = {
-            let r = sh.run.lock().unwrap();
-            (r.id.clone(), r.timeout_seconds, r.on_step_failure == FailurePolicy::FinishThenFail, r.output_limit.lines, sh.values.env(&r, host), sh.values.template_values(&r, host), r.exact_order)
+        let HostRun { mut env, mut template_values, mut answers, mut handed_on, failed: mut host_failed, done: mut host_done, mut ready, mut ssh, mut files_here, counted, cleaned } = match carried {
+            Some(c) => c,
+            None => {
+                let r = sh.run.lock().unwrap();
+                let (env, template_values) = (sh.values.env(&r, host), sh.values.template_values(&r, host));
+                HostRun { env, template_values, answers: BTreeMap::new(), handed_on: BTreeMap::new(), failed: false, done: false, ready: false, ssh: None, files_here: false, counted: false, cleaned: false }
+            }
         };
         // One pipe for both streams keeps lines in their exact order.
         let order = |command: String| if exact_order { format!("exec 2>&1\n{command}") } else { command };
@@ -594,61 +647,57 @@ impl Executor {
         // Where a plugin's steps for this host work, on this server: the run's own folder
         // for the server itself, one beside it for any other host.
         let plugin_home = if local { workdir.clone() } else { self.work_root.join(format!("{run_id}.{h}")) };
-        // The JSON answers of this host's HTTP steps, by step id, for `json.<path>` outputs.
-        let mut answers: BTreeMap<String, serde_json::Value> = BTreeMap::new();
-        // Every output set on this host, later steps winning: what a call step's caller gets.
-        let mut handed_on: BTreeMap<String, (String, String)> = BTreeMap::new();
-        // A step failed that doesn't continue on error: this host fails.
-        let mut host_failed = false;
-        // This host's later steps are skipped.
-        let mut host_done = false;
-        if local
-            && let Err(err) = std::fs::create_dir_all(&workdir) {
-                sh.system(range.start, name, &format!("Could not create the working directory: {err}"));
-                host_failed = true;
-                host_done = true;
-            }
-        // A host without the agent: its credential, and the host keys to trust.
-        let mut ssh: Option<SshReady> = None;
-        if let Some(target) = &host.ssh
-            && !host_done
-            && sh.may_start_hosts()
-        {
-            match self.prepare_ssh(sh, range.start, host, target).await {
-                Ok((credential, keys, via)) => ssh = Some((target.clone(), credential, keys, via)),
-                Err(msg) => {
-                    sh.system(range.start, name, &msg);
+        // A step that runs once for the whole run is done on this server: the host's own
+        // things are put in place before the first step it takes itself.
+        let for_hosts = !(steps.len() == 1 && sh.once.contains_key(&steps.start));
+        let going = |sh: &Shared<'_>| if started_before { sh.state.lock().unwrap().halt.is_none() } else { sh.may_start_hosts() };
+        if for_hosts && !ready {
+            ready = true;
+            if local
+                && let Err(err) = std::fs::create_dir_all(&workdir) {
+                    sh.system(range.start, name, &format!("Could not create the working directory: {err}"));
                     host_failed = true;
                     host_done = true;
                 }
-            }
-        }
-        // The run's files, in this host's work folder before its first step: there, each
-        // file input is the file's path.
-        let mut files_here = false;
-        if !sh.values.files.is_empty() && !host_done && sh.may_start_hosts() {
-            match self.deliver_files(sh, &run_id, host, &workdir, ssh.as_ref(), &mut cancel_rx).await {
-                Ok(paths) => {
-                    files_here = true;
-                    for (file, path) in sh.values.files.iter().zip(paths) {
-                        let variable = format!("OPSKILLS_INPUT_{}", file.input.to_ascii_uppercase());
-                        match env.iter_mut().find(|(k, _)| *k == variable) {
-                            Some((_, v)) => *v = path.clone(),
-                            None => env.push((variable, path.clone())),
-                        }
-                        template_values.insert(format!("inputs.{}", file.input), path);
-                    }
-                    let list: Vec<String> = sh.values.files.iter().map(|f| format!("{} ({})", f.name, human_bytes(f.size))).collect();
-                    sh.system(range.start, name, &format!("Put {} in the work folder: {}.", if list.len() == 1 { "the run's file" } else { "the run's files" }, list.join(", ")));
-                }
-                Err(msg) => {
-                    if *cancel_rx.borrow() {
-                        sh.stopped();
-                    } else {
+            if let Some(target) = &host.ssh
+                && !host_done
+                && going(sh)
+            {
+                match self.prepare_ssh(sh, range.start, host, target).await {
+                    Ok((credential, keys, via)) => ssh = Some((target.clone(), credential, keys, via)),
+                    Err(msg) => {
                         sh.system(range.start, name, &msg);
                         host_failed = true;
+                        host_done = true;
                     }
-                    host_done = true;
+                }
+            }
+            // The run's files, in this host's work folder before its first step: there, each
+            // file input is the file's path.
+            if !sh.values.files.is_empty() && !host_done && going(sh) {
+                match self.deliver_files(sh, &run_id, host, &workdir, ssh.as_ref(), &mut cancel_rx).await {
+                    Ok(paths) => {
+                        files_here = true;
+                        for (file, path) in sh.values.files.iter().zip(paths) {
+                            let variable = format!("OPSKILLS_INPUT_{}", file.input.to_ascii_uppercase());
+                            match env.iter_mut().find(|(k, _)| *k == variable) {
+                                Some((_, v)) => *v = path.clone(),
+                                None => env.push((variable, path.clone())),
+                            }
+                            template_values.insert(format!("inputs.{}", file.input), path);
+                        }
+                        let list: Vec<String> = sh.values.files.iter().map(|f| format!("{} ({})", f.name, human_bytes(f.size))).collect();
+                        sh.system(range.start, name, &format!("Put {} in the work folder: {}.", if list.len() == 1 { "the run's file" } else { "the run's files" }, list.join(", ")));
+                    }
+                    Err(msg) => {
+                        if *cancel_rx.borrow() {
+                            sh.stopped();
+                        } else {
+                            sh.system(range.start, name, &msg);
+                            host_failed = true;
+                        }
+                        host_done = true;
+                    }
                 }
             }
         }
@@ -656,18 +705,18 @@ impl Executor {
             if host_done || sh.state.lock().unwrap().halt.is_some() {
                 sh.update(self, |r| r.steps[i].status = Status::Skipped);
                 if let Some(m) = meet {
-                    m.wont_come(i - range.start, h);
+                    m.wont_come(i - all.start, h);
                 }
                 continue;
             }
-            let number = i - range.start + 1;
-            let last_on_host = i + 1 == range.end;
+            let number = i - all.start + 1;
+            let last_on_host = i + 1 == all.end;
             let step = sh.run.lock().unwrap().steps[i].clone();
             sh.update(self, |r| {
                 r.steps[i].status = Status::Running;
                 r.steps[i].started_at = Some(now_ms());
             });
-            if sh.hosts.len() > 1 && number == 1 {
+            if sh.hosts.len() > 1 && for_hosts && i == range.start {
                 sh.system(i, name, &format!("Host {} of {}: {}", h + 1, sh.hosts.len(), name));
             }
             sh.system(i, name, &format!("Step {number}: {}", step.name));
@@ -733,6 +782,11 @@ impl Executor {
             let more_after_failure = !last_on_host && (step.continue_on_error || finish_anyway);
             let mut attempt = 0;
             let mut key_changed = false;
+            // A step that runs once for the whole run: this host runs it, holding it until
+            // done, or takes how it went for the host that did.
+            let once = sh.once.get(&(number - 1)).filter(|_| missing.is_none());
+            let mut leading: Option<tokio::sync::MutexGuard<'_, Option<OnceDone>>> = None;
+            let mut followed = false;
             let result = loop {
                 attempt += 1;
                 if attempt > 1 {
@@ -770,14 +824,35 @@ impl Executor {
                     answer = json;
                     end
                 } else if let Some(plugin) = &step.plugin {
-                    let p = PluginRun { number, attempt, host, hosts: vec![host], home: &plugin_home, step: &step, plugin, values: &template_values, timeout };
-                    // The first attempt of a step that runs once for a group is made with
-                    // the group; a retry is for this host alone.
-                    match meet.and_then(|m| m.points.get(&(number - 1))).filter(|_| attempt == 1) {
-                        Some(point) => self.group_step(sh, meet.expect("has a point"), point, h, i, p, &mut cancel_rx).await,
-                        None => {
-                            let (end, marks) = self.plugin_step(sh, i, p, &mut cancel_rx).await;
-                            host_end(&end, marks.get(&host.id))
+                    let hosts = if once.is_some() { sh.hosts.iter().collect() } else { vec![host] };
+                    let p = PluginRun { number, attempt, host, hosts, home: &plugin_home, step: &step, plugin, values: &template_values, timeout };
+                    if let Some(cell) = once.filter(|_| attempt == 1) {
+                        match self.once_step(sh, cell, i, name, &mut cancel_rx).await {
+                            Some(Once::Lead(guard)) => {
+                                leading = Some(guard);
+                                self.plugin_step(sh, i, p, &mut cancel_rx).await.0
+                            }
+                            Some(Once::Follow(end)) => {
+                                followed = true;
+                                end
+                            }
+                            None => {
+                                followed = true;
+                                JobEnd { end: End::Cancelled, exit_code: None, error: None }
+                            }
+                        }
+                    } else if once.is_some() {
+                        // The host that runs it for the run tries again.
+                        self.plugin_step(sh, i, p, &mut cancel_rx).await.0
+                    } else {
+                        // The first attempt of a step that runs once for a group is made
+                        // with the group; a retry is for this host alone.
+                        match meet.and_then(|m| m.points.get(&(number - 1))).filter(|_| attempt == 1) {
+                            Some(point) => self.group_step(sh, meet.expect("has a point"), point, h, i, p, &mut cancel_rx).await,
+                            None => {
+                                let (end, marks) = self.plugin_step(sh, i, p, &mut cancel_rx).await;
+                                host_end(&end, marks.get(&host.id))
+                            }
                         }
                     }
                 } else if let Some(call) = &step.call {
@@ -851,8 +926,9 @@ impl Executor {
                     }
                 };
                 let succeeded = result.end == End::Exited && result.exit_code == Some(0);
-                // Trying again can't help while the host key doesn't match.
-                if succeeded || result.end == End::Cancelled || attempt >= tries || key_changed {
+                // Trying again can't help while the host key doesn't match, and a host that
+                // took another's result doesn't try on its own.
+                if succeeded || result.end == End::Cancelled || attempt >= tries || key_changed || followed {
                     break result;
                 }
                 sh.system(i, name, &failure_message(&result, timeout));
@@ -884,6 +960,11 @@ impl Executor {
                 }
                 (sink.limit_hit, sink.take_outputs(i), sink.shared.iter().map(|(k, (_, shown))| (k.clone(), shown.clone())).collect::<BTreeMap<String, String>>())
             };
+            // The hosts that reach a step that runs once for the run after this one take this.
+            if let Some(mut done) = leading.take() {
+                let version = sh.run.lock().unwrap().steps[i].plugin_version.clone();
+                *done = Some(OnceDone { end: result.clone(), outputs: outputs.clone(), host: name.to_string(), version });
+            }
             // Later steps on this host read them as `{{ steps.<id>.outputs.<name> }}`.
             if !step.id.is_empty() {
                 let prefix = format!("steps.{}.outputs.", step.id);
@@ -984,21 +1065,15 @@ impl Executor {
                 }
             }
         }
-        if local {
-            let _ = std::fs::remove_dir_all(&workdir);
-        } else if plugin_home.exists() {
-            let _ = std::fs::remove_dir_all(&plugin_home);
+        let mut carried = HostRun { env, template_values, answers, handed_on, failed: host_failed, done: host_done, ready, ssh, files_here, counted, cleaned };
+        // Done with its last step, or with all it will do: its work folders go now.
+        if carried.done || range.end == all.end {
+            self.clean_up(sh, h, &run_id, &mut carried).await;
         }
-        // A host that got files and then not its last step (a cancel, a skipped step)
-        // would keep them: the work folder goes now, whatever happened.
-        if files_here && !local {
-            self.remove_work_folder(&run_id, host, ssh.as_ref()).await;
-        }
-        // A called run has one host: what it set goes back to the calling step.
-        if sh.live.called {
-            *sh.live.outputs.lock().unwrap() = handed_on;
-        }
-        if host_failed {
+        let newly_failed = carried.failed && !carried.counted;
+        carried.counted |= carried.failed;
+        *slot.lock().unwrap() = Some(carried);
+        if newly_failed {
             let stop = sh.stop_on_host_failure;
             {
                 let mut s = sh.state.lock().unwrap();
@@ -1013,6 +1088,89 @@ impl Executor {
             }
         }
     }
+
+    /// Once a host is done with the run: its work folders go, on this server and, with
+    /// the run's files, on the host (a cancel or a skipped step would leave them), and a
+    /// called run's outputs go back to the step that called it.
+    async fn clean_up(&self, sh: &Shared<'_>, h: usize, run_id: &str, c: &mut HostRun) {
+        if c.cleaned {
+            return;
+        }
+        c.cleaned = true;
+        let host = &sh.hosts[h];
+        let local = host.id == LOCAL_HOST_ID;
+        let workdir = self.work_root.join(run_id);
+        let plugin_home = if local { workdir.clone() } else { self.work_root.join(format!("{run_id}.{h}")) };
+        if local {
+            let _ = std::fs::remove_dir_all(&workdir);
+        } else if plugin_home.exists() {
+            let _ = std::fs::remove_dir_all(&plugin_home);
+        }
+        if c.files_here && !local {
+            self.remove_work_folder(run_id, host, c.ssh.as_ref()).await;
+        }
+        // A called run has one host: what it set goes back to the calling step.
+        if sh.live.called {
+            *sh.live.outputs.lock().unwrap() = std::mem::take(&mut c.handed_on);
+        }
+    }
+}
+
+/// A run's steps in the order they go. A step that runs once for the whole run waits
+/// until every host has got there, so it splits the others: the steps before it go host
+/// by host as the rollout says, then it runs once, then the steps after it go host by
+/// host again.
+#[derive(Debug, PartialEq)]
+enum Part {
+    /// Steps each host takes, by their places among a host's steps.
+    Hosts(std::ops::Range<usize>),
+    /// A step that runs once for the whole run, by its place.
+    Once(usize),
+}
+
+/// The parts of a run whose hosts have `per_host` steps each, of which those at `once`
+/// run once for the whole run.
+fn parts(per_host: usize, once: &[usize]) -> Vec<Part> {
+    let mut once = once.to_vec();
+    once.sort_unstable();
+    let mut parts = Vec::new();
+    let mut start = 0;
+    for k in once.into_iter().filter(|k| *k < per_host) {
+        if k > start {
+            parts.push(Part::Hosts(start..k));
+        }
+        parts.push(Part::Once(k));
+        start = k + 1;
+    }
+    if start < per_host {
+        parts.push(Part::Hosts(start..per_host));
+    }
+    parts
+}
+
+/// What a host carries from one part of its run to the next.
+struct HostRun {
+    env: Vec<(String, String)>,
+    template_values: BTreeMap<String, String>,
+    /// The JSON answers of this host's HTTP steps, by step id, for `json.<path>` outputs.
+    answers: BTreeMap<String, serde_json::Value>,
+    /// Every output set on this host, later steps winning: what a call step's caller gets.
+    handed_on: BTreeMap<String, (String, String)>,
+    /// A step failed that doesn't continue on error: this host fails.
+    failed: bool,
+    /// This host's later steps are skipped.
+    done: bool,
+    /// Its work folder, SSH credential and the run's files are in place: done before the
+    /// first step it takes itself.
+    ready: bool,
+    /// A host without the agent: its credential, and the host keys to trust.
+    ssh: Option<SshReady>,
+    /// The run's files were put on it.
+    files_here: bool,
+    /// Its failure was counted for the run.
+    counted: bool,
+    /// Its work folders are gone.
+    cleaned: bool,
 }
 
 /// What every host of a run shares while it runs. Locks are held only briefly and
@@ -1039,6 +1197,28 @@ struct Shared<'a> {
     /// How each refresh step went, by its place among a host's steps: it is done once
     /// for the run, and every host's step reports the same.
     refreshed: tokio::sync::Mutex<HashMap<usize, Result<Vec<String>, String>>>,
+    /// The plugin steps that run once for the whole run, by their place among a host's
+    /// steps: empty until the host that runs one is done with it, held by that host while
+    /// it runs it.
+    once: HashMap<usize, tokio::sync::Mutex<Option<OnceDone>>>,
+}
+
+/// How a step that runs once for the whole run ended, for the hosts that reach it after.
+#[derive(Clone)]
+struct OnceDone {
+    end: JobEnd,
+    outputs: BTreeMap<String, (String, String)>,
+    /// The host that ran it, and the plugin's version it ran.
+    host: String,
+    version: Option<String>,
+}
+
+/// What a host does at a step that runs once for the whole run.
+enum Once<'s> {
+    /// Run it, for every host, holding the step until it's done.
+    Lead(tokio::sync::MutexGuard<'s, Option<OnceDone>>),
+    /// Take how it went for the host that ran it.
+    Follow(JobEnd),
 }
 
 /// A background task that ends with whatever holds this.
@@ -1303,7 +1483,8 @@ impl Executor {
         Ok(state.to_string())
     }
 
-    fn group_steps(&self, steps: &[StepResult]) -> Vec<usize> {
+    /// The places among a host's steps of the plugin steps that run with `scope`.
+    fn steps_with_scope(&self, steps: &[StepResult], scope: crate::model::StepScope) -> Vec<usize> {
         if !steps.iter().any(|s| s.plugin.is_some()) {
             return vec![];
         }
@@ -1312,10 +1493,41 @@ impl Executor {
             .iter()
             .enumerate()
             .filter(|(_, s)| {
-                s.plugin.as_ref().is_some_and(|p| installed.iter().find(|i| i.manifest.name == p.name).and_then(|i| i.manifest.step(&p.step)).is_some_and(|item| item.scope == crate::model::StepScope::Group))
+                s.plugin.as_ref().is_some_and(|p| installed.iter().find(|i| i.manifest.name == p.name).and_then(|i| i.manifest.step(&p.step)).is_some_and(|item| item.scope == scope))
             })
             .map(|(k, _)| k)
             .collect()
+    }
+
+    /// A plugin's step that runs once for the whole run, at host `name`, once every host
+    /// has got there: the first one to come runs it, holding the step; the others take its
+    /// result and outputs (or wait for it, if it is still running). None when the run is
+    /// stopped while waiting.
+    async fn once_step<'s>(&self, sh: &Shared<'_>, cell: &'s tokio::sync::Mutex<Option<OnceDone>>, i: usize, name: &str, cancel_rx: &mut watch::Receiver<bool>) -> Option<Once<'s>> {
+        let guard = match cell.try_lock() {
+            Ok(guard) => guard,
+            Err(_) => {
+                sh.sink.lock().unwrap().note(i, name, "This step runs once for the whole run, and another host is running it: waiting for it.");
+                tokio::select! {
+                    guard = cell.lock() => guard,
+                    _ = wait_cancel(cancel_rx) => return None,
+                }
+            }
+        };
+        let Some(done) = guard.as_ref().cloned() else {
+            if sh.hosts.len() > 1 {
+                sh.sink.lock().unwrap().note(i, name, "This step runs once for the whole run: here, for every host. The others take how it goes.");
+            }
+            return Some(Once::Lead(guard));
+        };
+        drop(guard);
+        sh.update(self, |r| r.steps[i].plugin_version = done.version.clone());
+        let mut sink = sh.sink.lock().unwrap();
+        sink.note(i, name, &format!("This step runs once for the whole run, and ran on {}: its output is there.", done.host));
+        for (key, (value, shown)) in &done.outputs {
+            sink.set_output(i, name, key, value, shown);
+        }
+        Some(Once::Follow(done.end))
     }
 
     /// A plugin's step that runs once for a group of hosts. Each host of the group waits
@@ -1375,6 +1587,15 @@ impl Executor {
                             r.steps[place(m)].plugin_version = version.clone();
                         }
                     });
+                    // It ran for each of them: each has its outputs.
+                    {
+                        let mut sink = sh.sink.lock().unwrap();
+                        if let Some(outputs) = sink.outputs.get(&place(members[0])).cloned() {
+                            for &m in &members[1..] {
+                                sink.outputs.insert(place(m), outputs.clone());
+                            }
+                        }
+                    }
                     let results: HashMap<usize, JobEnd> = members.iter().map(|&m| (m, host_end(&end, marks.get(&sh.hosts[m].id)))).collect();
                     let mine = results[&h].clone();
                     point.state.lock().unwrap().results = Some(results);
@@ -1438,7 +1659,8 @@ impl Executor {
         let Some(item) = manifest.step(&plugin.step) else {
             return JobEnd::not_run(format!("{} {} has no step called {}. Edit this step.", manifest.title, manifest.version, plugin.step));
         };
-        let grouped = item.scope == crate::model::StepScope::Group;
+        // A step for a group or for the run has its hosts in the document, not in the environment.
+        let grouped = item.scope.shared();
         // The plugin may have been updated since the runbook was saved.
         let mut settings = plugin.settings.clone();
         if let Err(why) = item.check_settings(&manifest.title, &mut settings, true) {
@@ -1446,6 +1668,20 @@ impl Executor {
         }
         // The runbook's secrets, by the variable names its commands know them by.
         let mut values = values.clone();
+        // A step for several hosts reads the outputs of the earlier steps that ran once for
+        // the whole run as that run left them, also on a host whose condition skipped one.
+        if grouped {
+            let ids: Vec<String> = sh.run.lock().unwrap().steps[..sh.per_host].iter().map(|s| s.id.clone()).collect();
+            for (k, cell) in sh.once.iter().filter(|(k, _)| **k + 1 < number) {
+                if let Ok(done) = cell.try_lock()
+                    && let (Some(done), Some(id)) = (done.as_ref(), ids.get(*k))
+                {
+                    let prefix = format!("steps.{id}.outputs.");
+                    values.retain(|key, _| !key.starts_with(&prefix));
+                    values.extend(done.outputs.iter().map(|(name, (value, _))| (format!("{prefix}{name}"), value.clone())));
+                }
+            }
+        }
         values.extend(sh.values.secrets.iter().map(|(name, value)| (format!("secrets.{name}"), value.clone())));
         let mut filled: BTreeMap<String, String> = BTreeMap::new();
         for s in &item.settings {
@@ -1533,7 +1769,7 @@ impl Executor {
         let input = serde_json::to_vec(&document).unwrap_or_default();
         let on_line = |stream: &'static str, line: String| {
             // How one host of a group fared: for OpSkills, not for the output.
-            if grouped
+            if item.scope == crate::model::StepScope::Group
                 && stream == "stdout"
                 && let Some(mark) = line.strip_prefix(HOST_MARK).and_then(HostMark::read)
             {
@@ -2932,5 +3168,18 @@ async fn read_lines(reader: impl AsyncRead + Unpin, stream: &'static str, tx: mp
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Part, parts};
+
+    #[test]
+    fn a_step_that_runs_once_splits_the_others() {
+        assert_eq!(parts(3, &[]), [Part::Hosts(0..3)]);
+        assert_eq!(parts(5, &[4, 0, 1]), [Part::Once(0), Part::Once(1), Part::Hosts(2..4), Part::Once(4)]);
+        assert_eq!(parts(4, &[2]), [Part::Hosts(0..2), Part::Once(2), Part::Hosts(3..4)]);
+        assert_eq!(parts(1, &[0]), [Part::Once(0)]);
     }
 }

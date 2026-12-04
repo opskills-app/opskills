@@ -599,8 +599,8 @@ export interface Provided {
   name: string;
   title: string;
   description?: string;
-  /** For a step: once for each host, or once for the hosts that go together. */
-  scope?: "host" | "group";
+  /** For a step: once for each host, once for the hosts that go together, or once for the whole run. */
+  scope?: "host" | "group" | "run";
   /** For a step: it runs commands on its hosts through OpSkills. */
   bridge?: boolean;
   settings: PluginSettingDef[];
