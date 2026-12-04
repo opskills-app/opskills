@@ -554,6 +554,24 @@ async fn a_step_for_the_run_runs_once_whatever_the_rollout() {
     let r = call(&s.app, "POST", "/api/v1/runbooks", Some(json!({"name": "Per host", "steps": [once(json!({"TITLE": "on {{ host.name }}"}))]})), Some(&c), true).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
     assert!(r.body.contains("Open a ticket runs once for the whole run, so its settings can't use {{ host.name }}"), "{}", r.body);
+
+    // They can use the outputs of an earlier step that ran once for the whole run: every
+    // host has the same. A host's own step outputs stay out.
+    let mut close = once(json!({"TITLE": "close {{ steps.ticket.outputs.ticket }}"}));
+    close["name"] = json!("Close");
+    close["id"] = json!("close");
+    for rollout in [json!({}), json!({"mode": "parallel"})] {
+        let (done, lines) = run_it(json!({"name": "Open and close", "targets": targets, "rollout": rollout, "steps": [once(json!({})), close.clone()]})).await;
+        assert_eq!(done["status"], "succeeded", "{lines:#?}");
+        assert_eq!(ran(&lines), ["ticket for 3 hosts, attempt 1, host variable [none], title []", "ticket for 3 hosts, attempt 1, host variable [none], title [close T-1]"], "{lines:#?}");
+    }
+    let mut after_greet = once(json!({"TITLE": "{{ steps.greet.outputs.greeting }}"}));
+    after_greet["id"] = json!("after");
+    let mut first = greet(json!({"WHO": "x"}));
+    first["id"] = json!("greet");
+    let r = call(&s.app, "POST", "/api/v1/runbooks", Some(json!({"name": "Per host output", "steps": [first, after_greet]})), Some(&c), true).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    assert!(r.body.contains("so its settings can't use {{ steps.greet.outputs.greeting }}, which each host has its own value of. The outputs of an earlier step that runs once for the whole run can be used"), "{}", r.body);
 }
 
 #[tokio::test]

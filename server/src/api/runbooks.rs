@@ -123,9 +123,13 @@ fn check_plugin_steps(st: &AppState, ws: &str, input: &mut RunbookInput, given: 
             &stored
         }
     };
+    // The steps so far that run once for the whole run: every host has their outputs, the
+    // same ones.
+    let mut once: Vec<String> = Vec::new();
     for (i, step) in input.steps.iter_mut().enumerate() {
-        let Some(plugin) = step.plugin.as_mut() else { continue };
         let n = i + 1;
+        let id = step.effective_id(n);
+        let Some(plugin) = step.plugin.as_mut() else { continue };
         let p = installed
             .iter()
             .find(|p| p.manifest.name == plugin.name)
@@ -155,11 +159,18 @@ fn check_plugin_steps(st: &AppState, ws: &str, input: &mut RunbookInput, given: 
             return Err(bad(format!("Step {n}: {} doesn't reach hosts through OpSkills, so it can't be given every host of the workspace.", item.title)));
         }
         // What differs from host to host has no one value in a step that runs once for several.
+        // The outputs of an earlier step that ran once for the whole run are the same on
+        // every host.
+        let per_host = |scope: &str, name: &str| scope == "host" || (scope == "steps" && !crate::template::step_output(name).is_some_and(|(sid, _)| once.iter().any(|o| o == sid)));
         if item.scope.shared()
-            && let Some((scope, name)) = plugin.settings.values().flat_map(|v| crate::template::references(v)).find(|(scope, _)| scope == "host" || scope == "steps")
+            && let Some((scope, name)) = plugin.settings.values().flat_map(|v| crate::template::references(v)).find(|(scope, name)| per_host(scope, name))
         {
-            let once = if item.scope == crate::model::StepScope::Run { "once for the whole run" } else { "once for several hosts" };
-            return Err(bad(format!("Step {n}: {} runs {once}, so its settings can't use {{{{ {scope}.{name} }}}}, which each host has its own value of.", item.title)));
+            let how = if item.scope == crate::model::StepScope::Run { "once for the whole run" } else { "once for several hosts" };
+            let fine = if scope == "steps" { " The outputs of an earlier step that runs once for the whole run can be used: they are the same on every host." } else { "" };
+            return Err(bad(format!("Step {n}: {} runs {how}, so its settings can't use {{{{ {scope}.{name} }}}}, which each host has its own value of.{fine}", item.title)));
+        }
+        if item.scope == crate::model::StepScope::Run {
+            once.push(id);
         }
         for (key, reference) in item.secret_settings(&plugin.settings) {
             if !input.secrets.iter().any(|s| s == reference) {

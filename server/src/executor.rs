@@ -1543,6 +1543,20 @@ impl Executor {
         }
         // The runbook's secrets, by the variable names its commands know them by.
         let mut values = values.clone();
+        // A step for several hosts reads the outputs of the earlier steps that ran once for
+        // the whole run as that run left them, also on a host whose condition skipped one.
+        if grouped {
+            let ids: Vec<String> = sh.run.lock().unwrap().steps[..sh.per_host].iter().map(|s| s.id.clone()).collect();
+            for (k, cell) in sh.once.iter().filter(|(k, _)| **k + 1 < number) {
+                if let Ok(done) = cell.try_lock()
+                    && let (Some(done), Some(id)) = (done.as_ref(), ids.get(*k))
+                {
+                    let prefix = format!("steps.{id}.outputs.");
+                    values.retain(|key, _| !key.starts_with(&prefix));
+                    values.extend(done.outputs.iter().map(|(name, (value, _))| (format!("{prefix}{name}"), value.clone())));
+                }
+            }
+        }
         values.extend(sh.values.secrets.iter().map(|(name, value)| (format!("secrets.{name}"), value.clone())));
         let mut filled: BTreeMap<String, String> = BTreeMap::new();
         for s in &item.settings {

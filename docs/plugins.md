@@ -72,7 +72,10 @@ values to later steps. What differs:
   (`{{ inputs.version }}`, `{{ host.name }}`, step outputs) and its secrets as
   `{{ secrets.NAME }}`; a step that runs once for several hosts, or for the run, can't use
   what each host has its own value of (`{{ host.* }}`, step outputs). It can use
-  [shared values](runbooks.md#values-every-host-can-read). A secret setting is one of the
+  [shared values](runbooks.md#values-every-host-can-read), and the outputs of an earlier
+  step that ran once for the whole run, which every host has the same: a step that
+  closes a ticket can name `{{ steps.open.outputs.key }}` of the step that opened it. A
+  secret setting is one of the
   runbook's secrets. The plugin sees only the secrets its settings name, not the
   runbook's others.
 - **Reaching the hosts.** A plugin can ask OpSkills to run commands on the hosts for it
