@@ -90,13 +90,13 @@ fn views(st: &AppState, ws: &str) -> ApiResult<Vec<SecretView>> {
 fn users_of(st: &AppState, ws: &str, name: &str) -> ApiResult<Vec<String>> {
     let mut users: Vec<String> = Usage::of(st, ws)?.runbooks(name).iter().filter_map(|r| r["name"].as_str().map(str::to_string)).collect();
     if ws == DEFAULT_WORKSPACE && st.store.email_settings()?.is_some_and(|e| e.password_secret.as_deref() == Some(name)) {
-        users.push("Settings > Email".into());
+        users.push("Settings > Server > Email".into());
     }
     if ws == DEFAULT_WORKSPACE && st.store.output_storage()?.s3.is_some_and(|s| s.uses_secret(name)) {
-        users.push("Settings > Output storage".into());
+        users.push("Settings > Server > Output storage".into());
     }
     if st.store.git_sync(ws)?.is_some_and(|g| g.auth.secret() == Some(name)) {
-        users.push("Settings > Git".into());
+        users.push("Settings > Workspace > Git".into());
     }
     users.extend(crate::connections::using_secret(&st.store, Some(ws), name)?);
     Ok(users)

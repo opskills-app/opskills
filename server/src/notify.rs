@@ -69,6 +69,8 @@ pub struct Notifier {
     plugin_dirs: crate::plugins::PluginDirs,
     /// Where a plugin's program gets an empty folder to work in.
     work_root: PathBuf,
+    /// The wall around plugins' notifications.
+    isolation: Arc<crate::isolation::Isolation>,
 }
 
 /// Where the SMTP settings come from.
@@ -101,7 +103,7 @@ impl Drop for SlowTimers {
 }
 
 impl Notifier {
-    pub fn new(cfg: &Config, store: Arc<Store>, vault: Arc<Vault>, metrics: Arc<crate::metrics::Metrics>) -> Arc<Self> {
+    pub fn new(cfg: &Config, store: Arc<Store>, vault: Arc<Vault>, metrics: Arc<crate::metrics::Metrics>, isolation: Arc<crate::isolation::Isolation>) -> Arc<Self> {
         let public_url = cfg.server.public_url.as_deref().map(|u| u.trim_end_matches('/').to_string());
         Arc::new(Notifier {
             email: cfg.email.clone(),
@@ -111,6 +113,7 @@ impl Notifier {
             metrics,
             plugin_dirs: crate::plugins::PluginDirs::of(cfg),
             work_root: cfg.data.dir.join("work"),
+            isolation,
         })
     }
 
@@ -158,7 +161,7 @@ impl Notifier {
                 from: e.from.clone().unwrap_or_default(),
             });
         }
-        let s = self.store.email_settings().map_err(|e| e.to_string())?.ok_or("Email isn't set up on this server. Set it up under Settings > Email.")?;
+        let s = self.store.email_settings().map_err(|e| e.to_string())?.ok_or("Email isn't set up on this server. Set it up under Settings > Server > Email.")?;
         let credentials = match (&s.username, &s.password_secret) {
             (Some(u), Some(secret)) => Some((u.clone(), crate::secret_refs::server_value(&self.store, &self.vault, secret).map_err(|e| format!("SMTP password: {e}"))?)),
             _ => None,
@@ -423,6 +426,7 @@ impl Notifier {
             cmd.env("OPSKILLS_CONNECTION", c);
         }
         cmd.envs(filled.iter().map(|(k, v)| (format!("OPSKILLS_CONFIG_{k}"), v)));
+        self.isolation.wall(&mut cmd, &[&work], &[&installed.dir])?;
         let input = serde_json::to_vec(&doc).unwrap_or_default();
 
         let (mut notice, mut last_out, mut last_err): (Option<String>, Option<String>, Option<String>) = (None, None, None);

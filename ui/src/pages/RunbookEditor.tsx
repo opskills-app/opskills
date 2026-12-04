@@ -55,7 +55,7 @@ import { when, durationText } from "../format";
 import { templates } from "../templates";
 import { go } from "../router";
 import { cleanNotification, NotificationsEditor } from "../components/Notifications";
-import { useFollowWorkspace } from "../session";
+import { useFollowWorkspace, useWorkspace } from "../session";
 
 const blank: RunbookInput = {
   name: "",
@@ -113,6 +113,17 @@ function toggle(list: string[], item: string) {
 }
 
 /** Where the steps run: the OpSkills server, or chosen hosts and host tags. */
+/** Said where the editor offers the server, when the workspace may not run there. */
+export function NotOnServer({ what, className }: { what: string; className?: string }) {
+  const ws = useWorkspace();
+  if (!ws || ws.run_on_server) return null;
+  return (
+    <p className={cx("rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200", className)} role="note">
+      {ws.name} may not run on the OpSkills server, so {what} is refused when it starts. Pick hosts instead, or ask a server admin to let the workspace run there (Settings &gt; Server &gt; Workspaces).
+    </p>
+  );
+}
+
 /** The hosts a filter expression matches now, asked of the server as you type. */
 function useFilterPreview(filter: string) {
   const [state, setState] = useState<{ ids: string[]; names: string[]; error: string | null }>({ ids: [], names: [], error: null });
@@ -179,6 +190,7 @@ export function RunOn({ targets, onChange, onHosts, setOnHosts }: { targets: Tar
           </button>
         ))}
       </div>
+      {(onServer || targets.hosts.includes(LOCAL_HOST_ID)) && <NotOnServer what="a run there" className="mt-3" />}
       {onServer ? (
         <p className="mt-3 text-xs text-muted">Steps run on the OpSkills server itself, as the user the server runs as.</p>
       ) : others.length === 0 ? (
@@ -1178,6 +1190,7 @@ function PluginFields({
               Where the plugin's program runs, whichever hosts the step is for. On a host with the agent, OpSkills sends the plugin there and what the plugin needs, like Ansible, must be installed on that host; paths in the settings are then paths on
               that host.
             </p>
+            {!plugin.on && <NotOnServer what="a run with this step" className="mt-2" />}
           </div>
           {owner?.connection && (
             <ConnectionPicker
@@ -1797,7 +1810,9 @@ export function RunbookEditor({ id, template }: { id?: string; template?: string
   const others = useData(() => api.runbooks(), []);
   const [workspaceOf, setWorkspaceOf] = useState<string>();
   useFollowWorkspace(workspaceOf);
-  const [onHosts, setOnHosts] = useState(false);
+  // A workspace that may not run on the server starts a new runbook on its hosts.
+  const thisWorkspace = useWorkspace();
+  const [onHosts, setOnHosts] = useState(() => thisWorkspace?.run_on_server === false);
 
   useEffect(() => {
     const from = id ?? copyOf;

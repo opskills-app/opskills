@@ -9,7 +9,7 @@ with live output, approvals and a full audit trail.
 
 [Website](https://opskills.app) · [Guides with screenshots](https://opskills.app/guides/) · [Documentation](docs/) · [Releases](https://github.com/opskills-app/opskills/releases)
 
-> **Status:** v0.43.0 preview. Until 1.0 a minor release can change the API; the
+> **Status:** v0.44.0 preview. Until 1.0 a minor release can change the API; the
 > [release notes](docs/releases/) list every breaking change.
 
 ## Quick start
@@ -19,7 +19,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.43.0
+  opskills/opskills:0.44.0
 docker logs opskills 2>&1 | grep 'Admin password'
 ```
 
@@ -87,7 +87,7 @@ Every document, by subject: [docs/README.md](docs/README.md). The short version:
 ## API
 
 Everything the web app does goes through an HTTP API you can call yourself, with an API
-token from **Settings > API tokens**:
+token from **Settings > Account > API tokens**:
 
 ```bash
 curl -X POST -H "Authorization: Bearer $OPSKILLS_TOKEN" \

@@ -115,7 +115,7 @@ and later.
 ## The email password
 
 Email notifications sign in to SMTP with a shared secret, picked under **Settings >
-Email**. Before 0.15 the password was a secret of the Default workspace; such a setting
+Server > Email**. Before 0.15 the password was a secret of the Default workspace; such a setting
 keeps working until it's changed.
 
 ## Who can do what

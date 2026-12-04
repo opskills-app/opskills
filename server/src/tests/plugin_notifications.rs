@@ -129,7 +129,7 @@ async fn ready() -> (TestServer, String) {
 
 /// Where the test plugin writes what it got for an event.
 fn log(s: &TestServer) -> String {
-    s.dir.join("pager").display().to_string()
+    outside(s).join("pager").display().to_string()
 }
 
 fn page(s: &TestServer, summary: &str) -> Value {

@@ -1,7 +1,7 @@
 # API
 
 The web app uses the same HTTP API you can call yourself, under `/api/v1`. Scripts
-and CI use an **API token**: create one under **Settings > API tokens** (it's shown
+and CI use an **API token**: create one under **Settings > Account > API tokens** (it's shown
 once) and send it as a Bearer token:
 
 ```bash

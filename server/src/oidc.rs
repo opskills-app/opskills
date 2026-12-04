@@ -120,7 +120,7 @@ impl OidcState {
         Ok(metadata)
     }
 
-    /// Forget the provider's settings, after Settings > Sign-in changes.
+    /// Forget the provider's settings, after Settings > Users and sign-in > Sign-in changes.
     pub fn forget(&self) {
         *self.discovery.lock().unwrap() = None;
         self.pending.lock().unwrap().clear();

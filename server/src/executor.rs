@@ -229,6 +229,8 @@ pub struct Executor {
     refresher: std::sync::OnceLock<Refresher>,
     /// The files runs are given, from their upload until their run ends.
     uploads: Arc<crate::uploads::Uploads>,
+    /// The wall around steps and plugins on this server.
+    isolation: Arc<crate::isolation::Isolation>,
 }
 
 /// A host reached over SSH, ready for a connection: where it is, its credential, the
@@ -257,6 +259,7 @@ impl Executor {
         plugin_dirs: crate::plugins::PluginDirs,
         bridge: Arc<crate::bridge::Bridge>,
         uploads: Arc<crate::uploads::Uploads>,
+        isolation: Arc<crate::isolation::Isolation>,
     ) -> Arc<Self> {
         Arc::new(Executor {
             store,
@@ -274,6 +277,7 @@ impl Executor {
             metrics,
             refresher: Default::default(),
             uploads,
+            isolation,
         })
     }
 
@@ -367,6 +371,9 @@ impl Executor {
         let (tx, _) = broadcast::channel(4096);
         let (cancel, cancel_rx) = watch::channel(false);
         let live = Arc::new(Live { runbook_id: run.runbook_id.clone(), called: run.parent.is_some(), tx, cancel, lines: Mutex::new(Vec::new()), gates: Mutex::default(), outputs: Mutex::default() });
+        if let Some(why) = self.server_refusal(&run)? {
+            return Ok((Started::Refused(why), None));
+        }
         {
             let mut all = self.live.lock().unwrap();
             if alone && let Some((busy, _)) = all.iter().find(|(_, l)| l.runbook_id == run.runbook_id && !l.called) {
@@ -399,6 +406,25 @@ impl Executor {
             }
         });
         Ok((Started::Run(Box::new(snapshot)), Some(started_live)))
+    }
+
+    /// Why `run` may not start, when its workspace may not run on the server and the run
+    /// would: steps on the server, or a plugin step with no host of its own to run on.
+    fn server_refusal(&self, run: &Run) -> anyhow::Result<Option<String>> {
+        let here = run.hosts.is_empty() || run.hosts.iter().any(|h| h.id == LOCAL_HOST_ID);
+        let plugin = run.steps.iter().find(|s| s.plugin.as_ref().is_some_and(|p| p.on.is_none()));
+        if !here && plugin.is_none() {
+            return Ok(None);
+        }
+        let Some(ws) = self.store.workspace(&run.workspace)? else { return Ok(None) };
+        if ws.run_on_server {
+            return Ok(None);
+        }
+        let ask = "or ask a server admin to let the workspace run there (Settings > Server > Workspaces)";
+        Ok(Some(match plugin {
+            Some(step) if !here => format!("The step \"{}\" runs its plugin on the OpSkills server, and {} may not run there. Pick a host for the plugin to run on in the step, {ask}.", step.name, ws.name),
+            _ => format!("{} may not run on the OpSkills server. Run on the workspace's hosts instead, {ask}.", ws.name),
+        }))
     }
 
     fn publish(&self, live: &Live, run: &Run) {
@@ -878,7 +904,7 @@ impl Executor {
                         Ok((command, step_env)) if local => {
                             let mut full_env = base_env(&workdir, &run_id, number);
                             full_env.extend(step_env.iter().cloned());
-                            run_command(command, &workdir, &full_env, timeout, &mut cancel_rx, |stream, line| sh.sink.lock().unwrap().push(i, name, stream, &line)).await
+                            run_command(command, &workdir, &full_env, timeout, &mut cancel_rx, Some(&self.isolation), |stream, line| sh.sink.lock().unwrap().push(i, name, stream, &line)).await
                         }
                         Ok((command, step_env)) if ssh.is_some() => {
                             let (target, credential, keys, via) = ssh.as_ref().expect("checked");
@@ -1793,6 +1819,9 @@ impl Executor {
         local.extend(env);
         let mut cmd = Command::new(installed.executable());
         cmd.args(&item.args).current_dir(home).env_clear().envs(local);
+        if let Err(msg) = self.isolation.wall(&mut cmd, &[home], &[&installed.dir]) {
+            return JobEnd::not_run(msg);
+        }
         run_process(cmd, Some(input), timeout, cancel_rx, on_line).await
     }
 
@@ -2928,17 +2957,24 @@ impl<'a> Sink<'a> {
 }
 
 /// Run one shell command to the end, a timeout or a cancel. Each output line goes to
-/// `emit` as it is printed. Used for steps on the server and by the agent on hosts.
+/// `emit` as it is printed. A step on the server goes behind `wall`, with its work
+/// folder its own.
 pub async fn run_command(
     command: &str,
     workdir: &std::path::Path,
     env: &[(String, String)],
     timeout: Duration,
     cancel_rx: &mut watch::Receiver<bool>,
+    wall: Option<&crate::isolation::Isolation>,
     mut emit: impl FnMut(&'static str, String),
 ) -> JobEnd {
     let mut cmd = Command::new("/bin/sh");
     cmd.arg("-c").arg(command).current_dir(workdir).env_clear().envs(env.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+    if let Some(wall) = wall
+        && let Err(msg) = wall.wall(&mut cmd, &[workdir], &[])
+    {
+        return JobEnd::not_run(msg);
+    }
     run_process(cmd, None, timeout, cancel_rx, &mut emit).await
 }
 

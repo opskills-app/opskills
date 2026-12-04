@@ -4,7 +4,7 @@ import { api, defaultRollout, runsOnServer, secretEnvName, useData, type Rollout
 import { Button, Card, ErrorNote, PageHeader } from "../components/ui";
 import { durationText } from "../format";
 import { go } from "../router";
-import { useCan, useFollowWorkspace } from "../session";
+import { useCan, useFollowWorkspace, useWorkspace } from "../session";
 import { cleanRollout, durationValue, RolloutCard, RunOn } from "./RunbookEditor";
 
 const field = "h-11 w-full rounded-xl bg-surface-2 px-4 text-sm outline-none focus:ring-2 focus:ring-accent";
@@ -16,7 +16,9 @@ export function RunCommand({ from }: { from?: string }) {
   const [command, setCommand] = useState("");
   const [name, setName] = useState("");
   const [targets, setTargets] = useState<Targets>({ hosts: [], tags: [], filter: "" });
-  const [onHosts, setOnHosts] = useState(false);
+  // A workspace that may not run on the server starts on its hosts.
+  const ws = useWorkspace();
+  const [onHosts, setOnHosts] = useState(() => ws?.run_on_server === false);
   const [rollout, setRollout] = useState<Rollout>({ ...defaultRollout });
   const [timeout, setTimeoutText] = useState("");
   const [limit, setLimit] = useState("");

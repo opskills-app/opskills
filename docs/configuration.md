@@ -83,7 +83,7 @@ same version.
 | `email.username`, `email.password` | `OPSKILLS_EMAIL__USERNAME`, `OPSKILLS_EMAIL__PASSWORD` | not set (no sign-in) |
 | `email.from` | `OPSKILLS_EMAIL__FROM` | not set; required with `smtp_host`, like `OpSkills <opskills@example.com>` |
 
-Email can also be set up in the web app, under **Settings > Email**; the config file
+Email can also be set up in the web app, under **Settings > Server > Email**; the config file
 wins when both are set. See [Sending email](install.md#sending-email).
 
 ### Plugins
@@ -93,6 +93,23 @@ wins when both are set. See [Sending email](install.md#sending-email).
 | `plugins.catalog_url` | `OPSKILLS_PLUGINS__CATALOG_URL` | the official catalog of [plugins](plugins.md) and [runbook templates](templates.md) |
 | `plugins.catalog_key` | `OPSKILLS_PLUGINS__CATALOG_KEY` | the official catalog's public key |
 | `plugins.dir` | `OPSKILLS_PLUGINS__DIR` | not set (a folder of hand-managed plugins) |
+
+### Isolation
+
+| Setting | Environment variable | Default |
+|---|---|---|
+| `isolation.mode` | `OPSKILLS_ISOLATION__MODE` | `auto` |
+
+What the server starts for a workspace (steps and commands on the server, plugin steps,
+and notifications, inventory sources and connection checks from plugins) is walled off
+from the server's data with Linux's Landlock: it can't open the data directory or the
+config file, or trace or signal the server. `auto` uses the wall where the kernel has
+it (Linux 5.13 or later with Landlock turned on, as in most current distributions and
+Docker hosts) and warns in the log and in **Settings > Server > Workspaces** where it
+doesn't; `required` refuses to start those processes without it; `off` never uses it.
+Inside the wall, set-user-ID programs such as `sudo` don't raise a process's rights,
+and when the system's temporary folder holds the data directory, `TMPDIR` points to the
+process's own work folder. See [What runs on the server](security.md#what-runs-on-the-server).
 
 ### Metrics
 
@@ -112,13 +129,13 @@ kept with the server's data:
 
 | What | Where | Address | Guide |
 |---|---|---|---|
-| Sign-in with your identity provider | Settings > Sign-in | `/#/settings/access/sign-in` | [Sign-in](sign-in.md) |
-| Users | Settings > Users | `/#/settings/access/users` | [Users and roles](users.md) |
-| Workspaces | Settings > Workspaces | `/#/settings/server/workspaces` | [Workspaces](workspaces.md) |
-| Email | Settings > Email | `/#/settings/server/email` | [Sending email](install.md#sending-email) |
-| How long runs are kept | Settings > Run history default, and Run history in each workspace | `/#/settings/server/run-history-default` | [Run history](history.md) |
-| Pausing new runs | Settings > Maintenance | `/#/settings/server/maintenance` | [Pause new runs](maintenance.md) |
-| Where ended runs' output goes | Settings > Output storage | `/#/settings/server/output-storage` | [Output storage](output-storage.md) |
+| Sign-in with your identity provider | Settings > Users and sign-in > Sign-in | `/#/settings/access/sign-in` | [Sign-in](sign-in.md) |
+| Users | Settings > Users and sign-in > Users | `/#/settings/access/users` | [Users and roles](users.md) |
+| Workspaces | Settings > Server > Workspaces | `/#/settings/server/workspaces` | [Workspaces](workspaces.md) |
+| Email | Settings > Server > Email | `/#/settings/server/email` | [Sending email](install.md#sending-email) |
+| How long runs are kept | Settings > Server > Run history default, and Settings > Workspace > Run history | `/#/settings/server/run-history-default` | [Run history](history.md) |
+| Pausing new runs | Settings > Server > Maintenance | `/#/settings/server/maintenance` | [Pause new runs](maintenance.md) |
+| Where ended runs' output goes | Settings > Server > Output storage | `/#/settings/server/output-storage` | [Output storage](output-storage.md) |
 | Plugins | Settings > Plugins | `/#/settings/plugins` | [Plugins](plugins.md) |
 | A workspace's plugin connections (its Admins) | Settings > Workspace > Connections | `/#/settings/workspace/connections` | [Plugins](plugins.md#connections) |
 
@@ -146,7 +163,7 @@ From 0.40.0 the Settings page is in groups, with a tab for each:
   copies it, to send to someone or to keep as a bookmark. Someone who isn't allowed to
   see the card gets the settings they do have.
 - **The command palette** (Ctrl+K, or Cmd+K on a Mac) lists the settings as
-  **Settings > Email** and so on, and finds them by the same words.
+  **Settings > Server > Email** and so on, and finds them by the same words.
 
 ## The data directory
 

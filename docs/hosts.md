@@ -50,8 +50,8 @@ the right address in the commands it shows.
    `amd64` they look like this:
 
    ```bash
-   curl -fLO https://opskills.example.com/downloads/opskills-agent_0.43.0_amd64.deb
-   sudo apt install ./opskills-agent_0.43.0_amd64.deb
+   curl -fLO https://opskills.example.com/downloads/opskills-agent_0.44.0_amd64.deb
+   sudo apt install ./opskills-agent_0.44.0_amd64.deb
    sudo opskills-agent enroll --server https://opskills.example.com --token <token> --tags web,prod
    sudo systemctl enable --now opskills-agent
    ```
@@ -59,8 +59,8 @@ the right address in the commands it shows.
    And for RHEL, Rocky, Alma or Fedora on `x86_64`:
 
    ```bash
-   curl -fLO https://opskills.example.com/downloads/opskills-agent-0.43.0-1.x86_64.rpm
-   sudo dnf install ./opskills-agent-0.43.0-1.x86_64.rpm
+   curl -fLO https://opskills.example.com/downloads/opskills-agent-0.44.0-1.x86_64.rpm
+   sudo dnf install ./opskills-agent-0.44.0-1.x86_64.rpm
    sudo opskills-agent enroll --server https://opskills.example.com --token <token> --tags web,prod
    sudo systemctl enable --now opskills-agent
    ```
@@ -95,14 +95,14 @@ enrollment, so no token is needed then. To read it before running it:
 ## Deploy agents to many hosts
 
 Every host needs its own enrollment token. Automation creates them with the API,
-using an API token from **Settings > API tokens**: `POST
+using an API token from **Settings > Account > API tokens**: `POST
 /api/v1/hosts/enrollment-tokens` once per host. The host joins the workspace the token
 was made in: add `?workspace=<id>` for one other than Default
 ([Workspaces](workspaces.md#hosts)).
 
 ```bash
 OPSKILLS=https://opskills.example.com
-OPSKILLS_TOKEN=osk_...   # from Settings > API tokens
+OPSKILLS_TOKEN=osk_...   # from Settings > Account > API tokens
 curl -fsS -X POST -H "Authorization: Bearer $OPSKILLS_TOKEN" "$OPSKILLS/api/v1/hosts/enrollment-tokens?workspace=default"
 # {"token":"3f9c...","expires_at":1764201600000}
 ```
@@ -241,5 +241,6 @@ the server's address as seen from the host, not `localhost`).
 was removed on the Hosts page. Enroll it again with a new token.
 
 **Steps fail with "Permission denied" on the OpSkills server but work on hosts.**
-Steps on the server run as the server's own user, with a sandbox; steps on hosts
-run as root. Target a host for administrative tasks.
+Steps on the server run as the server's own user, walled off from its data
+([What runs on the server](security.md#what-runs-on-the-server)); steps on hosts run as
+root. Target a host for administrative tasks.

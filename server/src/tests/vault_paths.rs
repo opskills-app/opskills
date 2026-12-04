@@ -3,7 +3,7 @@
 use super::*;
 
 async fn new_workspace(s: &TestServer, admin: &str, slug: &str) {
-    let r = call(&s.app, "POST", "/api/v1/workspaces", Some(json!({"slug": slug, "name": slug})), Some(admin), true).await;
+    let r = call(&s.app, "POST", "/api/v1/workspaces", Some(json!({"slug": slug, "name": slug, "run_on_server": true})), Some(admin), true).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
 }
 

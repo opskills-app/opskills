@@ -1,4 +1,4 @@
-//! Settings > Output storage (server admins): where ended runs' output is kept, the data
+//! Settings > Server > Output storage (server admins): where ended runs' output is kept, the data
 //! folder or an S3-compatible bucket, and how much is where.
 
 use std::sync::Arc;

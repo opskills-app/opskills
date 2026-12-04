@@ -257,6 +257,10 @@ async fn a_workspace_moves_to_another_server() {
     assert_eq!((ws["workspace"]["name"].as_str(), ws["workspace"]["description"].as_str(), ws["runbooks"].as_u64(), ws["members"].as_u64()), (Some("The shop"), Some("Everything the shop runs on."), Some(4), Some(1)), "{ws}");
     assert_eq!(ws["workspace"]["tag_rules"], json!([{"filter": "os:debian*", "tags": ["debian"]}]));
     assert_eq!(ws["workspace"]["retention"], json!({"runs_days": 90, "output_days": 30, "keep_last": 20}));
+    // A workspace from an archive is a new one: it may not run on this server until a
+    // server admin lets it. Its runbooks here have no hosts, so let it.
+    assert_eq!(ws["workspace"]["run_on_server"], false, "{ws}");
+    ok(&b, &c, "PUT", "/api/v1/workspaces/shop", json!({"name": "The shop", "description": "Everything the shop runs on.", "run_on_server": true})).await;
     assert_eq!(get(&b, &c, "/api/v1/workspaces/shop/members").await["members"], json!([{"name": "maria", "role": "editor"}]));
 
     let runbooks = get(&b, &c, "/api/v1/runbooks?workspace=shop").await;
@@ -437,6 +441,8 @@ async fn an_archive_goes_into_a_workspace_that_is_there() {
     ok(&b, &c, "POST", "/api/v1/users", json!({"name": "maria"})).await;
     let first = import(&b, &c, "/api/v1/workspace-archives", &archive).await.json();
     assert_eq!(first["applied"], true, "{first}");
+    let name = get(&b, &c, "/api/v1/workspaces/shop").await["workspace"]["name"].clone();
+    ok(&b, &c, "PUT", "/api/v1/workspaces/shop", json!({"name": name, "run_on_server": true})).await;
     let ci_token = one(&first, "webhooks", "Acme CI")["token"].as_str().unwrap().to_string();
     // The workspace's own Admin, who is no server admin.
     let admin = user_with(&b, &c, json!({"name": "wsadmin", "workspaces": {"shop": "admin"}})).await;
@@ -644,7 +650,7 @@ async fn what_changed_meanwhile_stops_the_whole_write() {
     let c = sign_in(&s).await;
     let store = &s.state.store;
     ok(&s, &c, "POST", "/api/v1/workspaces", json!({"slug": "ops", "name": "Ops"})).await;
-    let ws = Workspace { slug: "ops".into(), name: "Ops again".into(), description: String::new(), created_at: 1, tag_rules: vec![], retention: None };
+    let ws = Workspace { slug: "ops".into(), name: "Ops again".into(), description: String::new(), created_at: 1, tag_rules: vec![], retention: None, run_on_server: true };
     let runbook: Runbook =
         serde_json::from_value(json!({"id": "r1", "workspace": "ops", "slug": "hello", "name": "Hello", "description": "", "tags": [], "steps": [{"name": "a", "run": "true"}], "timeout_seconds": 600, "created_at": 1, "updated_at": 1})).unwrap();
     let secret = |name: &str, waiting: bool| StoredSecret {

@@ -52,6 +52,7 @@ mod files;
 mod templates;
 mod connections;
 mod plugin_notifications;
+mod isolation;
 
 struct TestServer {
     app: Router,
@@ -63,7 +64,14 @@ struct TestServer {
 impl Drop for TestServer {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
+        let _ = std::fs::remove_dir_all(outside(self));
     }
+}
+
+/// A folder beside the server's data folder, made with the server: test plugins write
+/// there, since the wall keeps them out of the data folder.
+fn outside(s: &TestServer) -> std::path::PathBuf {
+    s.dir.with_extension("out")
 }
 
 fn server() -> TestServer {
@@ -77,6 +85,7 @@ fn server_with(adjust: impl FnOnce(&mut Config)) -> TestServer {
     cfg.data.dir = dir.clone();
     let fs = firststart::prepare(&cfg).unwrap();
     let password = fs.initial_password.clone().unwrap();
+    std::fs::create_dir_all(dir.with_extension("out")).unwrap();
     let state = web::build_state(cfg, &fs).unwrap();
     // Most tests act as an admin who has already chosen a password; `fresh_server` doesn't.
     set_must_change(&state, "admin", false);
