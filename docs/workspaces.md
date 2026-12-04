@@ -25,9 +25,31 @@ to a run or runbook of another workspace you belong to switches to it.
 
 ## Creating and deleting
 
-Server admins add workspaces under **Settings > Workspaces**: a name, which can change
-later, and an id, like `payments`, which can't. The id is how the API names the
-workspace.
+Server admins add workspaces under **Settings > Server > Workspaces**, or with **New
+workspace...** at the bottom of the workspace switcher: a name, which can change later,
+and an id, like `payments`, which can't. The id is how the API names the workspace.
+
+### Running on the OpSkills server
+
+Each workspace says whether its runs may use the OpSkills server: **May run on the
+server**, in the same list. Only server admins change it, and each change is in the
+audit log. When a workspace may not:
+
+- a runbook that runs on **OpSkills server** (or has it among its hosts) is refused when
+  it starts, with a message that says why; it can still be saved, and runs on hosts;
+- one-off commands can't run on the server;
+- a plugin step must pick a host to run the plugin on (**Run the plugin on**).
+
+The editor says so where it offers the server. Notifications, inventory sources and
+connection checks from plugins still run on the server, inside its
+[wall](security.md#what-runs-on-the-server), as do HTTP steps, which the server sends.
+
+`default`, and every workspace made before 0.44.0, may run on the server, as before. A
+new workspace may not, unless the server admin who makes it ticks **May run on the
+OpSkills server** (or sends `"run_on_server": true`); neither may a workspace made from
+an [archive](workspace-archives.md). Let a workspace run on the server only when you'd
+trust its Editors with commands there: they run as the server's user, walled off from
+its data but not from its network.
 
 A workspace can be deleted when it has no runbooks, no vault secrets and no hosts of
 its own. Its run history is deleted with it, its members leave it, and hosts it shared
@@ -38,7 +60,7 @@ an incident, without touching other workspaces.
 
 A workspace can leave as one file and come back from one: its settings, runbooks,
 inventory sources, inbound webhooks, members and the names in its vault. Its Admins
-download it under **Settings > Workspace archive**; a server admin makes a new workspace
+download it under **Settings > Workspace > Workspace archive**; a server admin makes a new workspace
 from one with **New from an archive**. See [Workspace archives](workspace-archives.md).
 
 ## Members
@@ -69,7 +91,7 @@ while runbooks there target it, or when it's the host's only workspace.
 Secrets belong to one workspace; runbooks only use their own workspace's secrets, plus
 the shared secrets server admins have shared with it (`shared/...`). The same name can
 hold different values in different workspaces, or in different folders of one. The
-email password (**Settings > Email**) is a shared secret. See [Vault](vault.md).
+email password (**Settings > Server > Email**) is a shared secret. See [Vault](vault.md).
 
 ## Runbooks
 
@@ -96,10 +118,11 @@ belong to, or about something in one, gets `404`, as if it didn't exist.
 
 | Endpoint | Who | What it does |
 |---|---|---|
-| `GET /workspaces` | anyone signed in | The workspaces you can see, with your role in each |
-| `POST /workspaces` | server admins | Add one: `{"slug": "payments", "name": "Payments", "description": ""}` |
+| `GET /workspaces` | anyone signed in | The workspaces you can see, with your role in each and `run_on_server` |
+| `POST /workspaces` | server admins | Add one: `{"slug": "payments", "name": "Payments", "description": "", "run_on_server": false}` (`run_on_server` is `false` when left out) |
 | `GET /workspaces/{slug}` | members | The workspace, with how many runbooks, hosts and members it has |
-| `PUT /workspaces/{slug}` | its Admins | Rename it: `{"name", "description"}` |
+| `PUT /workspaces/{slug}` | its Admins | Rename it: `{"name", "description"}`. With `"run_on_server"`, server admins only, when it changes it |
+| `GET /isolation` | server admins | Whether what runs on the server is walled off: `{"mode", "walled", "refused", "detail"}` ([What runs on the server](security.md#what-runs-on-the-server)) |
 | `DELETE /workspaces/{slug}` | server admins | Delete an empty workspace and its run history |
 | `GET /workspaces/{slug}/members` | members | `{"members": [{"name", "role"}], "server_admins": [...]}` |
 | `GET /workspaces/{slug}/addable-users` | its Admins, sessions only | Accounts that aren't members yet |

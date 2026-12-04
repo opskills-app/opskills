@@ -2,7 +2,7 @@
 
 People can sign in to OpSkills with your company's identity provider, over OpenID
 Connect (OIDC): Okta, Microsoft Entra ID, Google Workspace, Keycloak, Authentik and
-others. One provider at a time, set up by a server admin under **Settings > Sign-in**.
+others. One provider at a time, set up by a server admin under **Settings > Users and sign-in > Sign-in**.
 
 Passwords keep working. The first admin still signs in with the generated password from
 the first start and chooses their own ([Install](install.md)); a provider is something
@@ -18,7 +18,7 @@ so nobody can sign in by sending made-up headers to the server.
   for example `https://ops.example.com`. The provider sends people back to it.
 - The redirect URL to register at the provider is the public URL plus
   `/api/v1/auth/oidc/callback`, for example
-  `https://ops.example.com/api/v1/auth/oidc/callback`. **Settings > Sign-in** shows it
+  `https://ops.example.com/api/v1/auth/oidc/callback`. **Settings > Users and sign-in > Sign-in** shows it
   with a copy button.
 
 ## Set up the provider
@@ -28,7 +28,7 @@ so nobody can sign in by sending made-up headers to the server.
    Note its client ID and client secret.
 2. In OpSkills, add the client secret as a shared secret under **Vault > Shared**, for
    example `oidc/CLIENT_SECRET`. It doesn't need to be shared with any workspace.
-3. Under **Settings > Sign-in**, fill in:
+3. Under **Settings > Users and sign-in > Sign-in**, fill in:
    - **Button label**, shown as "Sign in with <label>";
    - **Issuer URL**: press **Check** to confirm OpSkills can read the provider's
      settings;
@@ -57,7 +57,7 @@ apps and needs no add-on. Replace `ops.example.com` with your OpSkills address a
    - **App integration name**: `OpSkills`;
    - **Grant type**: **Authorization Code** only;
    - **Sign-in redirect URIs**: `https://ops.example.com/api/v1/auth/oidc/callback`
-     (Settings > Sign-in in OpSkills shows yours);
+     (Settings > Users and sign-in > Sign-in in OpSkills shows yours);
    - **Sign-out redirect URIs**: leave empty.
 4. Under **Assignments**, choose who may sign in: everyone in your organization, or
    **Limit access to selected groups** (for example a group `OpSkills users`). Okta only
@@ -72,14 +72,14 @@ apps and needs no add-on. Replace `ops.example.com` with your OpSkills address a
 6. Open **Vault > Shared**, choose **Add shared secret**, and save the client secret
    with the folder `oidc` and the name `OKTA_CLIENT_SECRET`. Don't share it with any
    workspace: only the server uses it.
-7. Open **Settings > Sign-in** and fill in:
+7. Open **Settings > Users and sign-in > Sign-in** and fill in:
    - **Button label**: `Okta`;
    - **Issuer URL**: `https://example.okta.com`, then press **Check**: it should find
      the sign-in page and at least one signing key;
    - **Client ID**: from step 5;
    - **Client secret**: `shared/oidc/OKTA_CLIENT_SECRET`.
 8. Choose how accounts are matched (see [Who can sign in](#who-can-sign-in)):
-   - to let existing users in, give each one their Okta email under **Settings > Users >
+   - to let existing users in, give each one their Okta email under **Settings > Users and sign-in > Users >
      Email**; **Link accounts by email** is on by default;
    - to let new people in, turn on **Create accounts on first sign-in** and list your
      email domain, like `example.com`. They start in no workspace.
@@ -101,7 +101,7 @@ An account is linked to the provider by the provider's own id for the person, so
 changed or reused email address can't take it over. The first time someone signs in
 with the provider:
 
-1. **An account with their email.** Give people an email under **Settings > Users**
+1. **An account with their email.** Give people an email under **Settings > Users and sign-in > Users**
    (when you add them, or with **Email** on the list). With **Link accounts by email**
    on (the default), their first sign-in links to that account when the provider says
    the email is verified. A generated password they never replaced stops working then.

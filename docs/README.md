@@ -46,7 +46,7 @@ API where there is one.
 | Document | What it covers |
 |---|---|
 | [Users and roles](users.md) | What each role can do, the first admin, adding people, passwords, API tokens |
-| [Workspaces](workspaces.md) | A separate space per team: its runbooks, runs, vault, hosts and members |
+| [Workspaces](workspaces.md) | A separate space per team: its runbooks, runs, vault, hosts and members; which workspaces may run on the OpSkills server |
 | [Workspace archives](workspace-archives.md) | A workspace as one file: what is in it, taking it to another server or starting a new workspace from it, secrets by name or with their values under a passphrase, what an import does and never does, the files |
 | [Sign-in with your identity provider](sign-in.md) | Single sign-on over OpenID Connect (Okta, Microsoft Entra ID, Google Workspace, Keycloak and others), who can sign in, what to do when it doesn't work |
 | [Vault](vault.md) | Secrets for runbooks: names and folders, using them in steps, shared secrets, who can do what, backups |
@@ -59,7 +59,7 @@ API where there is one.
 | [Pause new runs, and stop the server safely](maintenance.md) | Pausing new runs for the server or one workspace, what a pause does, upgrading without losing runs, what a stop does to runs, letting the server wait when it stops |
 | [Metrics](metrics.md) | Prometheus metrics: turning them on, scraping, what is measured, useful queries |
 | [API](api.md) | Calling the HTTP API with a token, how API changes are handled, the list of endpoints |
-| [Security](security.md) | The security model: what to decide before opening it to a network, signing in, roles, the vault, hosts and agents, the web app |
+| [Security](security.md) | The security model: what to decide before opening it to a network, signing in, roles, what runs on the server and the wall around it, the vault, hosts and agents, the web app |
 | [Development](development.md) | The repository's layout, building the server and the web app from source, release builds, CI, pull requests |
 
 ### Release notes

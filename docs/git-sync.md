@@ -51,7 +51,7 @@ Secrets never go to Git. A file names vault secrets; their values stay in the va
 
 ## Connect a repository
 
-Under **Settings > Git**, press **Connect a repository**.
+Under **Settings > Workspace > Git**, press **Connect a repository**.
 
 | Field | What it is |
 |---|---|
@@ -195,7 +195,7 @@ in the repository, the fetch fails and says so, and nothing changes.
 
 ## Fetch at once after a push
 
-Under **Settings > Git**, press **Make an address**. Give that address to your Git host as
+Under **Settings > Workspace > Git**, press **Make an address**. Give that address to your Git host as
 a webhook for pushes, and OpSkills fetches as soon as it is called instead of waiting for
 the next round:
 
@@ -209,7 +209,7 @@ together count as one. **Make a new address** replaces it; **Remove the address*
 
 ## Disconnect
 
-**Disconnect** under **Settings > Git** ends the sync. The runbooks stay, with their runs,
+**Disconnect** under **Settings > Workspace > Git** ends the sync. The runbooks stay, with their runs,
 and become ordinary runbooks that are changed here. The copy of the repository is removed.
 
 ## When it doesn't work

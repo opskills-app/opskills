@@ -21,8 +21,8 @@ There are two pauses, and they work the same way:
 
 | Pause | Where | Who | What it holds |
 |---|---|---|---|
-| The whole server | **Settings > Maintenance** | Server admins | Every workspace |
-| One workspace | **Settings > Pause \<workspace\>** | The workspace's Admins | That workspace only |
+| The whole server | **Settings > Server > Maintenance** | Server admins | Every workspace |
+| One workspace | **Settings > Workspace > Pause \<workspace\>** | The workspace's Admins | That workspace only |
 
 1. Write a **message for everyone**, for example `Upgrade at 14:00, back in half an hour`.
 2. Choose **how long**: until someone resumes, for a length of time, or until a time you
@@ -56,7 +56,7 @@ A one-time schedule whose time falls in a pause doesn't run. Set it again afterw
 
 ## Upgrade or restart without losing runs
 
-1. **Pause** new runs (**Settings > Maintenance**).
+1. **Pause** new runs (**Settings > Server > Maintenance**).
 2. **Wait** until the card says `Nothing is running. It is safe to stop or upgrade the
    server.`
 3. **Upgrade or restart**, as in [Install and run OpSkills](install.md).

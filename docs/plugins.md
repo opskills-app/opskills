@@ -50,8 +50,12 @@ and "continue on error", its output is in the run with secrets hidden, and it ca
 values to later steps. What differs:
 
 - **The plugin's program runs on the OpSkills server,** as the user OpSkills runs as,
-  whichever hosts the runbook targets; or on a host you pick, see
-  [Running a plugin on a host](#running-a-plugin-on-a-host). It is run once for each
+  walled off from the server's data
+  ([What runs on the server](security.md#what-runs-on-the-server)), whichever hosts the
+  runbook targets; or on a host you pick, see
+  [Running a plugin on a host](#running-a-plugin-on-a-host). In a workspace that
+  [may not run on the server](workspaces.md#running-on-the-opskills-server), a plugin
+  step must pick a host. It is run once for each
   host of the run, or, for
   steps made that way (Ansible's), **once for the hosts that go together**: all of the
   run's hosts when the rollout is "all at once", each batch when it runs in batches, one
