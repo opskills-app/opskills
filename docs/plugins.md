@@ -62,12 +62,17 @@ values to later steps. What differs:
   so only those fail, and **Retry** runs it again for them alone. Its output is under
   the first host of the group, and each host of the group has its
   [outputs](runbooks.md#step-outputs).
-- **Once for the whole run,** for steps made that way, like opening a ticket: whatever
-  the rollout, the first host to reach the step runs it (its conditions held), for all of
-  the run's hosts. A host that reaches it later takes its result and its outputs, or
-  waits for it while it runs; its log says where the output is. The step's retries are
-  made by the host that runs it, and the others take how the last one went: if it
-  failed, each host that reaches it fails, and it isn't run again.
+- **Once for the whole run,** for steps made that way, like opening or closing a
+  ticket: the step waits until every host has got there. The steps before it are done
+  on every host first, as the rollout says (one at a time, in batches, with a canary);
+  then it runs once, for all of the run's hosts; then the hosts go on with the steps
+  after it, as the rollout says again. So "open the change, deploy, close the change"
+  closes the change after the last host. The first host whose conditions hold runs it,
+  and the others take its result and its outputs; their logs say where the output is.
+  The step's retries are made by the host that runs it, and the others take how the
+  last one went: if it failed, it isn't run again, and the hosts fail with it (or, when
+  the rollout stops at a failed host, don't go on). When the rollout stops before the
+  step, because a host failed, the step doesn't run.
 - **Settings in place of a command.** Text settings can use the runbook's values
   (`{{ inputs.version }}`, `{{ host.name }}`, step outputs) and its secrets as
   `{{ secrets.NAME }}`; a step that runs once for several hosts, or for the run, can't use

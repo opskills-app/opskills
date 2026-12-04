@@ -1152,7 +1152,7 @@ function PluginFields({
             {item.scope === "group"
               ? "It runs once for the hosts that go together in the rollout: all of them when they run all at once, each batch, or one host at a time."
               : item.scope === "run"
-                ? "It runs once for the whole run: the first host to get here runs it, and the others take its result and its outputs."
+                ? "It runs once for the whole run, when every host has got here: the steps before it are done on every host first, and the hosts go on after it. The first host whose conditions hold runs it; the others take its result and its outputs."
                 : "It runs once for each host."}
           </p>
         )}

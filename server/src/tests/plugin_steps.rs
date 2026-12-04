@@ -516,12 +516,38 @@ async fn a_step_for_the_run_runs_once_whatever_the_rollout() {
     let tickets: Vec<&Value> = done["steps"].as_array().unwrap().iter().filter(|s| s["name"] == "Ticket").collect();
     assert!(tickets.iter().all(|s| s["status"] == "succeeded" && s["outputs"]["ticket"] == "T-1" && s["plugin_version"] == "1.0.0"), "{done}");
 
-    // All at once: one host runs it while the others wait for it.
+    // All at once: one host runs it, and the others take its result.
     let (done, lines) = run_it(json!({"name": "Together", "targets": targets, "rollout": {"mode": "parallel"}, "steps": [once(json!({})), read_it.clone()]})).await;
     assert_eq!((done["status"].as_str(), ran(&lines).len()), (Some("succeeded"), 1), "{lines:#?}");
-    // Hosts that come while it runs wait; any that come after take the result at once.
-    assert!(lines.iter().any(|l| l == "This step runs once for the whole run, and another host is running it: waiting for it."), "{lines:#?}");
     assert_eq!(lines.iter().filter(|l| l.starts_with("This step runs once for the whole run, and ran on")).count(), 2, "{lines:#?}");
+
+    // It waits until every host has got there: a step after the hosts' own steps runs
+    // once they are all done with them, one at a time or all at once.
+    let mut close = once(json!({"TITLE": "close {{ steps.ticket.outputs.ticket }}"}));
+    close["name"] = json!("Close");
+    close["id"] = json!("close");
+    for rollout in [json!({"mode": "sequential"}), json!({"mode": "parallel"}), json!({"mode": "batches", "batch_size": 2})] {
+        let (done, lines) = run_it(json!({"name": "Open, greet, close", "targets": targets, "rollout": rollout, "steps": [once(json!({"TITLE": "open"})), read_it.clone(), close.clone()]})).await;
+        assert_eq!(done["status"], "succeeded", "{rollout}: {lines:#?}");
+        assert_eq!(ran(&lines), ["ticket for 3 hosts, attempt 1, host variable [none], title [open]", "ticket for 3 hosts, attempt 1, host variable [none], title [close T-1]"], "{rollout}: {lines:#?}");
+        let at = |start: &str| lines.iter().rposition(|l| l.starts_with(start)).unwrap_or_else(|| panic!("{start}: {lines:#?}"));
+        let greeted = ["w1", "w2", "w3"].map(|h| at(&format!("hello T-1 on {h},")));
+        assert!(greeted.iter().all(|g| *g < at("ticket for 3 hosts, attempt 1, host variable [none], title [close")), "{rollout}: {lines:#?}");
+        assert!(greeted.iter().all(|g| *g > at("ticket for 3 hosts, attempt 1, host variable [none], title [open]")), "{rollout}: {lines:#?}");
+    }
+
+    // When the rollout stops after a host fails, the hosts after it don't start and the
+    // step after them doesn't run.
+    let mut greet_fails = read_it.clone();
+    greet_fails["plugin"]["settings"]["FAIL_ON"] = json!("w2");
+    let (done, lines) = run_it(json!({"name": "Stops", "targets": targets, "rollout": {"mode": "sequential"}, "steps": [once(json!({"TITLE": "open"})), greet_fails, close.clone()]})).await;
+    assert_eq!(done["status"], "failed", "{lines:#?}");
+    assert_eq!(ran(&lines).len(), 1, "{lines:#?}");
+    assert_eq!(
+        statuses(&done),
+        ["w1 Ticket succeeded", "w1 Greet succeeded", "w1 Close skipped", "w2 Ticket succeeded", "w2 Greet failed", "w2 Close skipped", "w3 Ticket succeeded", "w3 Greet skipped", "w3 Close skipped"],
+        "{lines:#?}"
+    );
 
     // Its retries belong to the host that runs it; the others take the last attempt.
     let mut step = once(json!({"FAIL_UNTIL": "2"}));
@@ -557,9 +583,6 @@ async fn a_step_for_the_run_runs_once_whatever_the_rollout() {
 
     // They can use the outputs of an earlier step that ran once for the whole run: every
     // host has the same. A host's own step outputs stay out.
-    let mut close = once(json!({"TITLE": "close {{ steps.ticket.outputs.ticket }}"}));
-    close["name"] = json!("Close");
-    close["id"] = json!("close");
     for rollout in [json!({}), json!({"mode": "parallel"})] {
         let (done, lines) = run_it(json!({"name": "Open and close", "targets": targets, "rollout": rollout, "steps": [once(json!({})), close.clone()]})).await;
         assert_eq!(done["status"], "succeeded", "{lines:#?}");

@@ -67,8 +67,8 @@ pub enum StepScope {
     Host,
     /// Once for the hosts that reach the step together.
     Group,
-    /// Once for the whole run: the first host to reach it runs it, the others take its
-    /// result and outputs.
+    /// Once for the whole run, when every host has got there: the first host whose
+    /// conditions hold runs it, the others take its result and outputs.
     Run,
 }
 
