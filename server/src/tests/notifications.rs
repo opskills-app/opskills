@@ -308,7 +308,7 @@ async fn email_password_can_be_a_shared_secret() {
     assert_eq!(shared[0]["email_password"], true);
     let del = call(&s.app, "DELETE", "/api/v1/shared-secrets/mail/SMTP_PASSWORD", None, Some(&c), true).await;
     assert_eq!(del.status, StatusCode::CONFLICT);
-    assert!(del.body.contains("Settings > Email"), "{}", del.body);
+    assert!(del.body.contains("Settings > Server > Email"), "{}", del.body);
 }
 
 #[tokio::test]

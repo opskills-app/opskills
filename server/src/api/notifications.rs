@@ -112,7 +112,7 @@ async fn test_notification(State(st): State<Arc<AppState>>, Extension(InWorkspac
     let capital = |e: String| format!("{}{}", e[..1].to_uppercase(), &e[1..]);
     n.validate().map_err(|e| bad(capital(e)))?;
     if n.webhook.is_none() && n.plugin.is_none() && !st.notifier.email_enabled() {
-        return Err(ApiError::new(StatusCode::CONFLICT, "Email isn't set up on this server yet. Set it up under Settings > Email."));
+        return Err(ApiError::new(StatusCode::CONFLICT, "Email isn't set up on this server yet. Set it up under Settings > Server > Email."));
     }
     let names = n.secret_refs();
     if let Some(p) = n.plugin.as_mut() {

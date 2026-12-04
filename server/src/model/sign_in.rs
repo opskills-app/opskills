@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{SHARED_PREFIX, validate_secret_ref};
 
-/// Settings > Sign-in. Stored as one record; missing means passwords only, for everyone.
+/// Settings > Users and sign-in > Sign-in. Stored as one record; missing means passwords only, for everyone.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SignInSettings {

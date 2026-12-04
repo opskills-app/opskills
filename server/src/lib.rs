@@ -19,6 +19,7 @@ pub mod git;
 pub mod git_sync;
 pub mod hub;
 pub mod inventory;
+pub mod isolation;
 pub mod ssh;
 pub mod plugins;
 pub mod runbook_file;

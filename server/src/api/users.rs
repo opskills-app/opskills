@@ -176,7 +176,7 @@ async fn update_user(State(st): State<Arc<AppState>>, Extension(me): Extension<C
 
 async fn reset_password(State(st): State<Arc<AppState>>, Extension(me): Extension<CurrentUser>, Path(name): Path<String>) -> ApiResult<Json<serde_json::Value>> {
     if name == me.user {
-        return Err(ApiError::new(StatusCode::CONFLICT, "To change your own password, use Settings > Your account."));
+        return Err(ApiError::new(StatusCode::CONFLICT, "To change your own password, use Settings > Account > Your account."));
     }
     let mut stored = st.store.user(&name)?.ok_or_else(|| ApiError::not_found("User"))?;
     let (password, password_hash) = generated_password().await?;

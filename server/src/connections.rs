@@ -143,6 +143,8 @@ pub fn check(st: &AppState, c: &Connection) -> Result<String, String> {
     cmd.env("OPSKILLS_WORKSPACE", &c.workspace);
     cmd.env("OPSKILLS_CONNECTION", &c.name);
     cmd.envs(values.iter().map(|(k, v)| (format!("OPSKILLS_CONFIG_{k}"), v)));
+    let work = crate::isolation::Workplace::new(st, "check")?;
+    work.wall(st, &mut cmd, &p.dir)?;
     let scrub = |mut e: String| {
         for v in hidden.iter().filter(|v| !v.is_empty()) {
             e = e.replace(v.as_str(), "••••••");

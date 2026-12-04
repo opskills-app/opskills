@@ -405,7 +405,7 @@ async fn sign_in_settings_are_checked() {
     // The client secret can't be deleted while sign-in uses it.
     let r = call(&s.app, "DELETE", "/api/v1/shared-secrets/oidc/CLIENT_SECRET", None, Some(&admin), true).await;
     assert_eq!(r.status, StatusCode::CONFLICT);
-    assert!(r.body.contains("Settings > Sign-in"), "{}", r.body);
+    assert!(r.body.contains("Settings > Users and sign-in > Sign-in"), "{}", r.body);
     // Turned off, the button goes away and starting a sign-in explains why.
     assert_eq!(put(with("enabled", json!(false))).await.status, StatusCode::OK);
     assert_eq!(call(&s.app, "GET", "/api/v1/system", None, None, false).await.json()["sign_in"]["provider"], Value::Null);
