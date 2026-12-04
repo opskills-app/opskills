@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { Check, FileArchive, KeyRound, Layers, Link2Off, LogIn, Mail, Pencil, Plus, RotateCcw, Search, Send, Trash2, UserPlus, X } from "lucide-react";
+import { Check, FileArchive, KeyRound, Layers, Link2Off, LogIn, Mail, Pencil, Plus, RotateCcw, Search, Send, ShieldAlert, ShieldCheck, Trash2, UserPlus, X } from "lucide-react";
 import { CopyButton } from "../components/CopyButton";
-import { api, ROLES, SHARED_PREFIX, useData, type ApiToken, type EmailSettings, type OidcSettings, type Role, type S3Settings, type SignInSettings, type User } from "../api";
+import { api, ROLES, SHARED_PREFIX, useData, type ApiToken, type EmailSettings, type OidcSettings, type Role, type S3Settings, type SignInSettings, type User, type Workspace } from "../api";
 import { ROLE_DESCRIPTIONS, ROLE_LABELS, useCan, useIsServerAdmin, useMe, useSession, useWorkspace } from "../session";
 import { MIN_PASSWORD } from "./ChangePassword";
 import { PluginsCard } from "./Plugins";
@@ -303,7 +303,7 @@ function SignInCard() {
         {test.error && <ErrorNote>{test.error}</ErrorNote>}
         <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {box(oidc.enabled, (v) => setOidc({ enabled: v }), "On", "Shows the sign-in button. Off keeps these settings without the button.")}
-          {box(oidc.link_by_email, (v) => setOidc({ link_by_email: v }), "Link accounts by email", "A first sign-in links to the user whose email (Settings > Users) the provider has verified.")}
+          {box(oidc.link_by_email, (v) => setOidc({ link_by_email: v }), "Link accounts by email", "A first sign-in links to the user whose email (Settings > Users and sign-in > Users) the provider has verified.")}
           {box(oidc.create_accounts, (v) => setOidc({ create_accounts: v }), "Create accounts on first sign-in", "For the email domains below. New accounts are in no workspace until a workspace Admin adds them.")}
           {box(oidc.trust_unverified_email, (v) => setOidc({ trust_unverified_email: v }), "Trust emails the provider doesn't mark verified", "Only for providers that never send email_verified, like Entra ID.")}
         </div>
@@ -863,8 +863,13 @@ function UsersCard() {
 function WorkspacesCard() {
   const session = useSession();
   const spaces = useData(() => api.workspaces(), []);
+  const wall = useData(() => api.isolation(), []);
+  // A box shows what was chosen at once, until the list comes back with it.
+  const [chosen, setChosen] = useState<Record<string, boolean>>({});
+  useEffect(() => setChosen({}), [spaces.data]);
   const [slug, setSlug] = useState("");
   const [name, setName] = useState("");
+  const [onServer, setOnServer] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [fromArchive, setFromArchive] = useState(false);
@@ -874,15 +879,30 @@ function WorkspacesCard() {
     setBusy(true);
     setError(null);
     try {
-      await api.createWorkspace(slug, name, "");
+      await api.createWorkspace(slug, name, "", onServer);
       setSlug("");
       setName("");
+      setOnServer(false);
       spaces.reload();
       session?.reload();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function letRun(ws: Workspace, on: boolean) {
+    if (on && !window.confirm(`Let ${ws.name} run on the OpSkills server? Its Editors can then run commands there as the server's user${wall.data?.walled ? ", walled off from the server's data" : ", and this server can't wall them off from its data, so they could read every workspace's secrets"}.`)) return;
+    setError(null);
+    setChosen((c) => ({ ...c, [ws.slug]: on }));
+    try {
+      await api.updateWorkspace(ws.slug, ws.name, ws.description, on);
+      spaces.reload();
+      session?.reload();
+    } catch (err) {
+      setChosen((c) => ({ ...c, [ws.slug]: !on }));
+      setError(err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -924,13 +944,25 @@ function WorkspacesCard() {
           <ErrorNote>{error ?? spaces.error}</ErrorNote>
         </div>
       )}
+      {wall.data && (
+        <p className={cx("mx-6 mb-4 flex gap-2 rounded-xl border p-3 text-xs sm:mx-8", wall.data.walled ? "border-line text-muted" : "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-200")} data-testid="isolation">
+          {wall.data.walled ? <ShieldCheck className="size-4 shrink-0 text-emerald-600" /> : <ShieldAlert className="size-4 shrink-0" />}
+          <span>
+            <b className="font-medium">What runs on the server for a workspace.</b> {wall.data.detail}
+          </span>
+        </p>
+      )}
       <ul className="divide-y divide-line border-y border-line">
         {(spaces.data ?? []).map((w) => (
-          <li key={w.slug} className="flex items-center gap-3 px-6 py-3 text-sm sm:px-8">
+          <li key={w.slug} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-6 py-3 text-sm sm:px-8">
             <Layers className="size-4 text-muted" />
-            <span className="min-w-0 flex-1">
+            <span className="min-w-[11rem] flex-1">
               <span className="font-medium">{w.name}</span> <span className="font-mono text-xs text-muted">{w.slug}</span>
             </span>
+            <label className="inline-flex items-center gap-2 text-xs text-muted" title="Steps and commands on the OpSkills server, and plugin steps without a host of their own">
+              <input type="checkbox" checked={chosen[w.slug] ?? w.run_on_server} onChange={(e) => letRun(w, e.target.checked)} className="size-4 accent-[var(--accent)]" aria-label={`${w.name} may run on the OpSkills server`} />
+              May run on the server
+            </label>
             {w.slug !== "default" && (
               <button type="button" onClick={() => remove(w)} className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-xs text-muted hover:text-rose-600" aria-label={`Delete ${w.name}`}>
                 <Trash2 className="size-3.5" /> Delete
@@ -955,6 +987,13 @@ function WorkspacesCard() {
         <Button variant="primary" type="submit" disabled={busy || !slug.trim() || !name.trim()}>
           <Plus className="size-4" /> {busy ? "Adding..." : "Add workspace"}
         </Button>
+        <label className="flex gap-3 rounded-xl border border-line p-3 text-sm md:col-span-3">
+          <input type="checkbox" checked={onServer} onChange={(e) => setOnServer(e.target.checked)} className="mt-0.5 accent-[var(--accent)]" />
+          <span>
+            <span className="font-medium">May run on the OpSkills server</span>
+            <span className="block text-xs text-muted">Off: its runs use its hosts only, and plugin steps need a host to run on. On: its Editors can run steps and commands on the server, as the server's user. You can change this later.</span>
+          </span>
+        </label>
         <p className="text-xs text-muted md:col-span-3">The id is used in the API (<span className="font-mono">?workspace=payments</span>) and can't change; the name can.</p>
       </form>
     </Card>

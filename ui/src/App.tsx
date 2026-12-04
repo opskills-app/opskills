@@ -8,6 +8,7 @@ import { ROLE_LABELS, SessionContext, type Session } from "./session";
 import { NoWorkspace } from "./pages/NoWorkspace";
 import { ChangePassword } from "./pages/ChangePassword";
 import { go, useRoute } from "./router";
+import { settingsPath } from "./settingsIndex";
 import { Login, SourceLink, SOURCE_URL } from "./pages/Login";
 import { Overview } from "./pages/Overview";
 import { RunbooksPage } from "./pages/Runbooks";
@@ -148,10 +149,14 @@ export default function App() {
   );
 }
 
-/** Switch workspaces; a plain label when there's only one. */
+/** What the switcher's "New workspace" entry is, among workspace ids (which are lowercase words). */
+const NEW_WORKSPACE = "+new";
+
+/** Switch workspaces; a plain label when there's only one. Server admins also find
+ * "New workspace" there, set apart below the workspaces. */
 function WorkspaceSwitcher({ session, className }: { session: Session; className?: string }) {
   const { me, workspace } = session;
-  if (me.workspaces.length < 2)
+  if (me.workspaces.length < 2 && !me.admin)
     return (
       <div className={cx("flex h-11 items-center gap-2.5 rounded-xl bg-surface-2 px-3 text-sm font-medium", className)}>
         <span className="size-2.5 shrink-0 rounded-full bg-emerald-500" />
@@ -165,7 +170,7 @@ function WorkspaceSwitcher({ session, className }: { session: Session; className
       <select
         aria-label="Workspace"
         value={workspace.slug}
-        onChange={(e) => session.switchTo(e.target.value)}
+        onChange={(e) => (e.target.value === NEW_WORKSPACE ? go(settingsPath("workspaces")) : session.switchTo(e.target.value))}
         className="min-w-0 flex-1 cursor-pointer appearance-none truncate bg-transparent pr-6 outline-none"
       >
         {me.workspaces.map((w) => (
@@ -173,6 +178,12 @@ function WorkspaceSwitcher({ session, className }: { session: Session; className
             {w.name}
           </option>
         ))}
+        {me.admin && (
+          <>
+            <option disabled>──────────</option>
+            <option value={NEW_WORKSPACE}>New workspace...</option>
+          </>
+        )}
       </select>
       <ChevronRight className="pointer-events-none absolute right-3 size-4 rotate-90 text-muted" />
     </label>

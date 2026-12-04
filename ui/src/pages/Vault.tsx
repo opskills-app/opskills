@@ -295,7 +295,7 @@ function EditSecret({ target, mode, workspaces, onClose, onSaved }: { target: Ta
           (blocked ? (
             <ErrorNote>
               A secret in use can't be moved, because the runbooks that use it would lose it. Change them first:{" "}
-              {[...target.s.used_by.map((r) => r.name), ...(target.shared && target.s.email_password ? ["Settings > Email"] : [])].join(", ")}.
+              {[...target.s.used_by.map((r) => r.name), ...(target.shared && target.s.email_password ? ["Settings > Server > Email"] : [])].join(", ")}.
             </ErrorNote>
           ) : (
             <PathFields folder={folder} setFolder={setFolder} name={name} setName={setName} shared={target.shared} autoFocus />
