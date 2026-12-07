@@ -431,7 +431,7 @@ fn import_archive(st: &AppState, user: &CurrentUser, target: Target, bytes: &[u8
                 ws_problems.push(why);
                 String::new()
             });
-            let ws = Workspace { slug: slug.clone(), name, description, created_at: now, tag_rules: tag_rules.clone(), retention };
+            let ws = Workspace { slug: slug.clone(), name, description, created_at: now, tag_rules: tag_rules.clone(), retention, run_on_server: false };
             (slug, None, Some(ws))
         }
     };

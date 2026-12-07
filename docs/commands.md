@@ -28,7 +28,8 @@ Open **Runs** and press **Run a command** (or press `Cmd+K` and type "Run a comm
 Press **Run**. The run page opens and the output streams in, host by host.
 
 The command runs the way a runbook's step does: as root on a host with the agent or
-over SSH, and as the server's own user on the OpSkills server.
+over SSH, and as the server's own user on the OpSkills server, in workspaces that
+[may run there](workspaces.md#running-on-the-opskills-server).
 
 ## Who can do it
 

@@ -76,7 +76,7 @@ async fn a_workspace_takes_its_runbooks_from_git_when_a_person_applies_them() {
     let list = runbooks(&s, &c).await;
     let restart = by_slug(&list, "restart-web");
     assert_eq!((restart["git"]["file"].as_str(), restart["schedules"][0]["enabled"].as_bool()), (Some("runbooks/restart-web.yaml"), Some(false)));
-    assert_eq!(r.json()["report"]["runbooks"][1]["notes"], json!(["1 schedule is held off: this workspace doesn't run the schedules of runbooks from Git. Its Admins can change that under Settings > Git."]));
+    assert_eq!(r.json()["report"]["runbooks"][1]["notes"], json!(["1 schedule is held off: this workspace doesn't run the schedules of runbooks from Git. Its Admins can change that under Settings > Workspace > Git."]));
     // Held off is where it stays: fetching the same commit again finds nothing to do.
     let r = git(&s, &c, "POST", "/fetch", None).await;
     assert_eq!(r.json()["state"]["pending"], json!({"created": 0, "updated": 0, "removed": 0, "refused": 0}), "{}", r.body);
@@ -348,7 +348,7 @@ async fn the_secret_git_signs_in_with_is_kept() {
     assert_eq!(audit_rows(&s, &c, 1).await[0].2, "https://git.acme.example/ops/runbooks.git at main, with a token; a person applies");
     // A secret in use can't be deleted.
     let r = call(&s.app, "DELETE", "/api/v1/secrets/GIT_TOKEN", None, Some(&c), true).await;
-    assert!(r.status == StatusCode::CONFLICT && r.body.contains("Settings > Git"), "{}", r.body);
+    assert!(r.status == StatusCode::CONFLICT && r.body.contains("Settings > Workspace > Git"), "{}", r.body);
     // The secret gone some other way: the fetch says so instead of failing oddly.
     s.state.store.delete_secret("default", "GIT_TOKEN").unwrap();
     let r = git(&s, &c, "POST", "/fetch", None).await;

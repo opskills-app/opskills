@@ -1,4 +1,4 @@
-//! Pausing new runs: for the whole server (server admins, Settings > Maintenance) or
+//! Pausing new runs: for the whole server (server admins, Settings > Server > Maintenance) or
 //! for one workspace (its Admins). Runs already going carry on; queued runs wait.
 
 use std::sync::Arc;

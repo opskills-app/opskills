@@ -39,7 +39,7 @@ async fn the_first_sign_in_asks_for_a_new_password() {
     // The same session goes on, now with access; the sign-in page stops explaining.
     assert_eq!(call(&s.app, "GET", "/api/v1/runbooks", None, Some(&c), false).await.status, StatusCode::OK);
     let me = call(&s.app, "GET", "/api/v1/auth/me", None, Some(&c), false).await.json();
-    assert_eq!(me["workspaces"], json!([{"slug": "default", "name": "Default", "role": "admin"}]));
+    assert_eq!(me["workspaces"], json!([{"slug": "default", "name": "Default", "role": "admin", "run_on_server": true}]));
     let system = call(&s.app, "GET", "/api/v1/system", None, None, false).await.json();
     assert_eq!(system["setup_done"], true);
     assert_eq!(sign_in_as(&s, "admin", &s.password).await.status, StatusCode::UNAUTHORIZED);

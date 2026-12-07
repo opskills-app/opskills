@@ -140,7 +140,7 @@ async fn runs_going_carry_on_and_queued_runs_wait_for_the_resume() {
 async fn a_workspace_pause_holds_only_that_workspace() {
     let s = server();
     let c = sign_in(&s).await;
-    let r = call(&s.app, "POST", "/api/v1/workspaces", Some(json!({"slug": "ops", "name": "Ops"})), Some(&c), true).await;
+    let r = call(&s.app, "POST", "/api/v1/workspaces", Some(json!({"slug": "ops", "name": "Ops", "run_on_server": true})), Some(&c), true).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     let body = json!({"name": "Hello", "steps": [{"name": "a", "run": "echo hi"}]});
     let in_default = create(&s, &c, body.clone()).await;

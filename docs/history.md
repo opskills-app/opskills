@@ -42,7 +42,7 @@ the run numbers).
 ## How long runs are kept
 
 By default OpSkills keeps every run and its output until someone deletes them. To remove
-old ones automatically, a workspace's Admins open **Settings > Run history** and choose:
+old ones automatically, a workspace's Admins open **Settings > Workspace > Run history** and choose:
 
 - **Use the server's default:** whatever server admins set for all workspaces (the
   default for a new workspace).
@@ -64,7 +64,7 @@ Each pass that removes something is recorded in the audit log (`run.purge`, by
 many runs and output lines the workspace keeps, how much space they take, and what the
 last pass removed.
 
-Server admins set the default for every workspace under **Settings > Run history
+Server admins set the default for every workspace under **Settings > Server > Run history
 default**: keep everything (the default), or remove old runs as above.
 
 ## API

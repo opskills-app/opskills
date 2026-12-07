@@ -58,7 +58,7 @@ const CONNECTIONS: TableDefinition<&str, &str> = TableDefinition::new("connectio
 const META: TableDefinition<&str, &str> = TableDefinition::new("meta");
 
 /// The schema this build writes. Each step in `MIGRATIONS` moves the database up by one.
-pub const SCHEMA_VERSION: u64 = 23;
+pub const SCHEMA_VERSION: u64 = 24;
 
 /// How much of the database redb keeps in memory. Its default is 1 GiB, which a small
 /// server with a large history would grow into; this is plenty for what OpSkills reads
@@ -73,7 +73,7 @@ type Migration = fn(&redb::WriteTransaction, &Path) -> Result<()>;
 
 /// `(version it produces, what it does, the change)`, in order.
 const MIGRATIONS: &[(u64, &str, Migration)] =
-    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync), (14, "workspace archives", migrate_archives), (15, "steps from plugins", migrate_plugin_steps), (16, "plugins on a host", migrate_plugin_hosts), (17, "conditions, ends and captures", migrate_flow), (18, "output views", migrate_output_views), (19, "host order, tiers and picks", migrate_host_order), (20, "SSH jump hosts", migrate_jump_hosts), (21, "file inputs", migrate_file_inputs), (22, "plugin connections", migrate_connections), (23, "notifications from plugins", migrate_plugin_notifications)];
+    &[(1, "users and roles", migrate_users), (2, "workspaces", migrate_workspaces), (3, "vault folders and shared secrets", migrate_shared_secrets), (4, "inventory", migrate_inventory), (5, "hosts over SSH", migrate_ssh), (6, "output in files", migrate_output), (7, "approval steps", migrate_approvals), (8, "runbooks that can be turned off", migrate_runbook_switch), (9, "HTTP steps and step outputs", migrate_http_steps), (10, "run timeouts", migrate_run_timeouts), (11, "pausing new runs", migrate_pauses), (12, "a slug for every runbook", migrate_runbook_slugs), (13, "runbooks from Git", migrate_git_sync), (14, "workspace archives", migrate_archives), (15, "steps from plugins", migrate_plugin_steps), (16, "plugins on a host", migrate_plugin_hosts), (17, "conditions, ends and captures", migrate_flow), (18, "output views", migrate_output_views), (19, "host order, tiers and picks", migrate_host_order), (20, "SSH jump hosts", migrate_jump_hosts), (21, "file inputs", migrate_file_inputs), (22, "plugin connections", migrate_connections), (23, "notifications from plugins", migrate_plugin_notifications), (24, "runs kept off the server", migrate_server_runs)];
 
 /// Version 1: users. The single admin of earlier versions becomes the user `admin`, with
 /// the password in `admin.hash`.
@@ -99,7 +99,7 @@ fn migrate_users(w: &redb::WriteTransaction, data_dir: &Path) -> Result<()> {
 fn migrate_workspaces(w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     let mut spaces = w.open_table(WORKSPACES)?;
     if spaces.get(DEFAULT_WORKSPACE)?.is_none() {
-        let default = Workspace { slug: DEFAULT_WORKSPACE.into(), name: "Default".into(), description: String::new(), tag_rules: vec![], retention: None, created_at: now_ms() };
+        let default = Workspace { slug: DEFAULT_WORKSPACE.into(), name: "Default".into(), description: String::new(), tag_rules: vec![], retention: None, created_at: now_ms(), run_on_server: true };
         spaces.insert(DEFAULT_WORKSPACE, serde_json::to_string(&default)?.as_str())?;
     }
     let mut users = w.open_table(USERS)?;
@@ -333,6 +333,14 @@ fn migrate_connections(w: &redb::WriteTransaction, _data_dir: &Path) -> Result<(
 /// an older server, which can't read a runbook with such a notification, refuses the
 /// database instead.
 fn migrate_plugin_notifications(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
+    Ok(())
+}
+
+/// Version 24: workspaces that may not run on the server. No data changes (workspaces
+/// from before may, as they could); the version changes so an older server, which
+/// would ignore the setting and let such a workspace run on the server, refuses the
+/// database instead.
+fn migrate_server_runs(_w: &redb::WriteTransaction, _data_dir: &Path) -> Result<()> {
     Ok(())
 }
 
@@ -1417,7 +1425,7 @@ impl Store {
         }
     }
 
-    /// Settings > Sign-in; the default (passwords for everyone) when never saved.
+    /// Settings > Users and sign-in > Sign-in; the default (passwords for everyone) when never saved.
     pub fn sign_in_settings(&self) -> Result<crate::model::SignInSettings> {
         Ok(self.get(SETTINGS, "sign_in")?.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default())
     }

@@ -137,7 +137,8 @@ async fn me(State(st): State<Arc<AppState>>, Extension(user): Extension<CurrentU
         .store
         .workspaces()?
         .into_iter()
-        .filter_map(|w| me.role_in(&w.slug).map(|role| json!({ "slug": w.slug, "name": w.name, "role": role })))
+        // Whether its runs may use the server, for the editor to say so where it offers it.
+        .filter_map(|w| me.role_in(&w.slug).map(|role| json!({ "slug": w.slug, "name": w.name, "role": role, "run_on_server": w.run_on_server })))
         .collect();
     let stored = st.store.user(&user.user)?.ok_or_else(|| ApiError::not_found("User"))?;
     let password = stored.password_hash != auth::NO_PASSWORD;

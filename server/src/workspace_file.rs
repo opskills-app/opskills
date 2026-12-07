@@ -153,7 +153,7 @@ fn retention(r: &Retention) -> Value {
 /// The workspace's settings as a file. Every field is named, so a field added to a
 /// workspace later doesn't compile until someone decides how an archive holds it.
 pub fn workspace(ws: &Workspace) -> String {
-    let Workspace { slug, name, description, created_at: _, tag_rules, retention: keeps } = ws;
+    let Workspace { slug, name, description, created_at: _, tag_rules, retention: keeps, run_on_server: _ } = ws;
     let mut m = Map::default();
     m.put("opskills", text(WORKSPACE_FORMAT));
     m.put("slug", text(slug));
@@ -525,6 +525,7 @@ mod tests {
             created_at: 1,
             tag_rules: vec![TagRule { filter: "os:debian*".into(), tags: vec!["debian".into(), "apt".into()] }],
             retention: Some(Retention { runs_days: Some(90), output_days: Some(30), keep_last: 20 }),
+            run_on_server: true,
         }
     }
 

@@ -1,10 +1,10 @@
 # Install and run OpSkills
 
-This guide walks through running OpSkills **v0.43.0** with Docker or with the
+This guide walks through running OpSkills **v0.44.0** with Docker or with the
 Debian package, running your first runbook, and everyday tasks: logs,
 configuration, upgrades, backups and removal.
 
-> **About the v0.43.0 preview.** You sign in, keep secrets in an encrypted vault ([Vault](vault.md)),
+> **About the v0.44.0 preview.** You sign in, keep secrets in an encrypted vault ([Vault](vault.md)),
 > write runbooks (with inputs, retries, file copies and calls to other runbooks)
 > and run them, with output streaming live. Each step is a shell
 > command that runs on the OpSkills server itself, or on Linux hosts you enroll
@@ -60,7 +60,7 @@ fails, start Docker Desktop (or `sudo systemctl start docker` on Linux).
 ### Step 2. Download the image
 
 ```bash
-docker pull opskills/opskills:0.43.0
+docker pull opskills/opskills:0.44.0
 ```
 
 ### Step 3. Start OpSkills
@@ -70,7 +70,7 @@ docker run -d --name opskills \
   -p 127.0.0.1:8080:8080 \
   -v opskills-data:/var/lib/opskills \
   --restart unless-stopped \
-  opskills/opskills:0.43.0
+  opskills/opskills:0.44.0
 ```
 
 What each part does:
@@ -114,7 +114,7 @@ which prints `ok`.
 Go to **http://localhost:8080** in your browser and sign in as `admin` with the
 password from step 4. OpSkills asks you to choose your own password; after that the
 generated one no longer works. Then [run your first runbook](#your-first-runbook),
-and add your team under **Settings > Users** ([Users and roles](users.md)).
+and add your team under **Settings > Users and sign-in > Users** ([Users and roles](users.md)).
 
 The image is based on Alpine Linux, so runbook steps can use the BusyBox tools it
 includes (`df`, `free`, `ps`, `uptime`, `wget` and more).
@@ -144,7 +144,7 @@ stays in the `opskills-data` volume; add `-v` to delete it too).
 
 **Upgrade to a newer version.** Your data lives in the volume, so you can replace
 the container safely. A stop ends the runs that are going, so first pause new runs under
-**Settings > Maintenance** and wait until nothing is running
+**Settings > Server > Maintenance** and wait until nothing is running
 ([Pause new runs, and stop the server safely](maintenance.md)):
 
 ```bash
@@ -191,8 +191,8 @@ This prints `amd64` (Intel/AMD) or `arm64` (ARM). The commands below use
 ### Step 2. Download the package and its checksums
 
 ```bash
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.43.0/opskills_0.43.0_amd64.deb
-curl -LO https://github.com/opskills-app/opskills/releases/download/v0.43.0/SHA256SUMS
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.44.0/opskills_0.44.0_amd64.deb
+curl -LO https://github.com/opskills-app/opskills/releases/download/v0.44.0/SHA256SUMS
 ```
 
 ### Step 3. Verify the download
@@ -201,13 +201,13 @@ curl -LO https://github.com/opskills-app/opskills/releases/download/v0.43.0/SHA2
 sha256sum --check --ignore-missing SHA256SUMS
 ```
 
-You should see `opskills_0.43.0_amd64.deb: OK`. If it says `FAILED`, delete the
+You should see `opskills_0.44.0_amd64.deb: OK`. If it says `FAILED`, delete the
 file and download it again.
 
 ### Step 4. Install
 
 ```bash
-sudo apt install ./opskills_0.43.0_amd64.deb
+sudo apt install ./opskills_0.44.0_amd64.deb
 ```
 
 The `./` matters: it tells apt to install this file rather than search online.
@@ -272,7 +272,7 @@ behind a firewall.
 
 **Upgrade.** Download the new `.deb` and install it the same way. Your config and
 data are kept, and a running service restarts on the new version. The restart ends the
-runs that are going, so first pause new runs under **Settings > Maintenance** and wait
+runs that are going, so first pause new runs under **Settings > Server > Maintenance** and wait
 until nothing is running ([Pause new runs, and stop the server safely](maintenance.md)):
 
 ```bash
@@ -362,7 +362,7 @@ Email notifications go through an SMTP server you already use: your mail
 provider's, a relay, or the SMTP endpoint of a service like Amazon SES, SendGrid,
 Mailgun or Postmark.
 
-The easy way is **Settings > Email** in OpSkills: enter the server, port, security
+The easy way is **Settings > Server > Email** in OpSkills: enter the server, port, security
 and sender, and pick the password from the vault (add it there first, for example
 as `SMTP_PASSWORD`; the settings only store its name). **Send a test** checks it.
 
@@ -457,7 +457,7 @@ Docker, or `listen = "127.0.0.1:9000"` in the config file for the package.
   with a volume from an earlier install, sign in with the password you saved then, or
   reset it as below.
 
-**I forgot my password.** Ask an admin to reset it under **Settings > Users**.
+**I forgot my password.** Ask an admin to reset it under **Settings > Users and sign-in > Users**.
 
 **I lost the admin password.** If no other admin can reset it, delete `admin.hash`
 and restart. A new password is printed once, the user `admin` gets it with the Admin

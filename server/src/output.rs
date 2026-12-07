@@ -254,7 +254,7 @@ pub fn ensure_local(st: &AppState, run: &crate::model::Run) -> Result<(), String
     if path.exists() {
         return Ok(());
     }
-    let s3 = bucket(st)?.ok_or("This run's output is in S3-compatible storage, which isn't set up anymore (Settings > Output storage).")?;
+    let s3 = bucket(st)?.ok_or("This run's output is in S3-compatible storage, which isn't set up anymore (Settings > Server > Output storage).")?;
     let bytes = s3.get(&s3.settings().key(&run.id))?.ok_or("This run's output is missing from the bucket.")?;
     let dir = path.parent().ok_or("bad output path")?;
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;

@@ -65,7 +65,7 @@ apply takes them over.
 
 ## Make an archive
 
-Under **Settings > Workspace archive**, press **Download the archive**. You get
+Under **Settings > Workspace > Workspace archive**, press **Download the archive**. You get
 `<workspace>-<date>.tar.gz`, like `shop-2026-12-01.tar.gz`.
 
 Making an archive is reading: its Admins can already see everything in it, so it changes
@@ -93,7 +93,7 @@ never go: they belong to the server, not to the workspace.
 
 ## Start a new workspace from an archive
 
-Server admins: under **Settings > Workspaces**, press **New from an archive**.
+Server admins: under **Settings > Server > Workspaces**, press **New from an archive**.
 
 1. **Choose the archive.** OpSkills reads it and fills in the name and id the workspace
    had. Change them if you like; the id must be free.
@@ -121,7 +121,7 @@ still need a value.
 
 ## Import into a workspace that is there
 
-A workspace's Admins: under **Settings > Workspace archive**, press **Import an
+A workspace's Admins: under **Settings > Workspace > Workspace archive**, press **Import an
 archive**. The steps are the same; the workspace keeps its name and id.
 
 Things are matched by what people call them: a runbook by its

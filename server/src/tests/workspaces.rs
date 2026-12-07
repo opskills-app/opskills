@@ -3,7 +3,7 @@
 use super::*;
 
 async fn new_workspace(s: &TestServer, admin: &str, slug: &str, name: &str) {
-    let r = call(&s.app, "POST", "/api/v1/workspaces", Some(json!({"slug": slug, "name": name})), Some(admin), true).await;
+    let r = call(&s.app, "POST", "/api/v1/workspaces", Some(json!({"slug": slug, "name": name, "run_on_server": true})), Some(admin), true).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
 }
 
@@ -30,7 +30,7 @@ async fn members_see_only_their_workspaces() {
     assert!(r.body.contains("Runbook not found"), "{}", r.body);
     assert_eq!(call(&s.app, "GET", "/api/v1/runbooks?workspace=nowhere", None, Some(&admin), false).await.status, StatusCode::NOT_FOUND);
     let me = call(&s.app, "GET", "/api/v1/auth/me", None, Some(&olly), false).await.json();
-    assert_eq!(me["workspaces"], json!([{"slug": "ops", "name": "Ops", "role": "editor"}]));
+    assert_eq!(me["workspaces"], json!([{"slug": "ops", "name": "Ops", "role": "editor", "run_on_server": true}]));
     assert_eq!(me["admin"], false);
 
     // Inside it, the usual roles apply, and lists show only that workspace.

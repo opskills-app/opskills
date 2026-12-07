@@ -122,7 +122,7 @@ async fn an_ad_hoc_command_runs_on_hosts_and_can_be_retried_on_those_that_failed
 async fn ad_hoc_runs_stay_in_their_workspace() {
     let s = server();
     let c = sign_in(&s).await;
-    let r = call(&s.app, "POST", "/api/v1/workspaces", Some(json!({"name": "Payments", "slug": "payments"})), Some(&c), true).await;
+    let r = call(&s.app, "POST", "/api/v1/workspaces", Some(json!({"name": "Payments", "slug": "payments", "run_on_server": true})), Some(&c), true).await;
     assert_eq!(r.status, StatusCode::CREATED, "{}", r.body);
     add_secret(&s, &c, "DEFAULT_ONLY", "value-in-default").await;
     // A secret of another workspace isn't there for a command in this one.

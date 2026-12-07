@@ -17,7 +17,9 @@ everyday jobs to start from. See [Runbook templates](templates.md).
 
 - With `/bin/sh`. On the OpSkills server, steps run as the user the server runs as
   (`opskills` for the package and the container), with that user's permissions and
-  nothing more. On an enrolled host they run as root through the OpSkills agent.
+  nothing more, walled off from the server's data; and only in workspaces that
+  [may run on the server](workspaces.md#running-on-the-opskills-server). On an enrolled
+  host they run as root through the OpSkills agent.
 - One after another, in a fresh temporary folder per run. On several hosts, each host
   runs all the steps ([Running on several hosts](#running-on-several-hosts)).
 - Each step has a timeout, 10 minutes by default, set per runbook and per step

@@ -1,4 +1,4 @@
-//! Sign-in with the OIDC provider (Settings > Sign-in), and those settings.
+//! Sign-in with the OIDC provider (Settings > Users and sign-in > Sign-in), and those settings.
 //!
 //! An account is found by the provider's issuer and subject once linked. On its first
 //! sign-in there, a user a server admin gave the same verified email is linked; if none,

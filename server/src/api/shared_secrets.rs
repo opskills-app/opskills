@@ -39,7 +39,7 @@ struct SharedView {
     meta: SharedSecret,
     /// Runbooks that use it, in any workspace.
     used_by: Vec<serde_json::Value>,
-    /// It's the email password (Settings > Email).
+    /// It's the email password (Settings > Server > Email).
     email_password: bool,
 }
 
@@ -67,13 +67,13 @@ impl Users {
     fn describe(&self) -> Vec<String> {
         let mut out: Vec<String> = self.runbooks.iter().map(|(_, name, ws)| format!("{name} (in {ws})")).collect();
         if self.email {
-            out.push("Settings > Email".into());
+            out.push("Settings > Server > Email".into());
         }
         if self.storage {
-            out.push("Settings > Output storage".into());
+            out.push("Settings > Server > Output storage".into());
         }
         if self.sign_in {
-            out.push("Settings > Sign-in".into());
+            out.push("Settings > Users and sign-in > Sign-in".into());
         }
         out.extend(self.connections.iter().cloned());
         out

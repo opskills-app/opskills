@@ -51,7 +51,7 @@ longer explains where the generated password is.
 
 ## Adding people
 
-Server admins create accounts. Open **Settings > Users** and choose **Add user**. Pick
+Server admins create accounts. Open **Settings > Users and sign-in > Users** and choose **Add user**. Pick
 a user name (lowercase letters, digits, dots, dashes and underscores), and choose
 whether to add them to the workspace you're in, with which role, and whether they're a
 server admin. OpSkills shows a generated password once: give it to the person, who
@@ -78,11 +78,11 @@ change or remove their roles there ([Workspaces](workspaces.md#members)).
 
 ## Passwords
 
-Passwords need at least 12 characters. Change yours under **Settings > Your account**;
+Passwords need at least 12 characters. Change yours under **Settings > Account > Your account**;
 that signs you out everywhere else. Failed sign-ins are slowed down, and a wrong user
 name takes as long to refuse as a wrong password.
 
-If someone forgets their password, a server admin resets it under **Settings > Users**.
+If someone forgets their password, a server admin resets it under **Settings > Users and sign-in > Users**.
 If the only server admin is locked out, reset the `admin` user from the server: delete
 `admin.hash` in the data directory and restart (see
 [Troubleshooting](install.md#troubleshooting)). The `admin` user gets a new generated
@@ -94,7 +94,7 @@ API tokens belong to the user who created them and can do what that user's roles
 allow, read on every request: lowering a role limits their tokens at once, and
 removing the user revokes them. Send `?workspace=<id>` to work in a workspace other
 than Default. Tokens can't manage tokens, users, members or sign-ins. Server admins see
-and can revoke everyone's tokens under **Settings > Everyone's API tokens**.
+and can revoke everyone's tokens under **Settings > Users and sign-in > Everyone's API tokens**.
 
 Webhooks and schedules start runs by themselves; editing them needs the Editor role.
 

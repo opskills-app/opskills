@@ -342,7 +342,7 @@ export interface PluginNotify {
 
 export type WebhookAuth = { type: "bearer"; secret: string } | { type: "basic"; username: string; secret: string };
 
-/** Settings > Sign-in: one OIDC provider. */
+/** Settings > Users and sign-in > Sign-in: one OIDC provider. */
 export interface OidcSettings {
   enabled: boolean;
   label: string;
@@ -825,7 +825,7 @@ export interface SharedSecret {
   updated_at: number;
   updated_by?: string;
   used_by: { id: string; name: string; workspace: string }[];
-  /** It's the email password (Settings > Email). */
+  /** It's the email password (Settings > Server > Email). */
   email_password: boolean;
 }
 
@@ -978,6 +978,8 @@ export interface MyWorkspace {
   slug: string;
   name: string;
   role: Role;
+  /** Its runs may use the OpSkills server: steps and commands there, plugin steps without a host. */
+  run_on_server: boolean;
 }
 
 /** The signed-in user. */
@@ -1004,6 +1006,17 @@ export interface Workspace {
   tag_rules?: TagRule[];
   /** Null: the server's default. */
   retention?: Retention | null;
+  /** Its runs may use the OpSkills server. Only server admins change it. */
+  run_on_server: boolean;
+}
+
+/** Whether what the server starts for workspaces is walled off from its data. */
+export interface Isolation {
+  mode: "auto" | "required" | "off";
+  walled: boolean;
+  /** Required, and the wall can't be made: such processes are refused. */
+  refused: boolean;
+  detail: string;
 }
 
 /** How long runs are kept; days count from when a run ended. */
@@ -1433,8 +1446,10 @@ export const api = {
   },
   workspaces: () => request<Workspace[]>("GET", "/workspaces"),
   workspace: (slug: string) => request<{ workspace: Workspace; runbooks: number; hosts: number; members: number }>("GET", `/workspaces/${encodeURIComponent(slug)}`),
-  createWorkspace: (slug: string, name: string, description: string) => request<Workspace>("POST", "/workspaces", { slug, name, description }),
-  updateWorkspace: (slug: string, name: string, description: string) => request<Workspace>("PUT", `/workspaces/${encodeURIComponent(slug)}`, { name, description }),
+  createWorkspace: (slug: string, name: string, description: string, runOnServer = false) => request<Workspace>("POST", "/workspaces", { slug, name, description, run_on_server: runOnServer }),
+  updateWorkspace: (slug: string, name: string, description: string, runOnServer?: boolean) =>
+    request<Workspace>("PUT", `/workspaces/${encodeURIComponent(slug)}`, runOnServer === undefined ? { name, description } : { name, description, run_on_server: runOnServer }),
+  isolation: () => request<Isolation>("GET", "/isolation"),
   deleteWorkspace: (slug: string) => request<void>("DELETE", `/workspaces/${encodeURIComponent(slug)}`),
   members: (slug: string) => request<{ members: { name: string; role: Role }[]; server_admins: string[] }>("GET", `/workspaces/${encodeURIComponent(slug)}/members`),
   addableUsers: (slug: string) => request<string[]>("GET", `/workspaces/${encodeURIComponent(slug)}/addable-users`),

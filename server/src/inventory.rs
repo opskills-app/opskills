@@ -137,6 +137,8 @@ pub fn fetch(st: &AppState, src: &InventorySource) -> Result<Vec<SourceHost>, St
                 }
                 e
             };
+            let work = crate::isolation::Workplace::new(st, "source")?;
+            work.wall(st, &mut cmd, &p.dir)?;
             let out = run_program(cmd).map_err(|e| scrub(format!("{} {}: {e}", p.manifest.title, p.manifest.version)))?;
             parse_hosts_document(&out).map_err(|e| scrub(format!("{} {}: {e}", p.manifest.title, p.manifest.version)))
         }

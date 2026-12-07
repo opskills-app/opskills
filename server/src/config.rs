@@ -22,6 +22,25 @@ pub struct Config {
     pub git: Git,
     pub plugins: Plugins,
     pub metrics: Metrics,
+    pub isolation: Isolation,
+    /// The file this was read from, if any; walled processes can't open it.
+    #[serde(skip)]
+    pub source: Option<PathBuf>,
+}
+
+/// The wall around what the server starts for workspaces (steps on the server, plugins).
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Isolation {
+    /// `auto`: wall processes off where the kernel can (Linux's Landlock), start them
+    /// anyway where it can't. `required`: don't start them without the wall. `off`: never.
+    pub mode: String,
+}
+
+impl Default for Isolation {
+    fn default() -> Self {
+        Self { mode: "auto".into() }
+    }
 }
 
 /// The Git program a workspace's runbooks are fetched with.
@@ -253,8 +272,8 @@ impl Config {
 /// environment overrides.
 pub fn load(explicit: Option<&Path>) -> Result<Config> {
     let mut cfg = match explicit {
-        Some(path) => read(path)?,
-        None if Path::new(DEFAULT_CONFIG).exists() => read(Path::new(DEFAULT_CONFIG))?,
+        Some(path) => Config { source: Some(path.to_path_buf()), ..read(path)? },
+        None if Path::new(DEFAULT_CONFIG).exists() => Config { source: Some(PathBuf::from(DEFAULT_CONFIG)), ..read(Path::new(DEFAULT_CONFIG))? },
         None => Config::default(),
     };
     apply_env(&mut cfg, |key| std::env::var(key).ok())?;
@@ -355,6 +374,9 @@ fn apply_env(cfg: &mut Config, get: impl Fn(&str) -> Option<String>) -> Result<(
         "false" | "0" | "no" | "off" | "" => Ok(false),
         _ => Err(anyhow::anyhow!("{key} must be true or false, got {v:?}")),
     };
+    if let Some(v) = get("OPSKILLS_ISOLATION__MODE") {
+        cfg.isolation.mode = v;
+    }
     if let Some(v) = get("OPSKILLS_METRICS__ENABLED") {
         cfg.metrics.enabled = yes("OPSKILLS_METRICS__ENABLED", v)?;
     }
@@ -402,6 +424,11 @@ pub(crate) fn validate(cfg: &Config) -> Result<()> {
         from.parse::<lettre::message::Mailbox>().map_err(|err| anyhow::anyhow!("email.from {from:?} is not an address: {err}"))?;
         anyhow::ensure!(e.username.is_some() == e.password.is_some(), "set both email.username and email.password, or neither");
     }
+    anyhow::ensure!(
+        crate::isolation::Mode::parse(&cfg.isolation.mode).is_some(),
+        "isolation.mode must be \"auto\", \"required\" or \"off\", got {:?}",
+        cfg.isolation.mode
+    );
     let m = &cfg.metrics;
     if m.enabled {
         let token = m.token.as_deref().unwrap_or("");

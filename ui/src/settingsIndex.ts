@@ -48,7 +48,7 @@ export const SETTINGS_SECTIONS: SettingsSection[] = [
   { id: "roles", group: "members", title: "Roles", words: "viewer operator editor admin permissions what can do rights", needs: "anyone" },
 
   { id: "maintenance", group: "server", title: "Maintenance", words: "pause server upgrade stop new runs freeze resume lift", needs: "server" },
-  { id: "workspaces", group: "server", title: "Workspaces", words: "add new create delete workspace team separate archive", needs: "server" },
+  { id: "workspaces", group: "server", title: "Workspaces", words: "add new create delete workspace team separate archive run on the server isolation wall landlock sandbox security", needs: "server" },
   { id: "email", group: "server", title: "Email", words: "smtp mail server sender from notifications test message", needs: "server" },
   { id: "run-history-default", group: "server", title: "Run history default", words: "retention keep runs days default every workspace delete old", needs: "server" },
   { id: "output-storage", group: "server", title: "Output storage", words: "s3 bucket object storage files logs output minio endpoint", needs: "server" },

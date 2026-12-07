@@ -25,6 +25,7 @@ pub(super) fn routes() -> Router<Arc<AppState>> {
         .route("/workspaces/{slug}/addable-users", get(addable_users))
         .route("/workspaces/{slug}/members/{name}", axum::routing::put(set_member).delete(remove_member))
         .route("/workspaces/{slug}/audit", get(workspace_audit))
+        .route("/isolation", get(isolation))
 }
 
 pub(super) const ACCESS: &[(&str, &str, Access)] = &[
@@ -38,7 +39,13 @@ pub(super) const ACCESS: &[(&str, &str, Access)] = &[
     ("PUT", "/workspaces/{slug}/members/{name}", Access::SessionRole(Role::Admin, Scope::Slug)),
     ("DELETE", "/workspaces/{slug}/members/{name}", Access::SessionRole(Role::Admin, Scope::Slug)),
     ("GET", "/workspaces/{slug}/audit", Access::Role(Role::Admin, Scope::Slug)),
+    ("GET", "/isolation", Access::ServerAdmin),
 ];
+
+/// Whether what the server starts for workspaces is walled off from its data, in words.
+async fn isolation(State(st): State<Arc<AppState>>) -> Json<crate::isolation::Status> {
+    Json(st.isolation.status())
+}
 
 /// The workspaces the caller can see, with their role in each: all of them for server admins.
 async fn list_workspaces(State(st): State<Arc<AppState>>, Extension(me): Extension<CurrentUser>) -> ApiResult<Json<Vec<serde_json::Value>>> {
@@ -47,7 +54,7 @@ async fn list_workspaces(State(st): State<Arc<AppState>>, Extension(me): Extensi
         st.store
             .workspaces()?
             .into_iter()
-            .filter_map(|w| user.role_in(&w.slug).map(|role| json!({ "slug": w.slug, "name": w.name, "description": w.description, "created_at": w.created_at, "role": role })))
+            .filter_map(|w| user.role_in(&w.slug).map(|role| json!({ "slug": w.slug, "name": w.name, "description": w.description, "created_at": w.created_at, "role": role, "run_on_server": w.run_on_server })))
             .collect(),
     ))
 }
@@ -59,6 +66,9 @@ struct NewWorkspace {
     name: String,
     #[serde(default)]
     description: String,
+    /// Off unless asked for: a new workspace's runs stay off the server.
+    #[serde(default)]
+    run_on_server: bool,
 }
 
 async fn create_workspace(State(st): State<Arc<AppState>>, Extension(me): Extension<CurrentUser>, body: String) -> ApiResult<Response> {
@@ -69,10 +79,11 @@ async fn create_workspace(State(st): State<Arc<AppState>>, Extension(me): Extens
     if st.store.workspace(&slug)?.is_some() {
         return Err(ApiError::new(StatusCode::CONFLICT, format!("There is already a workspace {slug:?}.")));
     }
-    let ws = Workspace { slug, name, description, created_at: now_ms(), tag_rules: vec![], retention: None };
+    let ws = Workspace { slug, name, description, created_at: now_ms(), tag_rules: vec![], retention: None, run_on_server: input.run_on_server };
     st.store.put_workspace(&ws)?;
     tracing::info!(workspace = %ws.slug, by = %me.user, "workspace created");
-    audit::record(&st, &By::user(&me), Some(&ws.slug), "workspace.create", Some(AuditTarget::new("workspace", &ws.slug, &ws.name)), None);
+    let detail = ws.run_on_server.then(|| ON_SERVER.to_string());
+    audit::record(&st, &By::user(&me), Some(&ws.slug), "workspace.create", Some(AuditTarget::new("workspace", &ws.slug, &ws.name)), detail);
     Ok((StatusCode::CREATED, Json(ws)).into_response())
 }
 
@@ -91,18 +102,35 @@ struct WorkspaceUpdate {
     name: String,
     #[serde(default)]
     description: String,
+    /// Left out, it stays as it is. Only server admins change it.
+    #[serde(default)]
+    run_on_server: Option<bool>,
 }
+
+const ON_SERVER: &str = "may run on the OpSkills server";
+const OFF_SERVER: &str = "may no longer run on the OpSkills server";
 
 async fn update_workspace(State(st): State<Arc<AppState>>, Extension(me): Extension<CurrentUser>, Path(slug): Path<String>, body: String) -> ApiResult<Json<Workspace>> {
     let input: WorkspaceUpdate = serde_json::from_str(&body).map_err(|e| bad(format!("Invalid workspace: {e}")))?;
     let mut ws = st.store.workspace(&slug)?.ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "No such workspace."))?;
     let name = validate_workspace_name(&input.name).map_err(bad)?;
     let description = validate_workspace_description(&input.description).map_err(bad)?;
-    let renamed = (name != ws.name).then(|| format!("renamed from {:?}", ws.name));
+    let mut changes = Vec::new();
+    if name != ws.name {
+        changes.push(format!("renamed from {:?}", ws.name));
+    }
+    if let Some(on) = input.run_on_server.filter(|on| *on != ws.run_on_server) {
+        if !me.admin {
+            return Err(ApiError::new(StatusCode::FORBIDDEN, "Only a server admin decides whether a workspace may run on the OpSkills server."));
+        }
+        ws.run_on_server = on;
+        changes.push((if on { ON_SERVER } else { OFF_SERVER }).to_string());
+    }
     ws.name = name;
     ws.description = description;
     st.store.put_workspace(&ws)?;
-    audit::record(&st, &By::user(&me), Some(&slug), "workspace.update", Some(AuditTarget::new("workspace", &slug, &ws.name)), renamed);
+    let detail = (!changes.is_empty()).then(|| changes.join("; "));
+    audit::record(&st, &By::user(&me), Some(&slug), "workspace.update", Some(AuditTarget::new("workspace", &slug, &ws.name)), detail);
     Ok(Json(ws))
 }
 

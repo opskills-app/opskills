@@ -9,9 +9,10 @@ privately, never in a public issue.
 Runbooks run shell commands, so treat OpSkills like any other way to get a shell on your
 machines.
 
-- **Editors and Admins can run any command**, with the server user's permissions on the
-  OpSkills server and as **root** on enrolled hosts. Give those roles only to people
-  you'd trust with root there.
+- **Editors and Admins can run any command** as **root** on their workspace's hosts,
+  and, in workspaces that may run on the server, as the server's user on the OpSkills
+  server (walled off from its data; see [What runs on the server](#what-runs-on-the-server)).
+  Give those roles only to people you'd trust with root there.
 - **Use HTTPS.** The package listens on `127.0.0.1` by default. To reach OpSkills from
   other machines, put it behind a reverse proxy with HTTPS and set
   `server.public_url = "https://..."` so the session cookie is marked `Secure`, or use
@@ -59,6 +60,37 @@ machines.
   schedule, a webhook or an agent) and its workspace; server admins and each workspace's
   Admins read it on the **Audit log** page. Secret values never appear in it. See
   [Audit log](audit.md).
+
+## What runs on the server
+
+Some of what a run does happens on the OpSkills server itself: the steps of a runbook
+that runs on **OpSkills server**, one-off commands there, plugin steps that don't name a
+host to run on, and notifications, inventory sources and connection checks from
+plugins. Each is a process of the server's own user, which can read the database and
+`master.key`, and through them every workspace's secrets. Two things keep a workspace's
+people away from them:
+
+- **A wall around each of those processes.** On Linux, OpSkills uses the kernel's
+  Landlock, which needs no root and no extra program: a walled process can't open the
+  data directory or the config file, and can't trace or signal the server. It keeps its
+  own work folder and, for a plugin, the plugin's folder; system tools, `/tmp` and the
+  network work as before. **Settings > Server > Workspaces** says whether the wall is
+  up. Where the kernel has no Landlock, OpSkills warns and starts the processes without
+  it, unless `isolation.mode` is `required`. See [Isolation](configuration.md#isolation).
+- **Workspaces that may not run on the server.** A server admin decides, for each
+  workspace, whether its runs may use the server at all, in **Settings > Server >
+  Workspaces**. When a workspace may not, a run that would run a step or a command on
+  the server, or a plugin step without a host of its own, is refused when it starts;
+  its runbooks run on its hosts. Workspaces made before 0.44.0, `default` among them,
+  may, as before; new ones may not until a server admin says so, and neither may a
+  workspace made from an archive. Each change is in the audit log.
+
+The wall is about files and processes, not the network: a process on the server
+reaches what the server reaches, such as other services on its network or a cloud
+provider's metadata address. HTTP steps are sent by the server in every workspace.
+Where that matters, keep workspaces whose Editors you don't trust off the server.
+Inventory sources that run a program, which only server admins make, run without the
+wall.
 
 ## The vault
 

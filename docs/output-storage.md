@@ -15,12 +15,12 @@ the run, and the copy stays in the data folder for an hour.
 
 ## Using a bucket
 
-Server admins set it up under **Settings > Output storage**.
+Server admins set it up under **Settings > Server > Output storage**.
 
 1. Make a bucket and a key that can put, get and delete objects in it (see below).
 2. Add the key as two shared secrets under **Vault > Shared**, for example
    `s3/ACCESS_KEY_ID` and `s3/SECRET_ACCESS_KEY`.
-3. In **Settings > Output storage**, choose **An S3-compatible bucket** and fill in:
+3. In **Settings > Server > Output storage**, choose **An S3-compatible bucket** and fill in:
 
    | Field | Example |
    |---|---|

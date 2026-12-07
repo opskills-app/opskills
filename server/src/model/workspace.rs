@@ -31,6 +31,15 @@ pub struct Workspace {
     /// How long this workspace keeps runs; null uses the server's default.
     #[serde(default)]
     pub retention: Option<super::Retention>,
+    /// Its runs may use the OpSkills server itself: steps and one-off commands there,
+    /// and plugin steps without a host of their own. Only server admins change it. On
+    /// for workspaces from before 0.44.0, off for new ones.
+    #[serde(default = "yes")]
+    pub run_on_server: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// 1 to 40 lowercase letters, digits and dashes, starting with a letter or digit.

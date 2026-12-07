@@ -414,7 +414,7 @@ pub(crate) fn plan_files(st: &AppState, ws: &str, files: Vec<ImportFile>, q: &Im
             // and what the file comes to stay the same and nothing switches on unseen.
             let held = input.schedules.iter_mut().filter(|s| s.enabled).map(|s| s.enabled = false).count();
             if held > 0 && entry.existing.is_none() {
-                entry.item.notes.push(format!("{} held off: this workspace doesn't run the schedules of runbooks from Git. Its Admins can change that under Settings > Git.", counted(held, "schedule is", "schedules are")));
+                entry.item.notes.push(format!("{} held off: this workspace doesn't run the schedules of runbooks from Git. Its Admins can change that under Settings > Workspace > Git.", counted(held, "schedule is", "schedules are")));
             }
         }
         match &entry.existing {
