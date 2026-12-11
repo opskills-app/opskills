@@ -1688,6 +1688,7 @@ dependencies = [
  "regex",
  "rsa 0.10.0",
  "rust-embed",
+ "rustls",
  "serde",
  "serde_json",
  "serde_norway",
