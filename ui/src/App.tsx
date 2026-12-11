@@ -338,7 +338,7 @@ function Shell({ session, version, sourceUrl, onSignOut }: { session: Session; v
           <div className="flex-1" />
           <button
             onClick={() => setPalette(true)}
-            className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl bg-surface px-4 text-sm text-muted shadow-soft sm:w-64 sm:flex-none"
+            className="flex h-11 min-w-0 flex-1 items-center gap-2.5 rounded-xl bg-surface px-4 text-sm text-muted shadow-soft sm:w-64 sm:flex-none lg:w-48 xl:w-64"
           >
             <Search className="size-5 shrink-0" strokeWidth={1.75} />
             <span className="flex-1 truncate text-left">Search</span>

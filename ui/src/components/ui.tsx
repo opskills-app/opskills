@@ -272,9 +272,9 @@ export function Kbd({ children }: { children: ReactNode }) {
   );
 }
 
-export function Tag({ children }: { children: ReactNode }) {
+export function Tag({ children, title, className }: { children: ReactNode; title?: string; className?: string }) {
   return (
-    <span className="inline-flex items-center rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent">
+    <span title={title} className={cx("inline-flex items-center rounded-full bg-accent-soft px-2.5 py-0.5 text-[11px] font-medium text-accent", className)}>
       {children}
     </span>
   );

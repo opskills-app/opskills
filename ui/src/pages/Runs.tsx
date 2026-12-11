@@ -239,7 +239,7 @@ export function RunsPage() {
           </div>
         )}
 
-        <div className={cx("hidden gap-6 border-y border-line px-10 py-4 text-sm font-medium text-muted lg:grid", admin ? "grid-cols-[16px_minmax(0,1.6fr)_minmax(0,1fr)_100px_120px_110px_120px]" : "grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_100px_120px_110px_120px]")}>
+        <div className={cx("hidden gap-4 border-y border-line px-10 py-4 text-sm font-medium text-muted xl:grid", admin ? "grid-cols-[16px_minmax(0,1.6fr)_minmax(0,1fr)_56px_96px_88px_112px]" : "grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_56px_96px_88px_112px]")}>
           {admin && <span />}
           <span>Runbook</span>
           <span>Started by</span>
@@ -253,7 +253,7 @@ export function RunsPage() {
           {list.map((r) => {
             const done = !["running", "queued", "pending", "waiting"].includes(r.status);
             return (
-              <li key={r.id} className={cx("flex items-center gap-6 border-b border-line last:border-0", selected.has(r.id) && "bg-accent-soft/40")}>
+              <li key={r.id} className={cx("flex items-center gap-4 border-b border-line last:border-0", selected.has(r.id) && "bg-accent-soft/40")}>
                 {admin && (
                   <input
                     type="checkbox"
@@ -264,27 +264,31 @@ export function RunsPage() {
                     className="size-4 shrink-0 accent-[var(--color-accent)] disabled:opacity-30"
                   />
                 )}
-                <a href={`#/runs/${r.id}`} className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-1 py-4 text-sm lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_100px_120px_110px_120px]">
+                <a href={`#/runs/${r.id}`} className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-4 text-sm xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_56px_96px_88px_112px]">
                   <span className="min-w-0">
-                    <span className="block truncate font-medium hover:text-accent">{r.runbook_name}</span>
+                    <span className="block truncate font-medium hover:text-accent" title={r.runbook_name}>
+                      {r.runbook_name}
+                    </span>
                     <span className="font-mono text-xs text-muted">#{runNumber(r.id)}</span>
                     {r.hosts?.length > 0 && !(r.hosts.length === 1 && r.hosts[0].id === "local") && (
                       <span className="text-xs text-muted"> · {r.hosts.length === 1 ? r.hosts[0].name : `${r.hosts.length} hosts`}</span>
                     )}
-                    <span className="text-xs text-muted lg:hidden"> · {timeAgo(r.created_at)}</span>
+                    <span className="text-xs text-muted xl:hidden"> · {timeAgo(r.created_at)}</span>
                   </span>
-                  <span className="hidden min-w-0 items-center gap-2 lg:flex">
+                  <span className="hidden min-w-0 items-center gap-2 xl:flex">
                     <Avatar name={r.started_by} size="size-7" />
                     <span className="min-w-0">
-                      <span className="block truncate">{r.started_by}</span>
+                      <span className="block truncate" title={r.started_by}>
+                        {r.started_by}
+                      </span>
                       {r.trigger !== "manual" && <span className="block truncate text-xs text-muted">{triggerLabels[r.trigger] ?? r.trigger}</span>}
                     </span>
                   </span>
-                  <span className="hidden tabular-nums lg:block">
+                  <span className="hidden tabular-nums xl:block">
                     {r.steps.filter((x) => x.status === "succeeded").length}/{r.steps.length}
                   </span>
-                  <span className="hidden text-muted lg:block">{timeAgo(r.created_at)}</span>
-                  <span className="hidden tabular-nums lg:block">{duration(runDuration(r)) || "Not started"}</span>
+                  <span className="hidden text-muted xl:block">{timeAgo(r.created_at)}</span>
+                  <span className="hidden tabular-nums xl:block">{duration(runDuration(r)) || "Not started"}</span>
                   <span className="text-center">
                     <StatusPill status={r.status} />
                   </span>
