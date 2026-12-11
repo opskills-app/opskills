@@ -126,6 +126,21 @@ function targetHref(e: AuditEvent): string | null {
 }
 
 /** Who changed what, and when: everything for server admins, one workspace for its Admins. */
+/** A change's note. A long one, like a host's every tag and attribute, is cut until asked for. */
+function Note({ text }: { text?: string | null }) {
+  const [open, setOpen] = useState(false);
+  const limit = 180;
+  if (!text || text.length <= limit) return <>{text}</>;
+  return (
+    <>
+      {open ? text : `${text.slice(0, limit).trimEnd()}...`}{" "}
+      <button type="button" onClick={() => setOpen(!open)} aria-expanded={open} className="font-medium text-ink-2 hover:text-accent">
+        {open ? "Show less" : "Show all"}
+      </button>
+    </>
+  );
+}
+
 export function AuditLogPage() {
   const serverAdmin = useIsServerAdmin();
   const me = useMe();
@@ -219,7 +234,7 @@ export function AuditLogPage() {
       ) : (
         <Card className="overflow-hidden">
           <div className="scroll-thin overflow-x-auto">
-            <table className="w-full min-w-[760px] text-sm">
+            <table className="w-full min-w-[860px] text-sm">
               <thead>
                 <tr className="border-b border-line bg-surface-2 text-left text-xs text-muted">
                   <th className="px-6 py-3 font-medium">When</th>
@@ -248,8 +263,8 @@ export function AuditLogPage() {
                           </span>
                         </span>
                       </td>
-                      <td className={`px-3 py-3 ${failed ? "text-rose-600 dark:text-rose-400" : ""}`}>{LABELS[e.action] ?? e.action}</td>
-                      <td className="px-3 py-3">
+                      <td className={`min-w-[130px] px-3 py-3 ${failed ? "text-rose-600 dark:text-rose-400" : ""}`}>{LABELS[e.action] ?? e.action}</td>
+                      <td className="max-w-[280px] min-w-[180px] px-3 py-3 break-words">
                         {e.target &&
                           (href ? (
                             <a href={href} className="font-medium text-accent hover:underline">
@@ -261,7 +276,9 @@ export function AuditLogPage() {
                         {e.target && <span className="block text-xs text-muted">{e.target.kind}</span>}
                       </td>
                       {showWhere && <td className="px-3 py-3 text-muted">{e.workspace ? (names[e.workspace] ?? e.workspace) : "Server"}</td>}
-                      <td className="px-6 py-3 text-muted">{e.detail}</td>
+                      <td className="min-w-[200px] px-6 py-3 break-words text-muted">
+                        <Note text={e.detail} />
+                      </td>
                     </tr>
                   );
                 })}

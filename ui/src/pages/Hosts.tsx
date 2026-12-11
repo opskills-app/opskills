@@ -491,17 +491,61 @@ function ShareHost({ host, onClose, onShared }: { host: Host; onClose: () => voi
 }
 
 /** A host's attributes in a few words: plain ones (env) before namespaced facts (ec2.az), the rest on hover. */
+/** How many of a host's tags and attributes its row shows before "more". */
+const TAGS_SHOWN = 3;
+const ATTRIBUTES_SHOWN = 3;
+
+function sortedAttributes(attrs: Record<string, string>) {
+  return Object.entries(attrs).sort(([a], [b]) => Number(a.includes(".")) - Number(b.includes(".")) || a.localeCompare(b));
+}
+
 function Attributes({ attrs }: { attrs: Record<string, string> }) {
-  const shown = 3;
-  const entries = Object.entries(attrs).sort(([a], [b]) => Number(a.includes(".")) - Number(b.includes(".")) || a.localeCompare(b));
+  const entries = sortedAttributes(attrs);
   return (
-    <span className="mt-1.5 block font-mono text-[11px] break-words text-muted" title={entries.map(([k, v]) => `${k}: ${v}`).join("\n")}>
+    <span className="mt-1.5 line-clamp-2 font-mono text-[11px] break-words text-muted" title={entries.map(([k, v]) => `${k}: ${v}`).join("\n")}>
       {entries
-        .slice(0, shown)
+        .slice(0, ATTRIBUTES_SHOWN)
         .map(([k, v]) => `${k}:${v}`)
         .join(" ")}
-      {entries.length > shown && <span className="font-sans font-medium text-ink-2"> +{entries.length - shown} more</span>}
     </span>
+  );
+}
+
+/** Every tag and attribute of a host, under its row once asked for. */
+function HostDetails({ host, onClose }: { host: Host; onClose: () => void }) {
+  const entries = sortedAttributes(host.attributes ?? {});
+  return (
+    <div className="order-5 col-span-full flex flex-col items-start gap-3 rounded-2xl bg-surface-2/70 px-4 py-3 sm:flex-row sm:gap-4 xl:order-none">
+      <div className="w-full min-w-0 flex-1 space-y-3">
+        {host.tags.length > 0 && (
+          <div>
+            <div className="text-xs font-medium text-muted">Tags</div>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {host.tags.map((t) => (
+                <Tag key={t} className="max-w-full">
+                  <span className="min-w-0 break-all">{t}</span>
+                </Tag>
+              ))}
+            </div>
+          </div>
+        )}
+        {entries.length > 0 && (
+          <div>
+            <div className="text-xs font-medium text-muted">Attributes</div>
+            <dl className="mt-1.5 grid grid-cols-1 gap-x-6 gap-y-1 font-mono text-[11px] sm:grid-cols-2 2xl:grid-cols-3">
+              {entries.map(([k, v]) => (
+                <div key={k} className="min-w-0 break-all">
+                  <dt className="inline text-muted">{k}</dt> <dd className="inline">{v}</dd>
+                </div>
+              ))}
+            </dl>
+          </div>
+        )}
+      </div>
+      <Button size="sm" variant="ghost" onClick={onClose}>
+        Show less
+      </Button>
+    </div>
   );
 }
 
@@ -517,6 +561,14 @@ export function HostsPage() {
   const [editing, setEditing] = useState<Host | null>(null);
   const [sshHost, setSshHost] = useState<Host | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Hosts whose every tag and attribute is shown.
+  const [open, setOpen] = useState<Set<string>>(new Set());
+  const toggleOpen = (id: string) =>
+    setOpen((was) => {
+      const now = new Set(was);
+      if (!now.delete(id)) now.add(id);
+      return now;
+    });
 
   const all = useMemo(() => hosts.data ?? [], [hosts.data]);
   const enrolled = all.filter((h) => !h.builtin && h.reach === "agent");
@@ -574,8 +626,8 @@ export function HostsPage() {
           { icon: ServerCog, label: "Online", value: online, tone: "mint" as const, note: "agent in touch in the last minute" },
           { icon: ServerOff, label: "Offline", value: enrolled.length - online, tone: enrolled.length - online ? ("pink" as const) : ("mint" as const), note: "steps for them fail" },
         ].map((k) => (
-          <div key={k.label} className="flex items-center gap-5 px-2 py-2 sm:px-6">
-            <IconBubble icon={k.icon} tone={k.tone} size="size-[72px] sm:size-20" />
+          <div key={k.label} className="flex items-center gap-5 px-2 py-2 sm:px-6 md:gap-3 md:px-3 xl:gap-5 xl:px-6">
+            <IconBubble icon={k.icon} tone={k.tone} size="size-[72px] sm:size-20 md:size-14 xl:size-20" />
             <div className="min-w-0">
               <div className="text-sm text-muted">{k.label}</div>
               <div className="mt-0.5 text-[30px] leading-tight font-semibold tabular-nums">{hosts.data ? k.value : ""}</div>
@@ -599,7 +651,7 @@ export function HostsPage() {
         >
           <SearchField value={q} onChange={setQ} />
         </TableHeading>
-        <div className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_100px_100px_150px] gap-6 border-y border-line px-10 py-4 text-sm font-medium text-muted lg:grid">
+        <div className="hidden grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.1fr)_84px_100px_150px] gap-4 border-y border-line px-10 py-4 text-sm font-medium text-muted xl:grid">
           <span>Host</span>
           <span>System</span>
           <span>Tags</span>
@@ -609,9 +661,12 @@ export function HostsPage() {
         </div>
         <ul className="px-6 pb-2 sm:px-10">
           {list.length === 0 && <li className="py-10 text-center text-sm text-muted">{hosts.loading ? "Loading..." : "No hosts match."}</li>}
-          {list.map((h) => (
-            <li key={h.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 border-b border-line py-4 text-sm last:border-0 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_100px_100px_150px]">
-              <span className="flex min-w-0 items-center gap-3">
+          {list.map((h) => {
+            const attributes = Object.keys(h.attributes ?? {}).length;
+            const hidden = Math.max(0, h.tags.length - TAGS_SHOWN) + Math.max(0, attributes - ATTRIBUTES_SHOWN);
+            return (
+            <li key={h.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-2 border-b border-line py-4 text-sm last:border-0 xl:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.1fr)_84px_100px_150px]">
+              <span className="order-1 flex min-w-0 items-center gap-3 xl:order-none">
                 <span className={cx("flex size-9 shrink-0 items-center justify-center rounded-full", h.builtin ? "bg-accent text-accent-ink" : h.reach === "listed" ? "bg-surface-2 text-muted" : "bg-accent-soft text-accent")}>
                   {h.reach === "listed" ? <ListTree className="size-4" /> : h.reach === "ssh" ? <TerminalSquare className="size-4" /> : <Server className="size-4" />}
                 </span>
@@ -632,11 +687,11 @@ export function HostsPage() {
                         · Shared
                       </span>
                     )}
-                    {h.reach === "agent" && <span className="lg:hidden"> · {h.os}</span>}
+                    {h.reach === "agent" && <span className="xl:hidden"> · {h.os}</span>}
                   </span>
                 </span>
               </span>
-              <span className="hidden min-w-0 lg:block">
+              <span className="hidden min-w-0 xl:block">
                 {h.reach === "listed" ? (
                   <>
                     <span className="block truncate">Listed only</span>
@@ -659,16 +714,29 @@ export function HostsPage() {
                   </>
                 )}
               </span>
-              <span className="hidden min-w-0 lg:block">
+              <span className={cx("order-3 col-span-2 min-w-0 xl:order-none xl:col-span-1", !h.tags.length && !attributes && "hidden xl:block")}>
                 <span className="flex flex-wrap gap-1.5">
-                  {h.tags.length ? h.tags.map((t) => <Tag key={t}>{t}</Tag>) : <span className="text-xs text-muted">{h.builtin ? "" : "No tags"}</span>}
+                  {h.tags.length ? (
+                    h.tags.slice(0, TAGS_SHOWN).map((t) => (
+                      <Tag key={t} title={t} className="max-w-full">
+                        <span className="min-w-0 truncate">{t}</span>
+                      </Tag>
+                    ))
+                  ) : (
+                    <span className="text-xs text-muted">{h.builtin ? "" : "No tags"}</span>
+                  )}
                 </span>
-                {Object.keys(h.attributes ?? {}).length > 0 && <Attributes attrs={h.attributes ?? {}} />}
+                {attributes > 0 && <Attributes attrs={h.attributes ?? {}} />}
+                {hidden > 0 && (
+                  <button type="button" onClick={() => toggleOpen(h.id)} aria-expanded={open.has(h.id)} className="mt-1 block text-xs font-medium text-ink-2 hover:text-accent">
+                    +{hidden} more
+                  </button>
+                )}
               </span>
-              <span className="hidden text-muted lg:block">
+              <span className="hidden text-muted xl:block">
                 {h.ssh ? (h.ssh.last_ok ? timeAgo(h.ssh.last_ok) : "Never") : h.builtin || h.online ? "Now" : h.reach === "listed" ? "Not reached" : timeAgo(h.last_seen)}
               </span>
-              <span className="text-center">
+              <span className="order-2 text-center xl:order-none">
                 {h.ssh ? (
                   <Badge tone={h.ssh.key_changed_at || h.ssh.last_error ? "red" : h.ssh.last_ok ? "green" : "gray"}>
                     <span title={h.ssh.last_error ?? undefined}>{h.ssh.key_changed_at ? "Key changed" : h.ssh.last_error ? "Unreachable" : h.ssh.last_ok ? "Reachable" : "Not tried"}</span>
@@ -681,7 +749,7 @@ export function HostsPage() {
                   <Badge tone={h.online ? "green" : "red"}>{h.online ? "Online" : "Offline"}</Badge>
                 )}
               </span>
-              <span className="col-span-2 flex justify-end gap-1 lg:col-span-1">
+              <span className="order-4 col-span-2 flex justify-end gap-1 xl:order-none xl:col-span-1">
                 {h.ssh && admin && (
                   <Button size="sm" variant="ghost" onClick={() => setSshHost(h)} aria-label={`SSH for ${h.name}`} title="Test the connection, check host keys">
                     <KeyRound className="size-3.5" />
@@ -706,8 +774,10 @@ export function HostsPage() {
                   </>
                 )}
               </span>
+              {open.has(h.id) && hidden > 0 && <HostDetails host={h} onClose={() => toggleOpen(h.id)} />}
             </li>
-          ))}
+            );
+          })}
         </ul>
       </Card>
 

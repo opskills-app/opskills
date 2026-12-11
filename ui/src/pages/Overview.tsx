@@ -11,8 +11,8 @@ const DAY = 86_400_000;
 
 function Kpi({ icon, tone, label, value, delta, good, period }: { icon: typeof Zap; tone: BubbleTone; label: string; value: string; delta?: string; good?: boolean; period: string }) {
   return (
-    <div className="flex items-center gap-5 px-2 py-2 sm:px-6">
-      <IconBubble icon={icon} tone={tone} size="size-[72px] sm:size-20" />
+    <div className="flex items-center gap-5 px-2 py-2 sm:px-6 md:gap-3 md:px-3 xl:gap-5 xl:px-6">
+      <IconBubble icon={icon} tone={tone} size="size-[72px] sm:size-20 md:size-14 xl:size-20" />
       <div className="min-w-0">
         <div className="text-sm text-muted">{label}</div>
         <div className="mt-0.5 text-[30px] leading-tight font-semibold tracking-tight tabular-nums">{value}</div>
@@ -212,9 +212,9 @@ export function Overview() {
             </Button>
           </div>
         </div>
-        <div className="hidden grid-cols-[minmax(0,1fr)_110px_110px_130px] gap-6 border-b border-line px-8 pb-3 text-sm font-medium text-muted md:grid">
+        <div className="hidden grid-cols-[minmax(0,1fr)_110px_130px] gap-6 border-b border-line px-8 pb-3 text-sm font-medium text-muted md:grid xl:grid-cols-[minmax(0,1fr)_110px_110px_130px]">
           <span>Runbook</span>
-          <span>Steps</span>
+          <span className="hidden xl:block">Steps</span>
           <span>Duration</span>
           <span>Status</span>
         </div>
@@ -222,17 +222,19 @@ export function Overview() {
           {list.length === 0 && <li className="px-8 py-10 text-center text-sm text-muted">{runs.loading ? "Loading..." : "No runs yet. Open a runbook and press Run."}</li>}
           {list.map((r) => (
             <li key={r.id}>
-              <a href={`#/runs/${r.id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 px-6 py-4 hover:bg-surface-2/60 sm:px-8 md:grid-cols-[minmax(0,1fr)_110px_110px_130px]">
+              <a href={`#/runs/${r.id}`} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-6 gap-y-2 px-6 py-4 hover:bg-surface-2/60 sm:px-8 md:grid-cols-[minmax(0,1fr)_110px_130px] xl:grid-cols-[minmax(0,1fr)_110px_110px_130px]">
                 <span className="flex min-w-0 items-center gap-5">
-                  <Tile seed={r.runbook_id} icon={runbookIcon(r.runbook_id)} className="hidden h-14 w-[88px] sm:flex" />
+                  <Tile seed={r.runbook_id} icon={runbookIcon(r.runbook_id)} className="hidden h-14 w-[88px] sm:flex md:w-14 xl:w-[88px]" />
                   <span className="min-w-0">
-                    <span className="block truncate font-semibold">{r.runbook_name}</span>
+                    <span className="block truncate font-semibold" title={r.runbook_name}>
+                      {r.runbook_name}
+                    </span>
                     <span className="block truncate text-xs text-muted">
                       #{runNumber(r.id)} · {r.trigger} by {r.started_by} · {timeAgo(r.created_at)}
                     </span>
                   </span>
                 </span>
-                <span className="hidden text-sm tabular-nums md:block">
+                <span className="hidden text-sm tabular-nums xl:block">
                   {r.steps.filter((s) => s.status === "succeeded").length}/{r.steps.length} done
                 </span>
                 <span className="hidden text-sm tabular-nums md:block">{duration(runDuration(r)) || "Not started"}</span>
