@@ -32,6 +32,8 @@ enum Command {
 }
 
 fn main() -> ExitCode {
+    // TLS on ring, for every request this program makes as the server or as the agent.
+    opskills::tls::use_ring();
     // Run by SSH as its askpass program, for a host that signs in with a password.
     if opskills::ssh::askpass_mode() {
         return ExitCode::SUCCESS;

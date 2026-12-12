@@ -61,6 +61,8 @@ impl AppState {
 
 /// Open the store and build the shared state. Must run inside the async runtime.
 pub fn build_state(cfg: Config, fs: &firststart::State) -> Result<Arc<AppState>> {
+    // `main` has done this already; a server put together without it (the tests) hasn't.
+    crate::tls::use_ring();
     let store = Arc::new(Store::open(&cfg.data.dir.join("opskills.redb"), &cfg.data.dir).context("opening the database")?);
     if let Some(hash) = &fs.initial_password_hash {
         // A new admin password (first start, or admin.hash deleted to reset it) applies to

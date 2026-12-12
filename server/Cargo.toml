@@ -29,6 +29,7 @@ libc = "0.2.191"
 openidconnect = { version = "4.1.0", default-features = false }
 redb = "5.0.0"
 regex = { version = "1.13.2", default-features = false, features = ["std", "unicode-perl"] }
+rustls = { version = "0.23.46", default-features = false, features = ["logging", "ring", "std", "tls12"] }
 rust-embed = { version = "8.14.0", features = ["mime-guess"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
@@ -41,7 +42,7 @@ toml = "1.2.3"
 tower-http = { version = "0.7.1", features = ["trace", "compression-gzip", "set-header"] }
 tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
-ureq = { version = "3.5.2", default-features = false, features = ["rustls", "json"] }
+ureq = { version = "3.5.2", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
 uuid = { version = "1.29.3", features = ["v7"] }
 
 [profile.dev.package.rsa]

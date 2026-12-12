@@ -35,6 +35,7 @@ pub mod s3;
 pub mod store;
 pub mod template;
 pub mod templates;
+pub mod tls;
 pub mod uploads;
 pub mod vault;
 pub mod web;
